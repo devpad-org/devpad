@@ -271,14 +271,28 @@ export function toolResultMeta(seg: ToolDisplaySegment): string {
       return `${lines} ${pluralize(lines, 'line')}`
     }
     case 'search_files': {
+      // A conversation from before results were text keeps them as JSON,
+      // an array of matches.
+      const saved = parseJSON(seg.result)
+      if (Array.isArray(saved)) return `${saved.length} ${pluralize(saved.length, 'match', 'matches')}`
       // Matches come one a line as path:line:content, context lines as
       // path-line-content, groups apart with --, and notes in brackets.
       const lines = seg.result.split('\n').filter((line) => line !== '' && line !== '--' && !line.startsWith('['))
-      if (parseToolArgs(seg.args)?.files_only === true) return `${lines.length} ${pluralize(lines.length, 'file')}`
-      const matches = lines.filter(isSearchMatchLine).length
+      const args = parseToolArgs(seg.args)
+      if (args?.files_only === true) return `${lines.length} ${pluralize(lines.length, 'file')}`
+      // Without context lines every line is a match.
+      const withContext = typeof args?.context_lines === 'number' && args.context_lines >= 1
+      const matches = withContext ? lines.filter(isSearchMatchLine).length : lines.length
       return `${matches} ${pluralize(matches, 'match', 'matches')}`
     }
     case 'list_files': {
+      // A conversation from before results were text keeps them as JSON,
+      // with the listing's entries.
+      const saved = parseToolResult(seg.result)
+      if (saved) {
+        const entries = saved.entries
+        return Array.isArray(entries) ? `${entries.length} ${pluralize(entries.length, 'item')}` : 'Completed'
+      }
       // Each directory's path comes on a line of its own, then its entries
       // indented below it, and notes in brackets.
       const items = seg.result.split('\n').filter((line) => line.startsWith('  ')).length
@@ -376,6 +390,15 @@ function parseToolResult(result: string): Record<string, unknown> | null {
   return parseToolArgs(result)
 }
 
+// parseJSON reads text as JSON of any kind, or gives undefined.
+function parseJSON(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
 function stringArg(args: string, key: string): string {
   const parsed = parseToolArgs(args)
   const value = parsed?.[key]
@@ -400,7 +423,9 @@ function truncateEnd(value: string, maxLength = 96): string {
 }
 
 // isSearchMatchLine tells a search_files match (path:line:content) from a
-// line of context around one (path-line-content) by which comes first.
+// line of context around one (path-line-content) by which comes first. A
+// path with -digits- in it, as a dated file name has, can make a match look
+// like context, so it is asked only of results with context lines.
 function isSearchMatchLine(line: string): boolean {
   const match = /:\d+:/.exec(line)
   const context = /-\d+-/.exec(line)
