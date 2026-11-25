@@ -221,10 +221,12 @@ func TestCommandCallsRefuseOversizedResponses(t *testing.T) {
 	defer srv.Close()
 	c := &Client{baseURL: srv.URL, http: srv.Client()}
 	calls := map[string]func() (*ManagedCommand, error){
-		"start":      func() (*ManagedCommand, error) { return c.StartCommand(context.Background(), "make", "") },
-		"foreground": func() (*ManagedCommand, error) { return c.StartForegroundCommand(context.Background(), "make", "") },
-		"wait":       func() (*ManagedCommand, error) { return c.WaitCommand(context.Background(), "cmd_1", time.Second) },
-		"stop":       func() (*ManagedCommand, error) { return c.StopCommand(context.Background(), "cmd_1") },
+		"start": func() (*ManagedCommand, error) { return c.StartCommand(context.Background(), "make", "") },
+		"foreground": func() (*ManagedCommand, error) {
+			return c.StartForegroundCommand(context.Background(), "make", "", time.Minute)
+		},
+		"wait": func() (*ManagedCommand, error) { return c.WaitCommand(context.Background(), "cmd_1", time.Second) },
+		"stop": func() (*ManagedCommand, error) { return c.StopCommand(context.Background(), "cmd_1") },
 	}
 	for name, call := range calls {
 		if got, err := call(); err != nil || got.Command != "make" {
@@ -287,5 +289,32 @@ func TestRepoReadRefusesAnAnswerToAnotherRequest(t *testing.T) {
 		if _, err := c.RepoRead(context.Background(), in); err == nil {
 			t.Errorf("expected %s refused", bad)
 		}
+	}
+}
+
+func TestStartForegroundCommandSendsItsTimeout(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = nil
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		json.NewEncoder(w).Encode(ManagedCommand{CommandID: "cmd_1", Status: "running"})
+	}))
+	defer srv.Close()
+	c := &Client{baseURL: srv.URL, http: srv.Client()}
+
+	if _, err := c.StartForegroundCommand(context.Background(), "make", "", 90*time.Second); err != nil {
+		t.Fatalf("start foreground: %v", err)
+	}
+	if got["foreground"] != true || got["timeout_ms"] != float64(90000) {
+		t.Fatalf("sent %v, want foreground with timeout_ms 90000", got)
+	}
+	if _, err := c.StartCommand(context.Background(), "npm run dev", ""); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if _, ok := got["timeout_ms"]; ok || got["foreground"] != nil {
+		t.Fatalf("sent %v for a long-running command, want neither foreground nor timeout_ms", got)
 	}
 }

@@ -21,8 +21,14 @@ const (
 	// the long-running ones start_command starts, and each ends at its
 	// caller's timeout.
 	maxForegroundCommandSessions = 32
-	managedCommandCleanupAfter   = 30 * time.Minute
-	managedCommandStopGraceTime  = 2 * time.Second
+	// maxForegroundCommandRuntime is the longest a foreground command runs,
+	// whatever timeout its caller gives, longer than any run_command gives.
+	maxForegroundCommandRuntime = 30 * time.Minute
+	managedCommandCleanupAfter  = 30 * time.Minute
+	managedCommandStopGraceTime = 2 * time.Second
+	// managedCommandStopTimeout bounds stopping a command at its timeout,
+	// which kills it managedCommandStopGraceTime after asking it to end.
+	managedCommandStopTimeout = 10 * time.Second
 	// maxFinishedCommandSessions bounds the finished commands whose output
 	// is kept, each up to maxManagedCommandOutput; the oldest go first.
 	maxFinishedCommandSessions = 32
@@ -64,6 +70,10 @@ type managedCommand struct {
 	done          chan struct{}
 	// foreground is a command its caller waits for, as run_command does.
 	foreground bool
+	// stopsAt is when a foreground command is stopped if it still runs,
+	// which deadline does.
+	stopsAt  *time.Time
+	deadline *time.Timer
 }
 
 type commandSessionResult struct {
@@ -75,7 +85,10 @@ type commandSessionResult struct {
 	Error      string `json:"error,omitempty"`
 	StartedAt  string `json:"started_at"`
 	FinishedAt string `json:"finished_at,omitempty"`
-	Cursor     int64  `json:"cursor"`
+	// StopsAt is when a foreground command is stopped if it still runs,
+	// which tells the host that the agent stops it.
+	StopsAt string `json:"stops_at,omitempty"`
+	Cursor  int64  `json:"cursor"`
 }
 
 type commandOutputResult struct {
@@ -112,16 +125,22 @@ func newCommandSessionManager(maxOutput, maxSessions int, cleanupAfter time.Dura
 // Start starts a long-running command, such as a dev server, which counts
 // against maxSessions while it runs.
 func (m *commandSessionManager) Start(command, cwd string) (*commandSessionResult, error) {
-	return m.start(command, cwd, false)
+	return m.start(command, cwd, false, 0)
 }
 
 // StartForeground starts a command its caller waits for, which counts
-// against maxForeground while it runs.
-func (m *commandSessionManager) StartForeground(command, cwd string) (*commandSessionResult, error) {
-	return m.start(command, cwd, true)
+// against maxForeground while it runs and is stopped once timeout has
+// passed, or maxForegroundCommandRuntime when that is shorter or timeout
+// is not given. The agent stops it, so that it ends even when its caller
+// is gone.
+func (m *commandSessionManager) StartForeground(command, cwd string, timeout time.Duration) (*commandSessionResult, error) {
+	if timeout <= 0 || timeout > maxForegroundCommandRuntime {
+		timeout = maxForegroundCommandRuntime
+	}
+	return m.start(command, cwd, true, timeout)
 }
 
-func (m *commandSessionManager) start(command, cwd string, foreground bool) (*commandSessionResult, error) {
+func (m *commandSessionManager) start(command, cwd string, foreground bool, timeout time.Duration) (*commandSessionResult, error) {
 	if command == "" {
 		return nil, errors.New("command is required")
 	}
@@ -177,6 +196,11 @@ func (m *commandSessionManager) start(command, cwd string, foreground bool) (*co
 	session.cmd = cmd
 	session.pid = cmd.Process.Pid
 	session.status = "running"
+	if foreground {
+		stopsAt := time.Now().UTC().Add(timeout)
+		session.stopsAt = &stopsAt
+		session.deadline = time.AfterFunc(timeout, session.stopAtDeadline)
+	}
 	session.mu.Unlock()
 
 	go session.wait()

@@ -37,8 +37,8 @@ var commandSecond = time.Second
 
 // runCommand runs a command as a managed command and waits for it to
 // finish, so that output too long to return stays readable by cursor. A
-// command that runs past maxToolWait runs on until its timeout, when devpad
-// stops it, and the call returns for the agent to wait on it again.
+// command that runs past maxToolWait runs on until its timeout, when the
+// agent stops it, and the call returns for the agent to wait on it again.
 func (e *WorkspaceExecutor) runCommand(ctx context.Context, userID, workspaceID int64, params map[string]any) domain.ToolResultPart {
 	command, _ := params["command"].(string)
 	if command == "" {
@@ -50,14 +50,14 @@ func (e *WorkspaceExecutor) runCommand(ctx context.Context, userID, workspaceID 
 		seconds = clamp(int(value), 1, maxRunCommandSeconds)
 	}
 
-	started, err := e.ws.StartForegroundCommand(ctx, userID, workspaceID, command, cwd)
+	timeout := time.Duration(seconds) * commandSecond
+	started, err := e.ws.StartForegroundCommand(ctx, userID, workspaceID, command, cwd, timeout)
 	if err != nil {
 		return commandStartFailure("run_command", err)
 	}
 	if started == nil {
 		return toolFailure("run_command", "Error: empty command start response")
 	}
-	timeout := time.Duration(seconds) * commandSecond
 	wait := min(timeout, maxToolWait)
 	status, err := e.waitForExit(ctx, userID, workspaceID, started.CommandID, wait)
 	if err != nil {
@@ -67,7 +67,12 @@ func (e *WorkspaceExecutor) runCommand(ctx context.Context, userID, workspaceID 
 		return toolFailure("run_command", "Error: %v", err)
 	}
 	if commandActive(status.Status) && timeout > wait {
-		e.stopCommandAfter(userID, workspaceID, started.CommandID, timeout-wait)
+		if started.StopsAt == "" {
+			// An agent from before it stopped commands at their timeout
+			// leaves that to devpad, until its workspace restarts with a
+			// new one.
+			e.stopCommandAfter(userID, workspaceID, started.CommandID, timeout-wait)
+		}
 		output, err := e.commandOutput(ctx, userID, workspaceID, started.CommandID, 0, status.Cursor, maxToolTextBytes)
 		if err != nil {
 			return toolFailure("run_command", "Error reading the command's output: %v", err)
@@ -78,9 +83,11 @@ func (e *WorkspaceExecutor) runCommand(ctx context.Context, userID, workspaceID 
 		}
 		return toolSuccess("run_command", message)
 	}
-	timedOut := commandActive(status.Status)
+	// Only its timeout stops a command before the call returns, as nothing
+	// else knows its id yet: devpad here, or the agent as the wait ends.
+	timedOut := commandActive(status.Status) || status.Status == "stopped"
 	var stopErr error
-	if timedOut {
+	if commandActive(status.Status) {
 		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commandStopTimeout)
 		stopped, err := e.ws.StopCommand(stopCtx, userID, workspaceID, started.CommandID)
 		cancel()

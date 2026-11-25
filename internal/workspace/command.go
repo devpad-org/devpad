@@ -15,12 +15,12 @@ func (s *service) StartCommand(ctx context.Context, userID, workspaceID int64, c
 	return c.StartCommand(ctx, command, cwd)
 }
 
-func (s *service) StartForegroundCommand(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error) {
+func (s *service) StartForegroundCommand(ctx context.Context, userID, workspaceID int64, command, cwd string, timeout time.Duration) (*agent.ManagedCommand, error) {
 	c, err := s.getAgent(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	return c.StartForegroundCommand(ctx, command, cwd)
+	return c.StartForegroundCommand(ctx, command, cwd, timeout)
 }
 
 func (s *service) CommandStatus(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error) {

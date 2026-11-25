@@ -17,6 +17,9 @@ func handleStartCommand(w http.ResponseWriter, r *http.Request) {
 		// Foreground marks a command the host waits for, as run_command
 		// does, which counts apart from long-running ones.
 		Foreground bool `json:"foreground"`
+		// TimeoutMS is when a foreground command is stopped, at most
+		// maxForegroundCommandRuntime.
+		TimeoutMS int64 `json:"timeout_ms"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
@@ -33,11 +36,13 @@ func handleStartCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	start := commandSessions.Start
+	var result *commandSessionResult
 	if req.Foreground {
-		start = commandSessions.StartForeground
+		timeoutMS := min(max(req.TimeoutMS, 0), maxForegroundCommandRuntime.Milliseconds())
+		result, err = commandSessions.StartForeground(req.Command, cwd, time.Duration(timeoutMS)*time.Millisecond)
+	} else {
+		result, err = commandSessions.Start(req.Command, cwd)
 	}
-	result, err := start(req.Command, cwd)
 	if err != nil {
 		status := http.StatusInternalServerError
 		switch {

@@ -25,24 +25,33 @@ type fakeCommand struct {
 	// that reads find more than the status counts.
 	late string
 
+	// agentStops is an agent that stops a foreground command at its
+	// timeout itself, as one from before it did not.
+	agentStops bool
+
 	command, cwd string
 	foreground   bool
+	timeout      time.Duration
 	stopped      bool
 	waits        []time.Duration
 	reads        []agent.CommandOutputOptions
 }
 
 func (f *fakeCommand) ops() *stubWorkspaceOps {
-	start := func(command, cwd string, foreground bool) (*agent.ManagedCommand, error) {
-		f.command, f.cwd, f.foreground = command, cwd, foreground
-		return &agent.ManagedCommand{CommandID: "cmd_1", Command: command, Status: "running"}, nil
+	start := func(command, cwd string, foreground bool, timeout time.Duration) (*agent.ManagedCommand, error) {
+		f.command, f.cwd, f.foreground, f.timeout = command, cwd, foreground, timeout
+		started := &agent.ManagedCommand{CommandID: "cmd_1", Command: command, Status: "running"}
+		if foreground && f.agentStops {
+			started.StopsAt = time.Now().Add(timeout).Format(time.RFC3339Nano)
+		}
+		return started, nil
 	}
 	return &stubWorkspaceOps{
 		startCommandFn: func(_ context.Context, _, _ int64, command, cwd string) (*agent.ManagedCommand, error) {
-			return start(command, cwd, false)
+			return start(command, cwd, false, 0)
 		},
-		startForegroundFn: func(_ context.Context, _, _ int64, command, cwd string) (*agent.ManagedCommand, error) {
-			return start(command, cwd, true)
+		startForegroundFn: func(_ context.Context, _, _ int64, command, cwd string, timeout time.Duration) (*agent.ManagedCommand, error) {
+			return start(command, cwd, true, timeout)
 		},
 		waitCommandFn: func(ctx context.Context, _, _ int64, _ string, wait time.Duration) (*agent.ManagedCommand, error) {
 			if err := ctx.Err(); err != nil {
@@ -124,6 +133,9 @@ func TestRunCommandWaitsForTheCommandAndReturnsItsOutput(t *testing.T) {
 	if f.command != "go test ./..." || f.cwd != "backend" {
 		t.Fatalf("started %q in %q", f.command, f.cwd)
 	}
+	if f.timeout != 120*time.Second {
+		t.Fatalf("expected the agent told the default timeout of two minutes, got %s", f.timeout)
+	}
 	if len(f.waits) != 1 || f.waits[0] <= 119*time.Second || f.waits[0] > 120*time.Second {
 		t.Fatalf("expected one wait of the default two minutes, got %v", f.waits)
 	}
@@ -141,6 +153,61 @@ func TestRunCommandWaitsForTheTimeoutItIsGiven(t *testing.T) {
 	}
 }
 
+func TestRunCommandLeavesTheTimeoutOfACommandItHandsOverToTheAgent(t *testing.T) {
+	shortenCommandSecond(t)
+	saved := maxToolWait
+	maxToolWait = 20 * time.Millisecond
+	t.Cleanup(func() { maxToolWait = saved })
+
+	f := &fakeCommand{output: "running tests\n", running: -1, agentStops: true}
+	ops := f.ops()
+	stopped := make(chan struct{}, 1)
+	ops.stopCommandFn = func(context.Context, int64, int64, string) (*agent.ManagedCommand, error) {
+		stopped <- struct{}{}
+		return &agent.ManagedCommand{CommandID: "cmd_1", Status: "stopped"}, nil
+	}
+	result := NewWorkspaceExecutor(ops).ExecuteTool(context.Background(), toolReq(1, 2, "run_command", []byte(`{"command":"go test ./...","timeout_seconds":100}`)))
+
+	if result.IsError || !strings.Contains(result.Content, "still running") {
+		t.Fatalf("expected the command handed over, got %+v", result)
+	}
+	if f.timeout != 100*time.Millisecond {
+		t.Fatalf("expected the agent told the timeout of 100 shortened seconds, got %s", f.timeout)
+	}
+	// The agent stops it at its timeout, so devpad never does.
+	select {
+	case <-stopped:
+		t.Fatal("stopped a command the agent stops at its timeout")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestRunCommandReportsACommandTheAgentStoppedAtItsTimeout(t *testing.T) {
+	shortenCommandSecond(t)
+	f := &fakeCommand{output: "still going\n", running: -1, agentStops: true}
+	ops := f.ops()
+	// The agent stopped it as the call's wait ended.
+	ops.waitCommandFn = func(context.Context, int64, int64, string, time.Duration) (*agent.ManagedCommand, error) {
+		f.stopped = true
+		return f.status(), nil
+	}
+	stops := 0
+	ops.stopCommandFn = func(context.Context, int64, int64, string) (*agent.ManagedCommand, error) {
+		stops++
+		return f.status(), nil
+	}
+	result := NewWorkspaceExecutor(ops).ExecuteTool(context.Background(), toolReq(1, 2, "run_command", []byte(`{"command":"sleep 1000","timeout_seconds":1}`)))
+
+	if !result.IsError || !strings.Contains(result.Content, "timed out after 1 second and was stopped") || !strings.Contains(result.Content, "still going") {
+		t.Fatalf("expected a timeout with the output so far, got %q", result.Content)
+	}
+	if stops != 0 {
+		t.Fatalf("stopped a command that was stopped already, %d times", stops)
+	}
+}
+
+// An agent from before it stopped commands at their timeout leaves that to
+// devpad.
 func TestRunCommandHandsOverACommandThatOutlastsACall(t *testing.T) {
 	shortenCommandSecond(t)
 	saved := maxToolWait
@@ -206,9 +273,9 @@ func TestRunCommandStopsTheCommandWhenTheCallEnds(t *testing.T) {
 	f := &fakeCommand{running: -1}
 	ops := f.ops()
 	start := ops.startForegroundFn
-	ops.startForegroundFn = func(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error) {
+	ops.startForegroundFn = func(ctx context.Context, userID, workspaceID int64, command, cwd string, timeout time.Duration) (*agent.ManagedCommand, error) {
 		defer cancel()
-		return start(ctx, userID, workspaceID, command, cwd)
+		return start(ctx, userID, workspaceID, command, cwd, timeout)
 	}
 	NewWorkspaceExecutor(ops).ExecuteTool(ctx, toolReq(1, 2, "run_command", []byte(`{"command":"go test ./..."}`)))
 
@@ -272,7 +339,12 @@ func TestRunCommandSaysWhatToDoWhenTooManyCommandsRun(t *testing.T) {
 	tooMany := func(context.Context, int64, int64, string, string) (*agent.ManagedCommand, error) {
 		return nil, &agent.AgentError{StatusCode: http.StatusTooManyRequests, Message: "too many running command sessions"}
 	}
-	ops := &stubWorkspaceOps{startCommandFn: tooMany, startForegroundFn: tooMany}
+	ops := &stubWorkspaceOps{
+		startCommandFn: tooMany,
+		startForegroundFn: func(ctx context.Context, userID, workspaceID int64, command, cwd string, _ time.Duration) (*agent.ManagedCommand, error) {
+			return tooMany(ctx, userID, workspaceID, command, cwd)
+		},
+	}
 	for tool, hint := range map[string]string{"run_command": "wait_for_exit", "start_command": "stop_command"} {
 		result := NewWorkspaceExecutor(ops).ExecuteTool(context.Background(), toolReq(1, 2, tool, []byte(`{"command":"make"}`)))
 		if !result.IsError || !strings.Contains(result.Content, hint) {

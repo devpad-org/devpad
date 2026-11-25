@@ -23,7 +23,7 @@ type stubWorkspaceOps struct {
 	listFilesFn         func(ctx context.Context, userID, workspaceID int64, path string, opts agent.ListFilesOptions) (*agent.FileList, error)
 	searchFilesFn       func(ctx context.Context, userID, workspaceID int64, opts agent.SearchOptions) (*agent.SearchResponse, error)
 	startCommandFn      func(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error)
-	startForegroundFn   func(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error)
+	startForegroundFn   func(ctx context.Context, userID, workspaceID int64, command, cwd string, timeout time.Duration) (*agent.ManagedCommand, error)
 	commandStatusFn     func(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error)
 	waitCommandFn       func(ctx context.Context, userID, workspaceID int64, commandID string, wait time.Duration) (*agent.ManagedCommand, error)
 	readCommandOutputFn func(ctx context.Context, userID, workspaceID int64, commandID string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error)
@@ -118,9 +118,9 @@ func (s *stubWorkspaceOps) StartCommand(ctx context.Context, userID, workspaceID
 	return nil, nil
 }
 
-func (s *stubWorkspaceOps) StartForegroundCommand(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error) {
+func (s *stubWorkspaceOps) StartForegroundCommand(ctx context.Context, userID, workspaceID int64, command, cwd string, timeout time.Duration) (*agent.ManagedCommand, error) {
 	if s.startForegroundFn != nil {
-		return s.startForegroundFn(ctx, userID, workspaceID, command, cwd)
+		return s.startForegroundFn(ctx, userID, workspaceID, command, cwd, timeout)
 	}
 	return nil, nil
 }
