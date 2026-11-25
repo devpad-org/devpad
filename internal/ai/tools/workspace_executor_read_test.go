@@ -35,6 +35,10 @@ func TestReadFileReturnsAFileThatFitsAsItIs(t *testing.T) {
 	if content, isError := readWith(t, "read_file", file, `{"path":"main.go"}`); isError || content != file {
 		t.Fatalf("got %q", content)
 	}
+	// Some models fill each optional parameter, with null.
+	if content, isError := readWith(t, "read_file", file, `{"path":"main.go","start_line":null,"end_line":null}`); isError || content != file {
+		t.Fatalf("with a null range, got %q", content)
+	}
 }
 
 func TestReadFileCutsALongFileAfterAWholeLine(t *testing.T) {

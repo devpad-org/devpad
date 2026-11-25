@@ -27,8 +27,10 @@ func (e *WorkspaceExecutor) readFile(ctx context.Context, req ExecutionRequest, 
 		}
 		return e.readImage(ctx, req, path, data)
 	}
-	_, hasStart := params["start_line"]
-	_, hasEnd := params["end_line"]
+	// A model that fills each optional parameter sends a whole read's as
+	// null.
+	_, hasStart := params["start_line"].(float64)
+	_, hasEnd := params["end_line"].(float64)
 	if hasStart || hasEnd || req.ToolName == "read_file_lines" {
 		return readLines(req.ToolName, string(data), params)
 	}
