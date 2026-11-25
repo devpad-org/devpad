@@ -29,8 +29,10 @@ const (
 	// managedCommandStopTimeout bounds stopping a command at its timeout,
 	// which kills it managedCommandStopGraceTime after asking it to end.
 	managedCommandStopTimeout = 10 * time.Second
-	// maxFinishedCommandSessions bounds the finished commands whose output
-	// is kept, each up to maxManagedCommandOutput; the oldest go first.
+	// maxFinishedCommandSessions bounds the finished commands of each kind
+	// whose output is kept, each up to maxManagedCommandOutput; the oldest
+	// go first. The kinds count apart, so that many run_command calls never
+	// push out the last output of a dev server that stopped.
 	maxFinishedCommandSessions = 32
 	// maxCommandWait bounds one wait for a command to finish, below the
 	// host client's request timeout. The host waits longer in several.
@@ -309,12 +311,14 @@ func (m *commandSessionManager) runningSessionsLocked(foreground bool) int {
 	return running
 }
 
+// pruneLocked drops the finished commands kept longer than cleanupAfter,
+// and of each kind all but the newest maxFinishedCommandSessions.
 func (m *commandSessionManager) pruneLocked(now time.Time) {
 	type finished struct {
 		id string
 		at time.Time
 	}
-	var kept []finished
+	kept := map[bool][]finished{}
 	for id, session := range m.sessions {
 		finishedAt := session.finishedAtTime()
 		switch {
@@ -322,14 +326,16 @@ func (m *commandSessionManager) pruneLocked(now time.Time) {
 		case now.Sub(*finishedAt) > m.cleanupAfter:
 			delete(m.sessions, id)
 		default:
-			kept = append(kept, finished{id, *finishedAt})
+			kept[session.foreground] = append(kept[session.foreground], finished{id, *finishedAt})
 		}
 	}
-	if len(kept) <= maxFinishedCommandSessions {
-		return
-	}
-	slices.SortFunc(kept, func(a, b finished) int { return a.at.Compare(b.at) })
-	for _, f := range kept[:len(kept)-maxFinishedCommandSessions] {
-		delete(m.sessions, f.id)
+	for _, list := range kept {
+		if len(list) <= maxFinishedCommandSessions {
+			continue
+		}
+		slices.SortFunc(list, func(a, b finished) int { return a.at.Compare(b.at) })
+		for _, f := range list[:len(list)-maxFinishedCommandSessions] {
+			delete(m.sessions, f.id)
+		}
 	}
 }

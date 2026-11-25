@@ -259,6 +259,37 @@ func TestCommandSessionManagerKeepsTheNewestFinishedCommands(t *testing.T) {
 	}
 }
 
+func TestCommandSessionManagerKeepsFinishedCommandsOfEachKindApart(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+
+	server, err := manager.Start(`printf crashed; exit 1`, t.TempDir())
+	if err != nil {
+		t.Fatalf("start command: %v", err)
+	}
+	if _, err := manager.Wait(context.Background(), server.CommandID, 10*time.Second); err != nil {
+		t.Fatalf("wait for command: %v", err)
+	}
+	// Many more commands waited on finish after it, and each start prunes.
+	for range maxFinishedCommandSessions + 2 {
+		session, err := manager.StartForeground(`true`, t.TempDir(), time.Minute)
+		if err != nil {
+			t.Fatalf("start foreground command: %v", err)
+		}
+		if _, err := manager.Wait(context.Background(), session.CommandID, 10*time.Second); err != nil {
+			t.Fatalf("wait for command: %v", err)
+		}
+	}
+	if _, err := manager.StartForeground(`true`, t.TempDir(), time.Minute); err != nil {
+		t.Fatalf("start foreground command: %v", err)
+	}
+
+	output, err := manager.ReadOutput(context.Background(), server.CommandID, 0, 1024, 0)
+	if err != nil || output.Output != "crashed" {
+		t.Fatalf("expected the long-running command's output kept, got %+v %v", output, err)
+	}
+}
+
 func TestCommandSessionManagerStopsAForegroundCommandAtItsTimeout(t *testing.T) {
 	requireCommandShell(t)
 	manager := newCommandSessionManager(64*1024, 4, time.Minute)
