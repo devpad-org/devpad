@@ -71,6 +71,56 @@ func TestSearchInAGitCheckoutReadsWhatGitWouldTrack(t *testing.T) {
 	}
 }
 
+func TestSearchReadsSubmodulesAndNestedRepos(t *testing.T) {
+	lib := t.TempDir()
+	if err := os.WriteFile(filepath.Join(lib, "lib.go"), []byte("func needle() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, lib, "init", "-q")
+	runGit(t, lib, "add", ".")
+	runGit(t, lib, "commit", "-q", "-m", "lib")
+
+	root := searchTree(t, map[string]string{
+		"main.go":                   "needle\n",
+		"nested/.gitignore":         "build/\n",
+		"nested/a.go":               "needle\n",
+		"nested/new.go":             "needle\n",
+		"nested/build/out.js":       "needle\n",
+		"nested/node_modules/x.js":  "needle\n",
+		"nested/deeper/b.go":        "needle\n",
+		"nested/deeper/ignored.log": "needle\n",
+	})
+	runGit(t, root, "init", "-q")
+	runGit(t, root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib")
+	runGit(t, root, "add", "main.go")
+	runGit(t, root, "commit", "-q", "-m", "init")
+	runGit(t, filepath.Join(root, "nested"), "init", "-q")
+	runGit(t, filepath.Join(root, "nested"), "add", ".gitignore", "a.go")
+	runGit(t, filepath.Join(root, "nested"), "commit", "-q", "-m", "nested")
+	if err := os.WriteFile(filepath.Join(root, "nested", "deeper", ".gitignore"), []byte("*.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, filepath.Join(root, "nested", "deeper"), "init", "-q")
+
+	got := resultFiles(search(t, searchRequest{Pattern: "needle"}))
+	want := []string{"lib/lib.go", "main.go", "nested/a.go", "nested/deeper/b.go", "nested/new.go"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("searched %q, want %q", got, want)
+	}
+
+	// A submodule that is not checked out has nothing to search.
+	if err := os.RemoveAll(filepath.Join(root, "lib")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got = resultFiles(search(t, searchRequest{Pattern: "needle"}))
+	if want := []string{"main.go", "nested/a.go", "nested/deeper/b.go", "nested/new.go"}; !slices.Equal(got, want) {
+		t.Fatalf("with lib/ empty, searched %q, want %q", got, want)
+	}
+}
+
 func TestSearchOutsideAGitCheckoutSkipsHiddenAndDependencyDirectories(t *testing.T) {
 	searchTree(t, map[string]string{
 		"main.go":            "needle\n",

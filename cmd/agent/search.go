@@ -154,30 +154,91 @@ func searchPaths(ctx context.Context, filter string) []string {
 			skipped = append(skipped, dir)
 		}
 	}
-	paths, err := gitSearchPaths(ctx)
+	paths, err := gitSearchPaths(ctx, workspaceRoot, skipped, maxNestedSearchRepos)
 	if err != nil {
 		return walkSearchPaths(skipped)
 	}
-	return slices.DeleteFunc(paths, func(rel string) bool {
-		for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
-			if slices.Contains(skipped, part) {
-				return true
-			}
-		}
-		return false
-	})
+	return paths
 }
 
-func gitSearchPaths(ctx context.Context) ([]string, error) {
-	out, err := gitCommand(ctx, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+// maxNestedSearchRepos is how many repos deep a search follows submodules
+// and repos nested in the workspace's.
+const maxNestedSearchRepos = 3
+
+// gitSearchPaths lists the files git tracks in the repo at dir and the new
+// ones it does not ignore, relative to dir and leaving out the skipped
+// directories. Git lists a submodule, or a repo nested in this one, as a
+// single entry; its files are those its own repo lists, depth repos down.
+func gitSearchPaths(ctx context.Context, dir string, skipped []string, depth int) ([]string, error) {
+	tracked, err := gitCommandIn(ctx, dir, "ls-files", "-z", "--stage").Output()
 	if err != nil {
 		return nil, err
 	}
-	paths := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
-	// Tracked files come before new ones, and a conflicted file is listed
-	// once for each of its stages.
+	untracked, err := gitCommandIn(ctx, dir, "ls-files", "-z", "--others", "--exclude-standard").Output()
+	if err != nil {
+		return nil, err
+	}
+	var paths, repos []string
+	for _, entry := range nulSeparated(tracked) {
+		// Each entry is "<mode> <object> <stage>\t<path>", and a conflicted
+		// file has one for each of its stages.
+		meta, path, ok := strings.Cut(entry, "\t")
+		switch {
+		case !ok:
+		case strings.HasPrefix(meta, "160000 "):
+			repos = append(repos, path)
+		default:
+			paths = append(paths, path)
+		}
+	}
+	for _, path := range nulSeparated(untracked) {
+		if repo, ok := strings.CutSuffix(path, "/"); ok {
+			repos = append(repos, repo)
+		} else {
+			paths = append(paths, path)
+		}
+	}
+	paths = slices.DeleteFunc(paths, func(rel string) bool { return inSkippedDir(rel, skipped) })
+
+	for _, repo := range repos {
+		if depth == 0 || inSkippedDir(repo, skipped) {
+			continue
+		}
+		full := filepath.Join(dir, repo)
+		// A submodule that is not checked out has no files, and git run in
+		// its empty directory would list the outer repo's.
+		if _, err := os.Lstat(filepath.Join(full, ".git")); err != nil {
+			continue
+		}
+		nested, err := gitSearchPaths(ctx, full, skipped, depth-1)
+		if err != nil {
+			continue // a repo git cannot read has nothing to search
+		}
+		for _, rel := range nested {
+			paths = append(paths, repo+"/"+rel)
+		}
+	}
 	slices.Sort(paths)
-	return slices.DeleteFunc(slices.Compact(paths), func(p string) bool { return p == "" }), nil
+	return slices.Compact(paths), nil
+}
+
+// nulSeparated splits git's -z output into its entries.
+func nulSeparated(out []byte) []string {
+	if len(out) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+}
+
+// inSkippedDir reports whether a path lies in one of the skipped
+// directories.
+func inSkippedDir(rel string, skipped []string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if slices.Contains(skipped, part) {
+			return true
+		}
+	}
+	return false
 }
 
 func walkSearchPaths(skipped []string) []string {
