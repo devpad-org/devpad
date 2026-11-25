@@ -272,12 +272,14 @@ export function toolResultMeta(seg: ToolDisplaySegment): string {
     }
     case 'search_files': {
       // A conversation from before results were text keeps them as JSON,
-      // an array of matches.
+      // an array of matches, or null for none.
       const saved = parseJSON(seg.result)
+      if (saved === null) return '0 matches'
       if (Array.isArray(saved)) return `${saved.length} ${pluralize(saved.length, 'match', 'matches')}`
       // Matches come one a line as path:line:content, context lines as
-      // path-line-content, groups apart with --, and notes in brackets.
-      const lines = seg.result.split('\n').filter((line) => line !== '' && line !== '--' && !line.startsWith('['))
+      // path-line-content, groups apart with --, and notes in brackets. A
+      // path may start with a bracket too, as a Next.js route's [id]/ does.
+      const lines = seg.result.split('\n').filter((line) => line !== '' && line !== '--' && !isSearchNote(line))
       const args = parseToolArgs(seg.args)
       if (args?.files_only === true) return `${lines.length} ${pluralize(lines.length, 'file')}`
       // Without context lines every line is a match.
@@ -420,6 +422,13 @@ function truncateMiddle(value: string, maxLength = 82): string {
 function truncateEnd(value: string, maxLength = 96): string {
   if (value.length <= maxLength) return value
   return `${value.slice(0, maxLength - 1)}…`
+}
+
+// isSearchNote tells the notes search_files writes in brackets, saying it
+// found nothing, stopped, or cut its output, from a path that starts with a
+// bracket.
+function isSearchNote(line: string): boolean {
+  return /^\[(No matches\.|No files match\.|Stopped at \d+ |Output truncated to \d+ bytes\.)[^\n]*\]$/.test(line)
 }
 
 // isSearchMatchLine tells a search_files match (path:line:content) from a
