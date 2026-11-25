@@ -91,3 +91,17 @@ func TestSearchFilesCapsItsOutput(t *testing.T) {
 		t.Fatalf("returned %d bytes, ending %q", len(content), content[len(content)-120:])
 	}
 }
+
+func TestSearchFilesQuotesPathsThatWouldBreakALine(t *testing.T) {
+	_, content, _ := searchWith(t, `{"pattern":"needle"}`, &agent.SearchResponse{Results: []agent.SearchResult{
+		{File: "a\nb.go", Line: 3, Content: "needle"},
+		{File: "c.go", Line: 1, Content: "needle"},
+	}})
+	if want := "\"a\\nb.go\":3:needle\nc.go:1:needle"; content != want {
+		t.Fatalf("got %q, want %q", content, want)
+	}
+	_, content, _ = searchWith(t, `{"files_only":true,"path_filter":"*.go"}`, &agent.SearchResponse{Files: []string{"a\nb.go", "c.go"}})
+	if want := "\"a\\nb.go\"\nc.go"; content != want {
+		t.Fatalf("files_only: got %q, want %q", content, want)
+	}
+}

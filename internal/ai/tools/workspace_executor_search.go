@@ -45,11 +45,12 @@ func (e *WorkspaceExecutor) searchFiles(ctx context.Context, userID, workspaceID
 // searchText writes what a search found as grep does: a matching line as
 // path:line:content, a line of context around it as path-line-content, and
 // -- between lines that are not next to each other; or one path a line for
-// the files of a files_only search.
+// the files of a files_only search. A path with a control character, such
+// as a newline, is quoted, as list_files writes it, so it keeps to its line.
 func searchText(resp *agent.SearchResponse, opts agent.SearchOptions) string {
 	var b strings.Builder
 	for _, file := range resp.Files {
-		b.WriteString(file + "\n")
+		b.WriteString(displayPath(file) + "\n")
 	}
 	writeSearchMatches(&b, resp.Results, opts.ContextLines > 0)
 	switch {
@@ -99,9 +100,9 @@ func writeSearchMatches(b *strings.Builder, results []agent.SearchResult, withCo
 		lines[n] = line{text, match}
 	}
 	for _, r := range results {
-		if r.File != file {
+		if displayPath(r.File) != file {
 			flush()
-			file = r.File
+			file = displayPath(r.File)
 		}
 		for i, text := range r.Before {
 			add(r.Line-len(r.Before)+i, text, false)
