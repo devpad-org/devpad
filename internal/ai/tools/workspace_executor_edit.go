@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,13 +30,18 @@ type textEdit struct {
 }
 
 // textEdits is edit_file's list of edits. It also takes the list written as
-// a JSON string, as some models send an array.
+// a JSON string, as some models send an array, and null or an empty string
+// for no list, as some send a parameter they leave unused.
 type textEdits []textEdit
 
 func (t *textEdits) UnmarshalJSON(data []byte) error {
 	var text string
 	if json.Unmarshal(data, &text) == nil {
 		data = []byte(text)
+	}
+	if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*t = nil
+		return nil
 	}
 	return json.Unmarshal(data, (*[]textEdit)(t))
 }

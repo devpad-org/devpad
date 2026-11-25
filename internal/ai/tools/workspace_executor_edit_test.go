@@ -98,6 +98,16 @@ func TestEditFileKeepsWindowsLineEndings(t *testing.T) {
 	}
 }
 
+func TestEditFileTakesAnUnusedEditsParameter(t *testing.T) {
+	// Some models fill each optional parameter, with null or nothing.
+	for _, edits := range []string{`null`, `""`, `[]`} {
+		written, content, isError := editWith(t, "a\nb\n", `{"path":"f.go","old_text":"b","new_text":"B","edits":`+edits+`}`)
+		if isError || written == nil || *written != "a\nB\n" {
+			t.Fatalf("edits %s: wrote %v: %q", edits, written, content)
+		}
+	}
+}
+
 func TestEditFileExplainsAMiss(t *testing.T) {
 	file := "func a() {\n\treturn 1\n}\n\nx := 1\ny := 2\n"
 	for _, tc := range []struct{ name, args, want string }{
