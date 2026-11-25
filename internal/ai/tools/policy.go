@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 )
 
@@ -19,21 +20,27 @@ func CommandFromArgs(args string) string {
 	return params.Command
 }
 
-// CommandNeedsSudoApproval returns whether the encoded command-tool args require approval.
+// sudoWord matches sudo as a word of its own: after a separator such as ;
+// or |, in $( ), at the end of a path such as /usr/bin/sudo, or assigned
+// to a variable, and sudo-rs too. It is not part of a longer name, such as
+// sudoers or pseudo, nor a flag such as --sudo.
+var sudoWord = regexp.MustCompile(`(?:^|[^\w.-])sudo(?:-rs)?(?:$|[^\w.-])`)
+
+// shellQuoting is what the shell removes from a word before running it: a
+// backslash before a newline joins lines, and quotes and backslashes go,
+// so that su""do, 'sudo' and s\udo all run sudo.
+var shellQuoting = strings.NewReplacer("\\\n", "", `\`, "", `"`, "", "'", "")
+
+// CommandNeedsSudoApproval returns whether the encoded command-tool args
+// require approval: whether the command, once its quoting is removed, names
+// sudo as a word. It sees a sudo written in the command, quoted or not, but
+// not one the command builds as it runs or that a script it runs calls.
 func CommandNeedsSudoApproval(args string) bool {
 	command := CommandFromArgs(args)
 	if command == "" {
 		return false
 	}
-
-	fields := strings.Fields(command)
-	for _, field := range fields {
-		if field == "sudo" {
-			return true
-		}
-	}
-
-	return false
+	return sudoWord.MatchString(shellQuoting.Replace(command))
 }
 
 // ToolCallNeedsSudoApproval returns whether a tool call should require user approval.
