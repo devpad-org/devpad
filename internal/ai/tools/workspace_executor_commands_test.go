@@ -428,3 +428,22 @@ func TestReadCommandOutputCapsMaxBytes(t *testing.T) {
 		t.Fatalf("expected a read of at most %d bytes, got %+v", maxToolTextBytes, f.reads)
 	}
 }
+
+func TestReadCommandOutputAtExitKeepsToATinyMaxBytes(t *testing.T) {
+	f := &fakeCommand{output: numberedLines(300)}
+	result := NewWorkspaceExecutor(f.ops()).ExecuteTool(context.Background(), toolReq(1, 2, "read_command_output", []byte(`{"command_id":"cmd_1","max_bytes":2,"wait_for_exit":true}`)))
+
+	var payload agent.CommandOutput
+	if err := json.Unmarshal([]byte(result.Content), &payload); err != nil {
+		t.Fatalf("unmarshal result content: %v", err)
+	}
+	if !strings.HasSuffix(payload.Output, "]\n\n9\n") || !strings.Contains(payload.Output, "2998 bytes of output left out") {
+		t.Fatalf("expected only the last 2 bytes and a note, got %q", payload.Output)
+	}
+	// A read of no bytes would get the agent's default size.
+	for _, read := range f.reads {
+		if read.MaxBytes <= 0 {
+			t.Fatalf("asked the agent for %d bytes, which it reads as its default; reads %+v", read.MaxBytes, f.reads)
+		}
+	}
+}

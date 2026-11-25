@@ -209,6 +209,11 @@ func (e *WorkspaceExecutor) commandOutput(ctx context.Context, userID, workspace
 	// still running has printed more since its status gave end, which the
 	// caller's next read, from end, will show.
 	read := func(cursor int64, size int) (*agent.CommandOutput, error) {
+		if size <= 0 {
+			// A read of no bytes would get the agent's default size
+			// instead, as a budget too small to share out asks for.
+			return &agent.CommandOutput{CommandID: commandID, Cursor: cursor, NextCursor: cursor}, nil
+		}
 		out, err := e.ws.ReadCommandOutput(ctx, userID, workspaceID, commandID, agent.CommandOutputOptions{Cursor: cursor, MaxBytes: size})
 		if err == nil && out == nil {
 			err = errors.New("empty command output response")
