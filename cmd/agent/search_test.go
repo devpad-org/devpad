@@ -222,6 +222,11 @@ func TestSearchFilesOnlyFindsFilesByName(t *testing.T) {
 	}{
 		{"*.vue", []string{"frontend/src/App.vue", "frontend/src/components/A.vue"}},
 		{"src/*.{vue,ts}", []string{"frontend/src/App.vue", "frontend/src/main.ts"}},
+		// Each of a {a,b}'s alternatives is a glob, braces inside it too.
+		{"{*.ts,*.vue}", []string{"frontend/src/App.vue", "frontend/src/components/A.vue", "frontend/src/main.ts"}},
+		{"{components/**,*_test.go}", []string{"frontend/src/components/A.vue", "internal/auth/service_test.go"}},
+		{"src/{App,main}.{vue,t?}", []string{"frontend/src/App.vue", "frontend/src/main.ts"}},
+		{"{auth/{service,x}.go,main.ts}", []string{"frontend/src/main.ts", "internal/auth/service.go"}},
 		{"frontend/**/*.vue", []string{"frontend/src/App.vue", "frontend/src/components/A.vue"}},
 		{"internal/**/*_test.go", []string{"internal/auth/service_test.go"}},
 		{"internal/", []string{"internal/auth/service.go", "internal/auth/service_test.go"}},
@@ -267,8 +272,10 @@ func TestSearchMatchesBracketsInNames(t *testing.T) {
 
 func TestSearchRefusesABadFilter(t *testing.T) {
 	searchTree(t, map[string]string{"a.go": "x\n"})
-	if _, err := searchFiles(context.Background(), searchRequest{Pattern: "x", PathFilter: "*.{go"}); err == nil || !strings.Contains(err.Error(), "path_filter") {
-		t.Fatalf("expected the filter refused, got %v", err)
+	for _, filter := range []string{"*.{go", "{*.go,{a,b}"} {
+		if _, err := searchFiles(context.Background(), searchRequest{Pattern: "x", PathFilter: filter}); err == nil || !strings.Contains(err.Error(), "path_filter") {
+			t.Fatalf("%s: expected the filter refused, got %v", filter, err)
+		}
 	}
 }
 

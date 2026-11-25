@@ -399,7 +399,7 @@ type pathMatchers struct {
 
 // newPathMatcher reads a search's path filter. A filter with glob
 // characters is a glob, where * and ? stay within a directory, ** spans
-// directories, [abc] is one of its characters and {a,b} is either, matched
+// directories, [abc] is one of its characters and {a,b} is either glob, matched
 // against the end of a path from a directory boundary: *.ts matches every
 // .ts file, and internal/**/*.go every .go file under any internal/. Any
 // other filter is text a path contains, such as src/. An empty filter
@@ -451,8 +451,17 @@ func (m pathMatchers) choose(paths []string) func(string) bool {
 // globRegexp compiles a path filter's glob, with literalBrackets taking
 // [ and ] as themselves rather than as a set of characters.
 func globRegexp(glob string, literalBrackets bool) (*regexp.Regexp, error) {
+	pattern, err := globPattern(glob, literalBrackets)
+	if err != nil {
+		return nil, err
+	}
+	return regexp.Compile(`^(?:.*/)?` + pattern + `$`)
+}
+
+// globPattern translates a glob into a regular expression, each of the
+// alternatives in a {a,b} a glob of its own.
+func globPattern(glob string, literalBrackets bool) (string, error) {
 	var b strings.Builder
-	b.WriteString(`^(?:.*/)?`)
 	for i := 0; i < len(glob); i++ {
 		switch glob[i] {
 		case '*':
@@ -475,7 +484,7 @@ func globRegexp(glob string, literalBrackets bool) (*regexp.Regexp, error) {
 			}
 			end := strings.IndexByte(glob[i+1:], ']')
 			if end < 0 {
-				return nil, fmt.Errorf("%q has a [ without a ]", glob)
+				return "", fmt.Errorf("%q has a [ without a ]", glob)
 			}
 			class := glob[i+1 : i+1+end]
 			if strings.HasPrefix(class, "!") {
@@ -484,20 +493,47 @@ func globRegexp(glob string, literalBrackets bool) (*regexp.Regexp, error) {
 			b.WriteString("[" + class + "]")
 			i += end + 1
 		case '{':
-			end := strings.IndexByte(glob[i+1:], '}')
-			if end < 0 {
-				return nil, fmt.Errorf("%q has a { without a }", glob)
+			alternatives, n, ok := braceAlternatives(glob[i:])
+			if !ok {
+				return "", fmt.Errorf("%q has a { without a }", glob)
 			}
-			alternatives := strings.Split(glob[i+1:i+1+end], ",")
+			patterns := make([]string, len(alternatives))
 			for j, alternative := range alternatives {
-				alternatives[j] = regexp.QuoteMeta(alternative)
+				pattern, err := globPattern(alternative, literalBrackets)
+				if err != nil {
+					return "", err
+				}
+				patterns[j] = pattern
 			}
-			b.WriteString("(?:" + strings.Join(alternatives, "|") + ")")
-			i += end + 1
+			b.WriteString("(?:" + strings.Join(patterns, "|") + ")")
+			i += n - 1
 		default:
 			b.WriteString(regexp.QuoteMeta(glob[i : i+1]))
 		}
 	}
-	b.WriteString(`$`)
-	return regexp.Compile(b.String())
+	return b.String(), nil
+}
+
+// braceAlternatives splits the {a,b} that glob starts with into its
+// alternatives, and says how long it is, or false when its { is not
+// closed. A {} inside it belongs to the alternative that holds it.
+func braceAlternatives(glob string) ([]string, int, bool) {
+	var alternatives []string
+	depth, from := 0, 1
+	for i := 0; i < len(glob); i++ {
+		switch glob[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth == 0 {
+				return append(alternatives, glob[from:i]), i + 1, true
+			}
+		case ',':
+			if depth == 1 {
+				alternatives = append(alternatives, glob[from:i])
+				from = i + 1
+			}
+		}
+	}
+	return nil, 0, false
 }
