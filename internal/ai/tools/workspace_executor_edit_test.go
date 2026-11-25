@@ -162,3 +162,50 @@ func TestShiftOffsetMovesOffsetsInsideReplacedText(t *testing.T) {
 		}
 	}
 }
+
+func TestShiftOffsetAgreesWithShiftingOneReplacementAtATime(t *testing.T) {
+	// slowShift shifts x past each replacement in turn.
+	slowShift := func(x int, offsets []int, oldLen, newLen int, end bool) int {
+		shift := 0
+		for _, off := range offsets {
+			switch {
+			case x <= off:
+				return x + shift
+			case x >= off+oldLen:
+				shift += newLen - oldLen
+			case end:
+				return off + shift + newLen
+			default:
+				return off + shift
+			}
+		}
+		return x + shift
+	}
+	for _, lens := range [][2]int{{1, 1}, {1, 3}, {3, 0}, {4, 2}} {
+		oldLen, newLen := lens[0], lens[1]
+		// Replacements back to back and apart, as indexesOf finds them.
+		offsets := []int{0, oldLen, 2*oldLen + 1, 3*oldLen + 6, 4*oldLen + 12}
+		for x := 0; x <= 5*oldLen+14; x++ {
+			for _, end := range []bool{false, true} {
+				if got, want := shiftOffset(x, offsets, oldLen, newLen, end), slowShift(x, offsets, oldLen, newLen, end); got != want {
+					t.Errorf("shiftOffset(%d, %v, %d, %d, end=%t) = %d, want %d", x, offsets, oldLen, newLen, end, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestEditFileReplacesEveryOneOfVeryManyQuickly(t *testing.T) {
+	// Each replacement's line counted from the start of the file read
+	// about 10^11 bytes here; once through the file reads a megabyte.
+	const lines = 500_000
+	written, content, isError := editWith(t, strings.Repeat("x\n", lines),
+		`{"path":"f.go","edits":[{"old_text":"x","new_text":"yy","replace_all":true},{"old_text":"y","new_text":"z","replace_all":true}]}`)
+	if isError || written == nil || *written != strings.Repeat("zz\n", lines) {
+		t.Fatalf("got %q", content)
+	}
+	// The first edit makes one replacement a line, and the second two.
+	if want := fmt.Sprintf("Made %d replacements in f.go: lines 1–%d.", 3*lines, lines); content != want {
+		t.Fatalf("got %q, want %q", content, want)
+	}
+}

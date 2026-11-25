@@ -167,41 +167,74 @@ func indexesOf(s, sub string) []int {
 }
 
 // shiftOffset moves an offset in content to where it lies once the text of
-// oldLen bytes at each of offsets is replaced by text of newLen bytes. An
-// offset inside replaced text moves to the start of its replacement, or to
-// its end for the end of a range.
+// oldLen bytes at each of offsets, which increase and do not overlap, is
+// replaced by text of newLen bytes. An offset inside replaced text moves to
+// the start of its replacement, or to its end for the end of a range.
 func shiftOffset(x int, offsets []int, oldLen, newLen int, end bool) int {
-	shift := 0
-	for _, off := range offsets {
-		switch {
-		case x <= off:
-			return x + shift
-		case x >= off+oldLen:
-			shift += newLen - oldLen
-		case end:
-			return off + shift + newLen
-		default:
-			return off + shift
+	// Of the k replacements that start before x, every one but the last
+	// ends at or before it.
+	k, _ := slices.BinarySearch(offsets, x)
+	delta := newLen - oldLen
+	if k > 0 && x < offsets[k-1]+oldLen {
+		start := offsets[k-1] + (k-1)*delta
+		if end {
+			return start + newLen
 		}
+		return start
 	}
-	return x + shift
+	return x + k*delta
 }
 
-func lineAt(content string, offset int) int {
-	return 1 + strings.Count(content[:offset], "\n")
+// lineCounter tells the lines of offsets in content asked for in order,
+// reading content once across all of them, as a replace_all of a common
+// word in a large file asks for very many.
+type lineCounter struct {
+	content      string
+	offset, line int
+}
+
+func newLineCounter(content string) *lineCounter {
+	return &lineCounter{content: content, line: 1}
+}
+
+// at returns the line offset lies on, which is no earlier than the last
+// offset asked for.
+func (c *lineCounter) at(offset int) int {
+	c.line += strings.Count(c.content[c.offset:offset], "\n")
+	c.offset = offset
+	return c.line
 }
 
 // editedLines lists the lines the edits' new text lies on, joining those
 // that touch.
 func editedLines(content string, ranges []editRange) string {
+	// lastByte is where a range's new text ends, or starts when it is none.
+	lastByte := func(r editRange) int {
+		if r.end > r.start {
+			return r.end - 1
+		}
+		return r.start
+	}
+	offsets := make([]int, 0, 2*len(ranges))
+	for _, r := range ranges {
+		offsets = append(offsets, r.start, lastByte(r))
+	}
+	slices.Sort(offsets)
+	offsets = slices.Compact(offsets)
+	lineOfOffset := make([]int, len(offsets))
+	counter := newLineCounter(content)
+	for i, off := range offsets {
+		lineOfOffset[i] = counter.at(off)
+	}
+	lineAt := func(offset int) int {
+		i, _ := slices.BinarySearch(offsets, offset)
+		return lineOfOffset[i]
+	}
+
 	type span struct{ first, last int }
 	spans := make([]span, 0, len(ranges))
 	for _, r := range ranges {
-		first, last := lineAt(content, r.start), lineAt(content, r.start)
-		if r.end > r.start {
-			last = lineAt(content, r.end-1)
-		}
-		spans = append(spans, span{first, last})
+		spans = append(spans, span{lineAt(r.start), lineAt(lastByte(r))})
 	}
 	slices.SortFunc(spans, func(a, b span) int { return a.first - b.first })
 	var merged []span
@@ -231,15 +264,17 @@ func editedLines(content string, ranges []editRange) string {
 	return noun + " " + strings.Join(parts, ", ")
 }
 
-// lineList names the lines offsets lie on, such as "lines 3, 17 and 40".
+// lineList names the lines offsets, which increase, lie on, such as
+// "lines 3, 17 and 40".
 func lineList(content string, offsets []int) string {
 	var lines []string
+	counter := newLineCounter(content)
 	for i, off := range offsets {
 		if i == maxEditLinesListed {
 			lines = append(lines, fmt.Sprintf("%d more", len(offsets)-i))
 			break
 		}
-		lines = append(lines, fmt.Sprintf("%d", lineAt(content, off)))
+		lines = append(lines, fmt.Sprintf("%d", counter.at(off)))
 	}
 	if len(lines) == 1 {
 		return "line " + lines[0]
