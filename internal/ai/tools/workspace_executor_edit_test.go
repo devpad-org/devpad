@@ -98,6 +98,20 @@ func TestEditFileKeepsWindowsLineEndings(t *testing.T) {
 	}
 }
 
+func TestEditFileMatchesEachLineEndingOfAFileThatMixesThem(t *testing.T) {
+	for _, c := range []struct{ args, want string }{
+		// Lines with Unix endings match old_text as written, and keep them.
+		{`{"path":"f.go","old_text":"b\nc","new_text":"B\nC"}`, "a\r\nB\nC\n"},
+		// Lines with Windows endings match it with theirs, and keep them.
+		{`{"path":"f.go","old_text":"a\nb","new_text":"A\nB"}`, "A\r\nB\nc\n"},
+	} {
+		written, content, isError := editWith(t, "a\r\nb\nc\n", c.args)
+		if isError || written == nil || *written != c.want {
+			t.Fatalf("%s: wrote %v: %q", c.args, written, content)
+		}
+	}
+}
+
 func TestEditFileTakesAnUnusedEditsParameter(t *testing.T) {
 	// Some models fill each optional parameter, with null or nothing.
 	for _, edits := range []string{`null`, `""`, `[]`} {

@@ -99,14 +99,17 @@ func applyEdits(content string, edits []textEdit) (string, []editRange, error) {
 		}
 		return "", nil, err
 	}
-	// A file with Windows line endings keeps them, whichever the model
-	// wrote.
 	crlf := strings.Contains(content, "\r\n")
 	var ranges []editRange
 	for i, edit := range edits {
 		oldText, newText := edit.OldText, edit.NewText
+		// A file with Windows line endings keeps them, whichever the model
+		// wrote, unless the file mixes both and has old_text exactly as
+		// written, with Unix ones.
 		if crlf && !strings.Contains(oldText, "\r\n") {
-			oldText, newText = toCRLF(oldText), toCRLF(newText)
+			if withCRLF := toCRLF(oldText); strings.Contains(content, withCRLF) || !strings.Contains(content, oldText) {
+				oldText, newText = withCRLF, toCRLF(newText)
+			}
 		}
 		switch {
 		case oldText == "":
