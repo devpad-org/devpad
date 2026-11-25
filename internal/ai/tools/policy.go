@@ -47,11 +47,13 @@ func ToolCallNeedsSudoApproval(toolName, args string) bool {
 }
 
 // concurrentTools are built-in tools that only read the workspace, so that
-// calls to them in one response can run at the same time.
+// calls to them in one response can run at the same time. summarize_file
+// reads too, but is left out: each call is a priced model request, and a
+// budget is checked before a request rather than held for it, so calls
+// side by side could all pass the check and together spend past it.
 var concurrentTools = map[string]bool{
 	"read_file":       true,
 	"read_file_lines": true,
-	"summarize_file":  true,
 	"list_files":      true,
 	"search_files":    true,
 }

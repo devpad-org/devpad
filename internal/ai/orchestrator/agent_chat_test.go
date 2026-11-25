@@ -1203,7 +1203,7 @@ func TestAgentChatOrchestrator_RunsReadOnlyCallsTogether(t *testing.T) {
 	started.Add(3)
 	allStarted := make(chan struct{})
 	go func() { started.Wait(); close(allStarted) }()
-	calls := []domain.ToolCall{call("a", "read_file"), call("b", "search_files"), call("c", "summarize_file")}
+	calls := []domain.ToolCall{call("a", "read_file"), call("b", "search_files"), call("c", "list_files")}
 	turns := toolCallRun(t, calls, func(_ context.Context, req aitools.ExecutionRequest) domain.ToolResultPart {
 		started.Done()
 		select {
@@ -1214,7 +1214,7 @@ func TestAgentChatOrchestrator_RunsReadOnlyCallsTogether(t *testing.T) {
 		return domain.ToolResultPart{Name: req.ToolName, Content: req.ToolName}
 	})
 	got := toolResultIDs(turns)
-	want := []string{"a=read_file", "b=search_files", "c=summarize_file"}
+	want := []string{"a=read_file", "b=search_files", "c=list_files"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("results %q, want %q", got, want)
 	}
