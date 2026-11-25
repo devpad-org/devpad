@@ -28,9 +28,9 @@ func (e *WorkspaceExecutor) readFile(ctx context.Context, req ExecutionRequest, 
 		return e.readImage(ctx, req, path, data)
 	}
 	// A model that fills each optional parameter sends a whole read's as
-	// null.
-	_, hasStart := params["start_line"].(float64)
-	_, hasEnd := params["end_line"].(float64)
+	// null or 0.
+	_, hasStart := countParam(params, "start_line")
+	_, hasEnd := countParam(params, "end_line")
 	if hasStart || hasEnd || req.ToolName == "read_file_lines" {
 		return readLines(req.ToolName, string(data), params)
 	}
@@ -82,11 +82,11 @@ func readLines(toolName, text string, params map[string]any) domain.ToolResultPa
 		return toolSuccess(toolName, "[The file is empty.]")
 	}
 	start, end := 1, len(lines)
-	if value, ok := params["start_line"].(float64); ok {
-		start = max(int(value), 1)
+	if value, ok := countParam(params, "start_line"); ok {
+		start = value
 	}
-	if value, ok := params["end_line"].(float64); ok && int(value) >= 1 {
-		end = min(int(value), len(lines))
+	if value, ok := countParam(params, "end_line"); ok {
+		end = min(value, len(lines))
 	}
 	switch {
 	case start > len(lines):

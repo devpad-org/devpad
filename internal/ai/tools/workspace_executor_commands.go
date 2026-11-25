@@ -47,8 +47,8 @@ func (e *WorkspaceExecutor) runCommand(ctx context.Context, userID, workspaceID 
 	}
 	cwd, _ := params["cwd"].(string)
 	seconds := defaultRunCommandSeconds
-	if value, ok := params["timeout_seconds"].(float64); ok {
-		seconds = clamp(int(value), 1, maxRunCommandSeconds)
+	if value, ok := countParam(params, "timeout_seconds"); ok {
+		seconds = min(value, maxRunCommandSeconds)
 	}
 
 	timeout := time.Duration(seconds) * commandSecond
@@ -330,8 +330,8 @@ func (e *WorkspaceExecutor) readCommandOutput(ctx context.Context, userID, works
 	if value, ok := params["cursor"].(float64); ok {
 		opts.Cursor = max(int64(value), 0)
 	}
-	if value, ok := params["max_bytes"].(float64); ok {
-		opts.MaxBytes = clamp(int(value), 1, maxToolTextBytes)
+	if value, ok := countParam(params, "max_bytes"); ok {
+		opts.MaxBytes = min(value, maxToolTextBytes)
 	}
 	if value, ok := params["wait_ms"].(float64); ok {
 		opts.WaitMS = int(value)

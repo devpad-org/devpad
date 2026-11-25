@@ -35,9 +35,11 @@ func TestReadFileReturnsAFileThatFitsAsItIs(t *testing.T) {
 	if content, isError := readWith(t, "read_file", file, `{"path":"main.go"}`); isError || content != file {
 		t.Fatalf("got %q", content)
 	}
-	// Some models fill each optional parameter, with null.
-	if content, isError := readWith(t, "read_file", file, `{"path":"main.go","start_line":null,"end_line":null}`); isError || content != file {
-		t.Fatalf("with a null range, got %q", content)
+	// Some models fill each optional parameter, with null or 0.
+	for _, unset := range []string{`null`, `0`} {
+		if content, isError := readWith(t, "read_file", file, `{"path":"main.go","start_line":`+unset+`,"end_line":`+unset+`}`); isError || content != file {
+			t.Fatalf("with a range of %s, got %q", unset, content)
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -292,6 +293,17 @@ func plural(n int, one, many string) string {
 		return "1 " + one
 	}
 	return fmt.Sprintf("%d %s", n, many)
+}
+
+// countParam returns an optional count a call gives, such as a timeout or
+// a limit, and false when it gives none: a model that fills each optional
+// parameter sends one it leaves at its default as null or 0.
+func countParam(params map[string]any, name string) (int, bool) {
+	value, ok := params[name].(float64)
+	if !ok || value < 1 {
+		return 0, false
+	}
+	return int(min(value, math.MaxInt32)), true
 }
 
 func clamp(value, minValue, maxValue int) int {

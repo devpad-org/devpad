@@ -153,6 +153,18 @@ func TestRunCommandWaitsForTheTimeoutItIsGiven(t *testing.T) {
 	}
 }
 
+func TestRunCommandTakesATimeoutOfZeroAsTheDefault(t *testing.T) {
+	// Some models fill each optional parameter, with 0 or null.
+	for _, timeout := range []string{`0`, `null`, `-5`} {
+		f := &fakeCommand{}
+		NewWorkspaceExecutor(f.ops()).ExecuteTool(context.Background(), toolReq(1, 2, "run_command", []byte(`{"command":"npm install","timeout_seconds":`+timeout+`}`)))
+
+		if f.timeout != 120*time.Second {
+			t.Fatalf("timeout_seconds %s: expected the agent told the default timeout of two minutes, got %s", timeout, f.timeout)
+		}
+	}
+}
+
 func TestRunCommandLeavesTheTimeoutOfACommandItHandsOverToTheAgent(t *testing.T) {
 	shortenCommandSecond(t)
 	saved := maxToolWait
@@ -426,6 +438,17 @@ func TestReadCommandOutputCapsMaxBytes(t *testing.T) {
 
 	if len(f.reads) != 1 || f.reads[0].MaxBytes != maxToolTextBytes {
 		t.Fatalf("expected a read of at most %d bytes, got %+v", maxToolTextBytes, f.reads)
+	}
+}
+
+func TestReadCommandOutputTakesAMaxBytesOfZeroAsTheDefault(t *testing.T) {
+	for _, maxBytes := range []string{`0`, `null`} {
+		f := &fakeCommand{output: "x"}
+		NewWorkspaceExecutor(f.ops()).ExecuteTool(context.Background(), toolReq(1, 2, "read_command_output", []byte(`{"command_id":"cmd_1","max_bytes":`+maxBytes+`}`)))
+
+		if len(f.reads) != 1 || f.reads[0].MaxBytes != defaultCommandReadBytes {
+			t.Fatalf("max_bytes %s: expected a read of the default %d bytes, got %+v", maxBytes, defaultCommandReadBytes, f.reads)
+		}
 	}
 }
 
