@@ -21,6 +21,9 @@ type fakeCommand struct {
 	running int
 	// dropped is how much of the output's start the agent no longer keeps.
 	dropped int64
+	// late is output the command prints after each status it reports, so
+	// that reads find more than the status counts.
+	late string
 
 	command, cwd string
 	stopped      bool
@@ -47,13 +50,14 @@ func (f *fakeCommand) ops() *stubWorkspaceOps {
 		},
 		readCommandOutputFn: func(_ context.Context, _, _ int64, _ string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error) {
 			f.reads = append(f.reads, opts)
-			end := int64(len(f.output))
+			output := f.output + f.late
+			end := int64(len(output))
 			cursor := min(max(opts.Cursor, f.dropped), end)
 			next := min(cursor+int64(opts.MaxBytes), end)
 			return &agent.CommandOutput{
 				CommandID:  "cmd_1",
 				Status:     f.status().Status,
-				Output:     f.output[cursor:next],
+				Output:     output[cursor:next],
 				Cursor:     cursor,
 				NextCursor: next,
 				Truncated:  opts.Cursor < f.dropped,
@@ -281,6 +285,35 @@ func TestReadCommandOutputWaitsForTheCommandToExit(t *testing.T) {
 	}
 	if len(f.waits) != 2 || f.waits[0] <= 59*time.Second || f.waits[0] > 60*time.Second {
 		t.Fatalf("expected a wait of a minute, asked again while it ran, got %v", f.waits)
+	}
+}
+
+func TestReadCommandOutputAtExitStopsWhereTheStatusCounted(t *testing.T) {
+	// The command prints more after its status is taken. The next read,
+	// from next_cursor, shows that, so this one must not show it too.
+	f := &fakeCommand{output: "building\n", late: "still going\n", running: -1}
+	exec := NewWorkspaceExecutor(f.ops())
+	result := exec.ExecuteTool(context.Background(), toolReq(1, 2, "read_command_output", []byte(`{"command_id":"cmd_1","wait_for_exit":true,"wait_ms":1}`)))
+
+	var payload agent.CommandOutput
+	if err := json.Unmarshal([]byte(result.Content), &payload); err != nil {
+		t.Fatalf("unmarshal result content: %v", err)
+	}
+	if payload.Output != "building\n" || payload.NextCursor != 9 {
+		t.Fatalf("expected the output up to the status's cursor 9, got %+v", payload)
+	}
+	if len(f.reads) != 1 || f.reads[0].MaxBytes != 9 {
+		t.Fatalf("expected one read of the 9 bytes counted, got %+v", f.reads)
+	}
+
+	// From where the status counts to, there is nothing to read.
+	f.reads = nil
+	result = exec.ExecuteTool(context.Background(), toolReq(1, 2, "read_command_output", []byte(`{"command_id":"cmd_1","cursor":9,"wait_for_exit":true,"wait_ms":1}`)))
+	if err := json.Unmarshal([]byte(result.Content), &payload); err != nil {
+		t.Fatalf("unmarshal result content: %v", err)
+	}
+	if payload.Output != "" || payload.NextCursor != 9 || len(f.reads) != 0 {
+		t.Fatalf("expected no output and no read, got %+v after reads %+v", payload, f.reads)
 	}
 }
 

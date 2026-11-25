@@ -194,15 +194,31 @@ func (e *WorkspaceExecutor) stopCommandQuietly(ctx context.Context, userID, work
 // builds and tests report what failed, with a note of the part left out,
 // which read_command_output can read.
 func (e *WorkspaceExecutor) commandOutput(ctx context.Context, userID, workspaceID int64, commandID string, from, end int64, budget int) (string, error) {
+	// read returns size bytes from cursor, none of them past end: a command
+	// still running has printed more since its status gave end, which the
+	// caller's next read, from end, will show.
 	read := func(cursor int64, size int) (*agent.CommandOutput, error) {
 		out, err := e.ws.ReadCommandOutput(ctx, userID, workspaceID, commandID, agent.CommandOutputOptions{Cursor: cursor, MaxBytes: size})
 		if err == nil && out == nil {
 			err = errors.New("empty command output response")
 		}
-		return out, err
+		if err != nil {
+			return nil, err
+		}
+		if out.NextCursor > end && exactRead(out) {
+			keep := max(end-out.Cursor, 0)
+			out.Output = out.Output[:keep]
+			out.NextCursor = out.Cursor + keep
+		}
+		return out, nil
+	}
+	if end <= from {
+		// Nothing to read, and a read of no bytes would get the agent's
+		// default size instead.
+		return "", nil
 	}
 	if end-from <= int64(budget) {
-		out, err := read(from, budget)
+		out, err := read(from, int(end-from))
 		if err != nil {
 			return "", err
 		}
