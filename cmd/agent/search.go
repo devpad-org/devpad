@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -30,6 +31,10 @@ const (
 // searchSkippedDirs are directories of dependencies and caches a search
 // leaves out unless its path filter names them.
 var searchSkippedDirs = []string{"node_modules", "vendor", "__pycache__"}
+
+// errListingSearchFiles marks a search that could not list the files it
+// reads, which is the workspace's fault rather than the request's.
+var errListingSearchFiles = errors.New("listing the files to search")
 
 // searchResult is a matching line, with the lines around it when the
 // search asks for context.
@@ -73,7 +78,11 @@ func handleSearchFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := searchFiles(r.Context(), req)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		status := http.StatusBadRequest
+		if errors.Is(err, errListingSearchFiles) {
+			status = http.StatusInternalServerError
+		}
+		writeErr(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -97,7 +106,10 @@ func searchFiles(ctx context.Context, req searchRequest) (*searchResponse, error
 	if err != nil {
 		return nil, err
 	}
-	paths := searchPaths(ctx, req.PathFilter)
+	paths, err := searchPaths(ctx, req.PathFilter)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errListingSearchFiles, err)
+	}
 	matchPath := matchers.choose(paths)
 
 	resp := &searchResponse{Results: []searchResult{}}
@@ -148,19 +160,21 @@ func searchFiles(ctx context.Context, req searchRequest) (*searchResponse, error
 // does not ignore, so build output is left out and tracked dotfiles such as
 // .devpad/ are in; elsewhere they are a walk that skips hidden directories.
 // Either way the dependency directories are left out unless the filter
-// names them.
-func searchPaths(ctx context.Context, filter string) []string {
-	var skipped []string
+// names them, when they are in even where git ignores them.
+func searchPaths(ctx context.Context, filter string) ([]string, error) {
+	var skipped, named []string
 	for _, dir := range searchSkippedDirs {
-		if !strings.Contains(filter, dir) {
+		if strings.Contains(filter, dir) {
+			named = append(named, dir)
+		} else {
 			skipped = append(skipped, dir)
 		}
 	}
-	paths, err := gitSearchPaths(ctx, workspaceRoot, skipped, maxNestedSearchRepos)
+	paths, err := gitSearchPaths(ctx, workspaceRoot, skipped, named, maxNestedSearchRepos)
 	if err != nil {
-		return walkSearchPaths(skipped)
+		return walkSearchPaths(workspaceRoot, "", skipped)
 	}
-	return paths
+	return paths, nil
 }
 
 // maxNestedSearchRepos is how many repos deep a search follows submodules
@@ -169,9 +183,10 @@ const maxNestedSearchRepos = 3
 
 // gitSearchPaths lists the files git tracks in the repo at dir and the new
 // ones it does not ignore, relative to dir and leaving out the skipped
-// directories. Git lists a submodule, or a repo nested in this one, as a
-// single entry; its files are those its own repo lists, depth repos down.
-func gitSearchPaths(ctx context.Context, dir string, skipped []string, depth int) ([]string, error) {
+// directories, and the files on disk in the named ones git ignores. Git
+// lists a submodule, or a repo nested in this one, as a single entry; its
+// files are those its own repo lists, depth repos down.
+func gitSearchPaths(ctx context.Context, dir string, skipped, named []string, depth int) ([]string, error) {
 	tracked, err := gitCommandIn(ctx, dir, "ls-files", "-z", "--stage").Output()
 	if err != nil {
 		return nil, err
@@ -201,6 +216,13 @@ func gitSearchPaths(ctx context.Context, dir string, skipped []string, depth int
 		}
 	}
 	paths = slices.DeleteFunc(paths, func(rel string) bool { return inSkippedDir(rel, skipped) })
+	if len(named) > 0 {
+		ignored, err := ignoredSearchPaths(ctx, dir, skipped, named)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, ignored...)
+	}
 
 	for _, repo := range repos {
 		if depth == 0 || inSkippedDir(repo, skipped) {
@@ -212,7 +234,7 @@ func gitSearchPaths(ctx context.Context, dir string, skipped []string, depth int
 		if _, err := os.Lstat(filepath.Join(full, ".git")); err != nil {
 			continue
 		}
-		nested, err := gitSearchPaths(ctx, full, skipped, depth-1)
+		nested, err := gitSearchPaths(ctx, full, skipped, named, depth-1)
 		if err != nil {
 			continue // a repo git cannot read has nothing to search
 		}
@@ -222,6 +244,34 @@ func gitSearchPaths(ctx context.Context, dir string, skipped []string, depth int
 	}
 	slices.Sort(paths)
 	return slices.Compact(paths), nil
+}
+
+// ignoredSearchPaths lists the files in the repo at dir that git ignores
+// and that lie in one of the named directories, such as node_modules,
+// which is ignored more often than not, relative to dir. Git lists an
+// ignored directory as one entry, whose files are walked on disk.
+func ignoredSearchPaths(ctx context.Context, dir string, skipped, named []string) ([]string, error) {
+	ignored, err := gitCommandIn(ctx, dir, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").Output()
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, path := range nulSeparated(ignored) {
+		if !inSkippedDir(path, named) {
+			continue
+		}
+		sub, isDir := strings.CutSuffix(path, "/")
+		if !isDir {
+			paths = append(paths, path)
+			continue
+		}
+		walked, err := walkSearchPaths(dir, sub, skipped)
+		if err != nil {
+			continue // a directory gone or unreadable has nothing to search
+		}
+		paths = append(paths, walked...)
+	}
+	return paths, nil
 }
 
 // nulSeparated splits git's -z output into its entries.
@@ -243,24 +293,34 @@ func inSkippedDir(rel string, skipped []string) bool {
 	return false
 }
 
-func walkSearchPaths(skipped []string) []string {
+// walkSearchPaths lists the files on disk under dir's directory sub, or
+// all of dir's when sub is empty, relative to dir, leaving out the hidden
+// and skipped directories below it. It fails only when it cannot read sub
+// itself; a file or directory below it that it cannot read is left out.
+func walkSearchPaths(dir, sub string, skipped []string) ([]string, error) {
+	root := filepath.Join(dir, sub)
 	var paths []string
-	filepath.WalkDir(workspaceRoot, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil // skip files we can't access
-		}
-		if d.IsDir() {
-			if name := d.Name(); path != workspaceRoot && (strings.HasPrefix(name, ".") || slices.Contains(skipped, name)) {
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil && path == root:
+			return err
+		case err != nil:
+			return nil
+		case d.IsDir():
+			if name := d.Name(); path != root && (strings.HasPrefix(name, ".") || slices.Contains(skipped, name)) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if rel, err := filepath.Rel(workspaceRoot, path); err == nil {
-			paths = append(paths, rel)
+		if rel, err := filepath.Rel(dir, path); err == nil {
+			paths = append(paths, filepath.ToSlash(rel))
 		}
 		return nil
 	})
-	return paths
+	if err != nil {
+		return nil, fmt.Errorf("walking %s: %w", root, err)
+	}
+	return paths, nil
 }
 
 // readSearchable reads a regular file small enough to search, reporting

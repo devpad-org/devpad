@@ -71,6 +71,35 @@ func TestSearchInAGitCheckoutReadsWhatGitWouldTrack(t *testing.T) {
 	}
 }
 
+func TestSearchReadsIgnoredDependencyDirectoriesAFilterNames(t *testing.T) {
+	root := searchTree(t, map[string]string{
+		".gitignore":                          "node_modules/\ndist/\n",
+		"main.go":                             "needle\n",
+		"node_modules/react/index.js":         "needle\n",
+		"node_modules/react/.cache/x.js":      "needle\n",
+		"node_modules/react/vendor/v.js":      "needle\n",
+		"web/node_modules/lib/lib.js":         "needle\n",
+		"dist/node_modules_report.txt":        "needle\n",
+		"node_modules_notes/not-a-dependency": "needle\n",
+	})
+	runGit(t, root, "init", "-q")
+	runGit(t, root, "add", ".gitignore", "main.go")
+	runGit(t, root, "commit", "-q", "-m", "init")
+
+	if got := resultFiles(search(t, searchRequest{Pattern: "needle"})); !slices.Equal(got, []string{"main.go", "node_modules_notes/not-a-dependency"}) {
+		t.Fatalf("without a filter naming node_modules, searched %q", got)
+	}
+	got := resultFiles(search(t, searchRequest{Pattern: "needle", PathFilter: "node_modules/"}))
+	want := []string{"node_modules/react/index.js", "web/node_modules/lib/lib.js"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a filter naming node_modules searched %q, want %q", got, want)
+	}
+	got = resultFiles(search(t, searchRequest{Pattern: "needle", PathFilter: "node_modules/react"}))
+	if !slices.Equal(got, []string{"node_modules/react/index.js"}) {
+		t.Fatalf("a filter naming node_modules/react searched %q", got)
+	}
+}
+
 func TestSearchReadsSubmodulesAndNestedRepos(t *testing.T) {
 	lib := t.TempDir()
 	if err := os.WriteFile(filepath.Join(lib, "lib.go"), []byte("func needle() {}\n"), 0o644); err != nil {
