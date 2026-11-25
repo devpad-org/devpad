@@ -12,12 +12,17 @@ import (
 )
 
 const (
-	defaultCommandReadBytes     = 12 * 1024
-	maxCommandReadBytes         = 64 * 1024
-	maxManagedCommandOutput     = 1024 * 1024
-	maxManagedCommandSessions   = 8
-	managedCommandCleanupAfter  = 30 * time.Minute
-	managedCommandStopGraceTime = 2 * time.Second
+	defaultCommandReadBytes   = 12 * 1024
+	maxCommandReadBytes       = 64 * 1024
+	maxManagedCommandOutput   = 1024 * 1024
+	maxManagedCommandSessions = 8
+	// maxForegroundCommandSessions bounds the running commands whose caller
+	// waits for them to finish, as run_command does. They count apart from
+	// the long-running ones start_command starts, and each ends at its
+	// caller's timeout.
+	maxForegroundCommandSessions = 32
+	managedCommandCleanupAfter   = 30 * time.Minute
+	managedCommandStopGraceTime  = 2 * time.Second
 	// maxFinishedCommandSessions bounds the finished commands whose output
 	// is kept, each up to maxManagedCommandOutput; the oldest go first.
 	maxFinishedCommandSessions = 32
@@ -34,11 +39,12 @@ var (
 )
 
 type commandSessionManager struct {
-	mu           sync.Mutex
-	sessions     map[string]*managedCommand
-	maxOutput    int
-	maxSessions  int
-	cleanupAfter time.Duration
+	mu            sync.Mutex
+	sessions      map[string]*managedCommand
+	maxOutput     int
+	maxSessions   int
+	maxForeground int
+	cleanupAfter  time.Duration
 }
 
 type managedCommand struct {
@@ -56,6 +62,8 @@ type managedCommand struct {
 	stopRequested bool
 	output        *commandOutputBuffer
 	done          chan struct{}
+	// foreground is a command its caller waits for, as run_command does.
+	foreground bool
 }
 
 type commandSessionResult struct {
@@ -93,14 +101,27 @@ type commandOutputBuffer struct {
 
 func newCommandSessionManager(maxOutput, maxSessions int, cleanupAfter time.Duration) *commandSessionManager {
 	return &commandSessionManager{
-		sessions:     make(map[string]*managedCommand),
-		maxOutput:    maxOutput,
-		maxSessions:  maxSessions,
-		cleanupAfter: cleanupAfter,
+		sessions:      make(map[string]*managedCommand),
+		maxOutput:     maxOutput,
+		maxSessions:   maxSessions,
+		maxForeground: maxForegroundCommandSessions,
+		cleanupAfter:  cleanupAfter,
 	}
 }
 
+// Start starts a long-running command, such as a dev server, which counts
+// against maxSessions while it runs.
 func (m *commandSessionManager) Start(command, cwd string) (*commandSessionResult, error) {
+	return m.start(command, cwd, false)
+}
+
+// StartForeground starts a command its caller waits for, which counts
+// against maxForeground while it runs.
+func (m *commandSessionManager) StartForeground(command, cwd string) (*commandSessionResult, error) {
+	return m.start(command, cwd, true)
+}
+
+func (m *commandSessionManager) start(command, cwd string, foreground bool) (*commandSessionResult, error) {
 	if command == "" {
 		return nil, errors.New("command is required")
 	}
@@ -117,18 +138,23 @@ func (m *commandSessionManager) Start(command, cwd string) (*commandSessionResul
 	}
 
 	session := &managedCommand{
-		id:        id,
-		command:   command,
-		cwd:       cwd,
-		status:    "starting",
-		startedAt: time.Now().UTC(),
-		output:    newCommandOutputBuffer(m.maxOutput),
-		done:      make(chan struct{}),
+		id:         id,
+		command:    command,
+		cwd:        cwd,
+		status:     "starting",
+		startedAt:  time.Now().UTC(),
+		output:     newCommandOutputBuffer(m.maxOutput),
+		done:       make(chan struct{}),
+		foreground: foreground,
+	}
+	limit := m.maxSessions
+	if foreground {
+		limit = m.maxForeground
 	}
 
 	m.mu.Lock()
 	m.pruneLocked(time.Now().UTC())
-	if m.runningSessionsLocked() >= m.maxSessions {
+	if m.runningSessionsLocked(foreground) >= limit {
 		m.mu.Unlock()
 		return nil, errTooManyCommandSessions
 	}
@@ -247,10 +273,12 @@ func (m *commandSessionManager) remove(commandID string) {
 	m.mu.Unlock()
 }
 
-func (m *commandSessionManager) runningSessionsLocked() int {
+// runningSessionsLocked counts the running commands that are foreground
+// ones, or that are not.
+func (m *commandSessionManager) runningSessionsLocked(foreground bool) int {
 	running := 0
 	for _, session := range m.sessions {
-		if session.isActive() {
+		if session.foreground == foreground && session.isActive() {
 			running++
 		}
 	}

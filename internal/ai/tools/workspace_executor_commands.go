@@ -50,7 +50,7 @@ func (e *WorkspaceExecutor) runCommand(ctx context.Context, userID, workspaceID 
 		seconds = clamp(int(value), 1, maxRunCommandSeconds)
 	}
 
-	started, err := e.ws.StartCommand(ctx, userID, workspaceID, command, cwd)
+	started, err := e.ws.StartForegroundCommand(ctx, userID, workspaceID, command, cwd)
 	if err != nil {
 		return commandStartFailure("run_command", err)
 	}
@@ -136,11 +136,15 @@ func waitText(d time.Duration) string {
 }
 
 // commandStartFailure reports a command that could not start, saying what
-// to do when the workspace already runs as many commands as it may.
+// to do when the workspace already runs as many commands of its kind as it
+// may: run_command's and start_command's count apart.
 func commandStartFailure(toolName string, err error) domain.ToolResultPart {
 	var agentErr *agent.AgentError
 	if errors.As(err, &agentErr) && agentErr.StatusCode == http.StatusTooManyRequests {
-		return toolFailure(toolName, "Error: %v. Commands from run_command and start_command count until they finish: stop one you started with start_command and no longer need, using stop_command, then try again.", err)
+		if toolName == "run_command" {
+			return toolFailure(toolName, "Error: %v. Commands run_command left running count until they finish or their timeout_seconds are up: wait for one with read_command_output's wait_for_exit, or stop one you no longer need with stop_command, then try again.", err)
+		}
+		return toolFailure(toolName, "Error: %v. Commands started with start_command count until they finish: stop one you no longer need with stop_command, then try again.", err)
 	}
 	return toolFailure(toolName, "Error: %v", err)
 }

@@ -26,16 +26,23 @@ type fakeCommand struct {
 	late string
 
 	command, cwd string
+	foreground   bool
 	stopped      bool
 	waits        []time.Duration
 	reads        []agent.CommandOutputOptions
 }
 
 func (f *fakeCommand) ops() *stubWorkspaceOps {
+	start := func(command, cwd string, foreground bool) (*agent.ManagedCommand, error) {
+		f.command, f.cwd, f.foreground = command, cwd, foreground
+		return &agent.ManagedCommand{CommandID: "cmd_1", Command: command, Status: "running"}, nil
+	}
 	return &stubWorkspaceOps{
 		startCommandFn: func(_ context.Context, _, _ int64, command, cwd string) (*agent.ManagedCommand, error) {
-			f.command, f.cwd = command, cwd
-			return &agent.ManagedCommand{CommandID: "cmd_1", Command: command, Status: "running"}, nil
+			return start(command, cwd, false)
+		},
+		startForegroundFn: func(_ context.Context, _, _ int64, command, cwd string) (*agent.ManagedCommand, error) {
+			return start(command, cwd, true)
 		},
 		waitCommandFn: func(ctx context.Context, _, _ int64, _ string, wait time.Duration) (*agent.ManagedCommand, error) {
 			if err := ctx.Err(); err != nil {
@@ -110,6 +117,9 @@ func TestRunCommandWaitsForTheCommandAndReturnsItsOutput(t *testing.T) {
 
 	if result.IsError || result.Content != "ok\n" {
 		t.Fatalf("expected the command's output, got %+v", result)
+	}
+	if !f.foreground {
+		t.Fatal("started the command as a long-running one, which counts against start_command's limit")
 	}
 	if f.command != "go test ./..." || f.cwd != "backend" {
 		t.Fatalf("started %q in %q", f.command, f.cwd)
@@ -195,8 +205,8 @@ func TestRunCommandStopsTheCommandWhenTheCallEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &fakeCommand{running: -1}
 	ops := f.ops()
-	start := ops.startCommandFn
-	ops.startCommandFn = func(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error) {
+	start := ops.startForegroundFn
+	ops.startForegroundFn = func(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error) {
 		defer cancel()
 		return start(ctx, userID, workspaceID, command, cwd)
 	}
@@ -259,13 +269,15 @@ func TestRunCommandSaysWhenTheStartOfItsOutputIsGone(t *testing.T) {
 }
 
 func TestRunCommandSaysWhatToDoWhenTooManyCommandsRun(t *testing.T) {
-	ops := &stubWorkspaceOps{startCommandFn: func(context.Context, int64, int64, string, string) (*agent.ManagedCommand, error) {
+	tooMany := func(context.Context, int64, int64, string, string) (*agent.ManagedCommand, error) {
 		return nil, &agent.AgentError{StatusCode: http.StatusTooManyRequests, Message: "too many running command sessions"}
-	}}
-	result := NewWorkspaceExecutor(ops).ExecuteTool(context.Background(), toolReq(1, 2, "run_command", []byte(`{"command":"make"}`)))
-
-	if !result.IsError || !strings.Contains(result.Content, "stop_command") {
-		t.Fatalf("expected a hint to stop a command, got %q", result.Content)
+	}
+	ops := &stubWorkspaceOps{startCommandFn: tooMany, startForegroundFn: tooMany}
+	for tool, hint := range map[string]string{"run_command": "wait_for_exit", "start_command": "stop_command"} {
+		result := NewWorkspaceExecutor(ops).ExecuteTool(context.Background(), toolReq(1, 2, tool, []byte(`{"command":"make"}`)))
+		if !result.IsError || !strings.Contains(result.Content, hint) {
+			t.Fatalf("%s: expected a hint naming %s, got %q", tool, hint, result.Content)
+		}
 	}
 }
 

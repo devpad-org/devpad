@@ -164,6 +164,32 @@ func TestCommandSessionManagerRejectsTooManyRunningCommands(t *testing.T) {
 	}
 }
 
+func TestCommandSessionManagerCountsForegroundCommandsApart(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 1, time.Minute)
+	manager.maxForeground = 1
+
+	background, err := manager.Start(`while true; do sleep 1; done`, t.TempDir())
+	if err != nil {
+		t.Fatalf("start background command: %v", err)
+	}
+	defer manager.Stop(context.Background(), background.CommandID)
+
+	// A full set of long-running commands leaves room for one waited on.
+	foreground, err := manager.StartForeground(`while true; do sleep 1; done`, t.TempDir())
+	if err != nil {
+		t.Fatalf("start foreground command beside a background one: %v", err)
+	}
+	defer manager.Stop(context.Background(), foreground.CommandID)
+
+	if _, err := manager.StartForeground(`true`, t.TempDir()); !errors.Is(err, errTooManyCommandSessions) {
+		t.Fatalf("second foreground command: got %v, want %v", err, errTooManyCommandSessions)
+	}
+	if _, err := manager.Start(`true`, t.TempDir()); !errors.Is(err, errTooManyCommandSessions) {
+		t.Fatalf("second background command: got %v, want %v", err, errTooManyCommandSessions)
+	}
+}
+
 func TestCommandSessionManagerWaitReturnsOnceTheCommandFinishes(t *testing.T) {
 	requireCommandShell(t)
 	manager := newCommandSessionManager(64*1024, 4, time.Minute)

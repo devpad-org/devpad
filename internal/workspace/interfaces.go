@@ -70,7 +70,12 @@ type FileService interface {
 
 // CommandService defines workspace command execution.
 type CommandService interface {
+	// StartCommand starts a long-running command, such as a dev server.
 	StartCommand(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error)
+	// StartForegroundCommand starts a command the caller waits for and
+	// stops at its timeout, which the agent counts apart from long-running
+	// ones.
+	StartForegroundCommand(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error)
 	CommandStatus(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error)
 	// WaitCommand returns a command's status once it has finished, or once
 	// wait has passed while it still runs.

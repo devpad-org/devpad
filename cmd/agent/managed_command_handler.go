@@ -14,6 +14,9 @@ func handleStartCommand(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Command string `json:"command"`
 		CWD     string `json:"cwd"`
+		// Foreground marks a command the host waits for, as run_command
+		// does, which counts apart from long-running ones.
+		Foreground bool `json:"foreground"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
@@ -30,7 +33,11 @@ func handleStartCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := commandSessions.Start(req.Command, cwd)
+	start := commandSessions.Start
+	if req.Foreground {
+		start = commandSessions.StartForeground
+	}
+	result, err := start(req.Command, cwd)
 	if err != nil {
 		status := http.StatusInternalServerError
 		switch {

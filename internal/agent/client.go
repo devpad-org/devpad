@@ -460,11 +460,25 @@ func (c *Client) RunCommand(ctx context.Context, command string) (*CommandResult
 }
 
 // StartCommand starts a managed background command in the workspace container.
+// StartCommand starts a long-running command, such as a dev server. The
+// agent runs only a few of them at once.
 func (c *Client) StartCommand(ctx context.Context, command, cwd string) (*ManagedCommand, error) {
-	payload, err := json.Marshal(map[string]string{
-		"command": command,
-		"cwd":     cwd,
-	})
+	return c.startCommand(ctx, command, cwd, false)
+}
+
+// StartForegroundCommand starts a command the caller waits for, and stops
+// at its timeout, as run_command does. The agent counts these apart from
+// long-running ones, so that dev servers leave room for them.
+func (c *Client) StartForegroundCommand(ctx context.Context, command, cwd string) (*ManagedCommand, error) {
+	return c.startCommand(ctx, command, cwd, true)
+}
+
+func (c *Client) startCommand(ctx context.Context, command, cwd string, foreground bool) (*ManagedCommand, error) {
+	payload, err := json.Marshal(struct {
+		Command    string `json:"command"`
+		CWD        string `json:"cwd"`
+		Foreground bool   `json:"foreground,omitempty"`
+	}{command, cwd, foreground})
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
 	}
