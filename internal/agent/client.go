@@ -971,8 +971,9 @@ func (e *AgentError) Error() string {
 	return fmt.Sprintf("agent error (%d): %s", e.StatusCode, e.Message)
 }
 
-// maxErrorResponse bounds an error read from the workspace, which names
-// at most a git merge's conflicting paths.
+// maxErrorResponse bounds an error read from the workspace. The largest
+// devpad's agents send is a refused merge's, whose list of conflicting
+// paths the repo agent keeps well inside this.
 const maxErrorResponse = 1 << 20
 
 func parseError(resp *http.Response) error {

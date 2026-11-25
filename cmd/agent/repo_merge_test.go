@@ -629,3 +629,35 @@ func TestRepoMergeLeavesUnchangedPathsAsTheTargetHasThem(t *testing.T) {
 		}
 	})
 }
+
+func TestReportedConflictsKeepAMergesErrorSmall(t *testing.T) {
+	many := make([]string, 5000)
+	for i := range many {
+		many[i] = fmt.Sprintf("src/file%04d.go", i)
+	}
+	if got := reportedConflicts(many); len(got) != maxReportedConflicts || got[0] != many[0] {
+		t.Fatalf("named %d of 5000 paths, want %d", len(got), maxReportedConflicts)
+	}
+	long := []string{strings.Repeat("a", maxReportedConflictBytes/2), strings.Repeat("b", maxReportedConflictBytes/2), "c"}
+	if got := reportedConflicts(long); len(got) != 2 {
+		t.Fatalf("named %d long paths, want the 2 that fit", len(got))
+	}
+	few := []string{"a.go", "b.go"}
+	if got := reportedConflicts(few); !slices.Equal(got, few) {
+		t.Fatalf("named %q, want %q", got, few)
+	}
+	// However its bytes are escaped, the most a merge names fits in what
+	// devpad reads of an error, a megabyte.
+	escaping := make([]string, 2*maxReportedConflicts)
+	for i := range escaping {
+		escaping[i] = strings.Repeat("\x01", maxReportedConflictBytes/maxReportedConflicts)
+	}
+	reported := reportedConflicts(escaping)
+	body, err := json.Marshal(map[string]any{"error": "task/1 conflicts with main", "conflicts": reported})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != maxReportedConflicts || len(body) >= 1<<20 {
+		t.Fatalf("%d paths escape to %d bytes", len(reported), len(body))
+	}
+}
