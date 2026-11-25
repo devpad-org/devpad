@@ -112,6 +112,50 @@ func TestEditFileMatchesEachLineEndingOfAFileThatMixesThem(t *testing.T) {
 	}
 }
 
+func TestEditFilePrefersOldTextAsWrittenInAFileThatMixesLineEndings(t *testing.T) {
+	written, content, isError := editWith(t, "x\ny\nx\r\ny\r\n", `{"path":"f.go","old_text":"x\ny","new_text":"X\nY"}`)
+	if isError || written == nil || *written != "X\nY\nx\r\ny\r\n" {
+		t.Fatalf("wrote %v: %q", written, content)
+	}
+}
+
+func TestEditFileGivesTextAddedWithinALineThatLinesEnding(t *testing.T) {
+	file := "a\nfunc foo() {\n}\nwin\r\nend"
+	for _, c := range []struct{ args, want string }{
+		{`{"path":"f.go","old_text":"func foo() {","new_text":"func foo() {\n\tbar()"}`, "a\nfunc foo() {\n\tbar()\n}\nwin\r\nend"},
+		{`{"path":"f.go","old_text":"win","new_text":"win\nmore"}`, "a\nfunc foo() {\n}\nwin\r\nmore\r\nend"},
+		// A last line with no ending takes the ending of the line before.
+		{`{"path":"f.go","old_text":"end","new_text":"more\nend"}`, "a\nfunc foo() {\n}\nwin\r\nmore\r\nend"},
+		// new_text written with Windows endings keeps them, not doubled.
+		{`{"path":"f.go","old_text":"win","new_text":"win\r\nmore"}`, "a\nfunc foo() {\n}\nwin\r\nmore\r\nend"},
+	} {
+		written, content, isError := editWith(t, file, c.args)
+		if isError || written == nil || *written != c.want {
+			t.Errorf("%s: wrote %q: %q", c.args, deref(written), content)
+		}
+	}
+}
+
+func TestEditFileListsTheLinesOfReplacementsOfDifferentLengths(t *testing.T) {
+	// The second edit's replacements take their lines' endings, so differ
+	// in length, and move the first edit's new text by both.
+	written, content, isError := editWith(t, "x\r\nx\nlast\n",
+		`{"path":"f.go","edits":[{"old_text":"last","new_text":"LAST"},{"old_text":"x","new_text":"y\nz","replace_all":true}]}`)
+	if isError || written == nil || *written != "y\r\nz\r\ny\nz\nLAST\n" {
+		t.Fatalf("wrote %q: %q", deref(written), content)
+	}
+	if want := "Made 3 replacements in f.go: lines 1–5."; content != want {
+		t.Fatalf("got %q, want %q", content, want)
+	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return "<nothing>"
+	}
+	return *s
+}
+
 func TestEditFileTakesAnUnusedEditsParameter(t *testing.T) {
 	// Some models fill each optional parameter, with null or nothing.
 	for _, edits := range []string{`null`, `""`, `[]`} {
@@ -157,7 +201,7 @@ func TestShiftOffsetMovesOffsetsInsideReplacedText(t *testing.T) {
 		x, want int
 		end     bool
 	}{{1, 1, false}, {2, 2, false}, {3, 2, false}, {3, 3, true}, {4, 3, false}, {6, 5, false}} {
-		if got := shiftOffset(tc.x, []int{2}, 2, 1, tc.end); got != tc.want {
+		if got := shiftOffset(tc.x, []int{2}, 2, []editRange{{2, 3}}, tc.end); got != tc.want {
 			t.Errorf("shiftOffset(%d, end=%t) = %d, want %d", tc.x, tc.end, got, tc.want)
 		}
 	}
@@ -165,30 +209,47 @@ func TestShiftOffsetMovesOffsetsInsideReplacedText(t *testing.T) {
 
 func TestShiftOffsetAgreesWithShiftingOneReplacementAtATime(t *testing.T) {
 	// slowShift shifts x past each replacement in turn.
-	slowShift := func(x int, offsets []int, oldLen, newLen int, end bool) int {
+	slowShift := func(x int, offsets []int, oldLen int, newLens []int, end bool) int {
 		shift := 0
-		for _, off := range offsets {
+		for k, off := range offsets {
 			switch {
 			case x <= off:
 				return x + shift
 			case x >= off+oldLen:
-				shift += newLen - oldLen
+				shift += newLens[k] - oldLen
 			case end:
-				return off + shift + newLen
+				return off + shift + newLens[k]
 			default:
 				return off + shift
 			}
 		}
 		return x + shift
 	}
-	for _, lens := range [][2]int{{1, 1}, {1, 3}, {3, 0}, {4, 2}} {
-		oldLen, newLen := lens[0], lens[1]
+	for _, tc := range []struct {
+		oldLen  int
+		newLens []int
+	}{
+		{1, []int{1, 1, 1, 1, 1}},
+		{1, []int{3, 3, 3, 3, 3}},
+		{3, []int{0, 0, 0, 0, 0}},
+		{4, []int{2, 2, 2, 2, 2}},
+		// Replacements that take their lines' endings differ in length.
+		{1, []int{3, 4, 3, 4, 4}},
+		{4, []int{5, 0, 6, 5, 6}},
+	} {
+		oldLen := tc.oldLen
 		// Replacements back to back and apart, as indexesOf finds them.
 		offsets := []int{0, oldLen, 2*oldLen + 1, 3*oldLen + 6, 4*oldLen + 12}
+		added := make([]editRange, len(offsets))
+		shift := 0
+		for k, off := range offsets {
+			added[k] = editRange{off + shift, off + shift + tc.newLens[k]}
+			shift += tc.newLens[k] - oldLen
+		}
 		for x := 0; x <= 5*oldLen+14; x++ {
 			for _, end := range []bool{false, true} {
-				if got, want := shiftOffset(x, offsets, oldLen, newLen, end), slowShift(x, offsets, oldLen, newLen, end); got != want {
-					t.Errorf("shiftOffset(%d, %v, %d, %d, end=%t) = %d, want %d", x, offsets, oldLen, newLen, end, got, want)
+				if got, want := shiftOffset(x, offsets, oldLen, added, end), slowShift(x, offsets, oldLen, tc.newLens, end); got != want {
+					t.Errorf("shiftOffset(%d, %v, %d, %v, end=%t) = %d, want %d", x, offsets, oldLen, tc.newLens, end, got, want)
 				}
 			}
 		}

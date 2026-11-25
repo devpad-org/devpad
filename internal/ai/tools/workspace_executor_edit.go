@@ -104,11 +104,22 @@ func applyEdits(content string, edits []textEdit) (string, []editRange, error) {
 	for i, edit := range edits {
 		oldText, newText := edit.OldText, edit.NewText
 		// A file with Windows line endings keeps them, whichever the model
-		// wrote, unless the file mixes both and has old_text exactly as
-		// written, with Unix ones.
-		if crlf && !strings.Contains(oldText, "\r\n") {
-			if withCRLF := toCRLF(oldText); strings.Contains(content, withCRLF) || !strings.Contains(content, oldText) {
-				oldText, newText = withCRLF, toCRLF(newText)
+		// wrote, and a file that mixes both keeps each line's. old_text that
+		// spans lines matches as written, or else with Windows endings, and
+		// new_text takes the endings it matched with; new_text replacing
+		// text within a line takes that line's ending.
+		withinLine := !strings.Contains(oldText, "\n")
+		if crlf && !withinLine && !strings.Contains(oldText, "\r\n") && !strings.Contains(content, oldText) {
+			oldText, newText = toCRLF(oldText), toCRLF(newText)
+		}
+		replacement := func(int) string { return newText }
+		if crlf && withinLine && strings.Contains(newText, "\n") {
+			withCRLF := toCRLF(newText)
+			replacement = func(off int) string {
+				if lineEndsCRLF(content, off) {
+					return withCRLF
+				}
+				return newText
 			}
 		}
 		switch {
@@ -131,15 +142,15 @@ func applyEdits(content string, edits []textEdit) (string, []editRange, error) {
 		for _, off := range offsets {
 			b.WriteString(content[prev:off])
 			start := b.Len()
-			b.WriteString(newText)
+			b.WriteString(replacement(off))
 			added = append(added, editRange{start, b.Len()})
 			prev = off + len(oldText)
 		}
 		b.WriteString(content[prev:])
 		for j, r := range ranges {
 			ranges[j] = editRange{
-				start: shiftOffset(r.start, offsets, len(oldText), len(newText), false),
-				end:   shiftOffset(r.end, offsets, len(oldText), len(newText), true),
+				start: shiftOffset(r.start, offsets, len(oldText), added, false),
+				end:   shiftOffset(r.end, offsets, len(oldText), added, true),
 			}
 		}
 		ranges = append(ranges, added...)
@@ -148,8 +159,20 @@ func applyEdits(content string, edits []textEdit) (string, []editRange, error) {
 	return content, ranges, nil
 }
 
+// toCRLF gives text Windows line endings, keeping any it has.
 func toCRLF(s string) string {
-	return strings.ReplaceAll(s, "\n", "\r\n")
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+}
+
+// lineEndsCRLF reports whether the line holding offset in content ends
+// with a Windows line ending, or, for a last line that has no ending, the
+// line before it does.
+func lineEndsCRLF(content string, offset int) bool {
+	if i := strings.IndexByte(content[offset:], '\n'); i >= 0 {
+		return offset+i > 0 && content[offset+i-1] == '\r'
+	}
+	i := strings.LastIndexByte(content[:offset], '\n')
+	return i > 0 && content[i-1] == '\r'
 }
 
 // indexesOf returns where sub starts in s, each occurrence after the end of
@@ -168,21 +191,25 @@ func indexesOf(s, sub string) []int {
 
 // shiftOffset moves an offset in content to where it lies once the text of
 // oldLen bytes at each of offsets, which increase and do not overlap, is
-// replaced by text of newLen bytes. An offset inside replaced text moves to
-// the start of its replacement, or to its end for the end of a range.
-func shiftOffset(x int, offsets []int, oldLen, newLen int, end bool) int {
+// replaced by the text added says lies at the same index in the new
+// content. An offset inside replaced text moves to the start of its
+// replacement, or to its end for the end of a range.
+func shiftOffset(x int, offsets []int, oldLen int, added []editRange, end bool) int {
 	// Of the k replacements that start before x, every one but the last
 	// ends at or before it.
 	k, _ := slices.BinarySearch(offsets, x)
-	delta := newLen - oldLen
-	if k > 0 && x < offsets[k-1]+oldLen {
-		start := offsets[k-1] + (k-1)*delta
-		if end {
-			return start + newLen
-		}
-		return start
+	if k == 0 {
+		return x
 	}
-	return x + k*delta
+	last, replaced := offsets[k-1], added[k-1]
+	switch {
+	case x >= last+oldLen:
+		return x + replaced.end - (last + oldLen)
+	case end:
+		return replaced.end
+	default:
+		return replaced.start
+	}
 }
 
 // lineCounter tells the lines of offsets in content asked for in order,
