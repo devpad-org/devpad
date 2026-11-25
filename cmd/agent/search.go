@@ -90,7 +90,7 @@ func searchFiles(ctx context.Context, req searchRequest) (*searchResponse, error
 	if req.Pattern != "" {
 		var err error
 		if re, err = regexp.Compile(req.Pattern); err != nil {
-			return nil, fmt.Errorf("invalid regex: %v", err)
+			return nil, fmt.Errorf("invalid regex: %w", err)
 		}
 	}
 	matchers, err := newPathMatcher(req.PathFilter)
