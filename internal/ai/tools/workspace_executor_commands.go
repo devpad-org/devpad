@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -124,13 +125,16 @@ func (e *WorkspaceExecutor) runCommand(ctx context.Context, userID, workspaceID 
 	return toolFailure("run_command", "%s", message)
 }
 
-// stopCommandAfter stops a command once after has passed, on a best-effort
-// basis: by then it may have ended, or been stopped already.
+// stopCommandAfter stops a command once after has passed: by then it may
+// have ended, or been stopped already, which stopping again changes
+// nothing about.
 func (e *WorkspaceExecutor) stopCommandAfter(userID, workspaceID int64, commandID string, after time.Duration) {
 	time.AfterFunc(after, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), commandStopTimeout)
 		defer cancel()
-		_, _ = e.ws.StopCommand(ctx, userID, workspaceID, commandID)
+		if _, err := e.ws.StopCommand(ctx, userID, workspaceID, commandID); err != nil {
+			log.Printf("workspace %d: stopping command %s at its timeout: %v", workspaceID, commandID, err)
+		}
 	})
 }
 
@@ -192,12 +196,15 @@ func (e *WorkspaceExecutor) waitForExit(ctx context.Context, userID, workspaceID
 	}
 }
 
-// stopCommandQuietly stops a command on a best-effort basis, even once ctx
-// is done.
+// stopCommandQuietly stops a command even once ctx is done, logging a
+// failure rather than returning it: the agent still stops the command at
+// its timeout.
 func (e *WorkspaceExecutor) stopCommandQuietly(ctx context.Context, userID, workspaceID int64, commandID string) {
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commandStopTimeout)
 	defer cancel()
-	_, _ = e.ws.StopCommand(stopCtx, userID, workspaceID, commandID)
+	if _, err := e.ws.StopCommand(stopCtx, userID, workspaceID, commandID); err != nil {
+		log.Printf("workspace %d: stopping command %s after its call ended: %v", workspaceID, commandID, err)
+	}
 }
 
 // commandOutput returns a command's output from cursor from to cursor end:
