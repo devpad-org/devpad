@@ -93,14 +93,16 @@ func searchFiles(ctx context.Context, req searchRequest) (*searchResponse, error
 			return nil, fmt.Errorf("invalid regex: %v", err)
 		}
 	}
-	matchPath, err := newPathMatcher(req.PathFilter)
+	matchers, err := newPathMatcher(req.PathFilter)
 	if err != nil {
 		return nil, err
 	}
+	paths := searchPaths(ctx, req.PathFilter)
+	matchPath := matchers.choose(paths)
 
 	resp := &searchResponse{Results: []searchResult{}}
 	found := 0
-	for _, rel := range searchPaths(ctx, req.PathFilter) {
+	for _, rel := range paths {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -326,27 +328,69 @@ func truncate(s string, maxLen int) string {
 	return s[:cut] + "…"
 }
 
-// newPathMatcher matches the paths a search's path filter picks. A filter
-// with glob characters is a glob, where * and ? stay within a directory, **
-// spans directories and {a,b} is either, matched against the end of a path
-// from a directory boundary: *.ts matches every .ts file, and
-// internal/**/*.go every .go file under any internal/. Any other filter is
-// text a path contains, such as src/. An empty filter matches every path.
-func newPathMatcher(filter string) (func(string) bool, error) {
-	if filter == "" {
-		return func(string) bool { return true }, nil
-	}
-	if !strings.ContainsAny(filter, "*?[{") {
-		return func(rel string) bool { return strings.Contains(filepath.ToSlash(rel), filter) }, nil
-	}
-	re, err := globRegexp(filter)
-	if err != nil {
-		return nil, fmt.Errorf("invalid path_filter: %v", err)
-	}
-	return func(rel string) bool { return re.MatchString(filepath.ToSlash(rel)) }, nil
+// pathMatchers are the ways a search's path filter may pick paths, of
+// which choose takes one.
+type pathMatchers struct {
+	// names reads brackets as part of names, when the filter has them.
+	names func(string) bool
+	// glob reads them as sets of characters, or is the one way there is.
+	glob func(string) bool
 }
 
-func globRegexp(glob string) (*regexp.Regexp, error) {
+// newPathMatcher reads a search's path filter. A filter with glob
+// characters is a glob, where * and ? stay within a directory, ** spans
+// directories, [abc] is one of its characters and {a,b} is either, matched
+// against the end of a path from a directory boundary: *.ts matches every
+// .ts file, and internal/**/*.go every .go file under any internal/. Any
+// other filter is text a path contains, such as src/. An empty filter
+// matches every path.
+//
+// Brackets are also part of names, as in the [id] directories of Next.js
+// and SvelteKit routes, so a filter with them is also read with them as
+// themselves: app/[id]/*.tsx as a glob for app/[id]/page.tsx, and app/[id]/,
+// with no other glob characters, as text.
+func newPathMatcher(filter string) (pathMatchers, error) {
+	switch {
+	case filter == "":
+		return pathMatchers{glob: func(string) bool { return true }}, nil
+	case !strings.ContainsAny(filter, "*?[{"):
+		return pathMatchers{glob: func(rel string) bool { return strings.Contains(filepath.ToSlash(rel), filter) }}, nil
+	}
+	var m pathMatchers
+	if re, err := globRegexp(filter, false); err == nil {
+		m.glob = func(rel string) bool { return re.MatchString(filepath.ToSlash(rel)) }
+	} else if !strings.Contains(filter, "[") {
+		return m, fmt.Errorf("invalid path_filter: %w", err)
+	}
+	if strings.Contains(filter, "[") {
+		literal, err := globRegexp(filter, true)
+		if err != nil {
+			return m, fmt.Errorf("invalid path_filter: %w", err)
+		}
+		text := !strings.ContainsAny(filter, "*?{")
+		m.names = func(rel string) bool {
+			rel = filepath.ToSlash(rel)
+			return literal.MatchString(rel) || text && strings.Contains(rel, filter)
+		}
+	}
+	return m, nil
+}
+
+// choose reads brackets as part of names when any of the paths has them
+// so, and otherwise as sets of characters.
+func (m pathMatchers) choose(paths []string) func(string) bool {
+	if m.names == nil {
+		return m.glob
+	}
+	if m.glob == nil || slices.ContainsFunc(paths, m.names) {
+		return m.names
+	}
+	return m.glob
+}
+
+// globRegexp compiles a path filter's glob, with literalBrackets taking
+// [ and ] as themselves rather than as a set of characters.
+func globRegexp(glob string, literalBrackets bool) (*regexp.Regexp, error) {
 	var b strings.Builder
 	b.WriteString(`^(?:.*/)?`)
 	for i := 0; i < len(glob); i++ {
@@ -365,6 +409,10 @@ func globRegexp(glob string) (*regexp.Regexp, error) {
 		case '?':
 			b.WriteString(`[^/]`)
 		case '[':
+			if literalBrackets {
+				b.WriteString(`\[`)
+				continue
+			}
 			end := strings.IndexByte(glob[i+1:], ']')
 			if end < 0 {
 				return nil, fmt.Errorf("%q has a [ without a ]", glob)

@@ -208,6 +208,34 @@ func TestSearchFilesOnlyFindsFilesByName(t *testing.T) {
 	}
 }
 
+func TestSearchMatchesBracketsInNames(t *testing.T) {
+	searchTree(t, map[string]string{
+		"app/[id]/page.tsx":          "x\n",
+		"app/[id]/layout.tsx":        "x\n",
+		"app/i/page.tsx":             "x\n",
+		"src/routes/[slug]/+page.ts": "x\n",
+		"a.go":                       "x\n",
+	})
+	for _, tc := range []struct {
+		filter string
+		want   []string
+	}{
+		// Route directories named in brackets, as text and in a glob.
+		{"app/[id]/", []string{"app/[id]/layout.tsx", "app/[id]/page.tsx"}},
+		{"app/[id]/*.tsx", []string{"app/[id]/layout.tsx", "app/[id]/page.tsx"}},
+		{"routes/[slug]", []string{"src/routes/[slug]/+page.ts"}},
+		// A set of characters still matches as one.
+		{"app/[i]/page.tsx", []string{"app/i/page.tsx"}},
+		// A [ without a ] is itself.
+		{"app/[id", []string{"app/[id]/layout.tsx", "app/[id]/page.tsx"}},
+	} {
+		resp := search(t, searchRequest{FilesOnly: true, PathFilter: tc.filter})
+		if !slices.Equal(resp.Files, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.filter, resp.Files, tc.want)
+		}
+	}
+}
+
 func TestSearchRefusesABadFilter(t *testing.T) {
 	searchTree(t, map[string]string{"a.go": "x\n"})
 	if _, err := searchFiles(context.Background(), searchRequest{Pattern: "x", PathFilter: "*.{go"}); err == nil || !strings.Contains(err.Error(), "path_filter") {
