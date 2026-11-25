@@ -499,8 +499,19 @@ func (c *Client) startCommand(ctx context.Context, command, cwd string, foregrou
 		return nil, parseError(resp)
 	}
 
+	return decodeCommandStatus(resp.Body)
+}
+
+// maxCommandStatusResponse bounds a command's status read from the
+// workspace. A status repeats its command, which a model wrote, so this
+// leaves room for a long script with every byte escaped.
+const maxCommandStatusResponse = 4 << 20
+
+// decodeCommandStatus reads a command's status from the workspace, which
+// is refused unread past maxCommandStatusResponse.
+func decodeCommandStatus(body io.Reader) (*ManagedCommand, error) {
 	var result ManagedCommand
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(body, maxCommandStatusResponse)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
 	return &result, nil
@@ -534,11 +545,7 @@ func (c *Client) WaitCommand(ctx context.Context, commandID string, wait time.Du
 		return nil, parseError(resp)
 	}
 
-	var result ManagedCommand
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decoding response: %w", err)
-	}
-	return &result, nil
+	return decodeCommandStatus(resp.Body)
 }
 
 // maxCommandOutputResponse bounds a command output response read from the
@@ -589,11 +596,7 @@ func (c *Client) StopCommand(ctx context.Context, commandID string) (*ManagedCom
 		return nil, parseError(resp)
 	}
 
-	var result ManagedCommand
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decoding response: %w", err)
-	}
-	return &result, nil
+	return decodeCommandStatus(resp.Body)
 }
 
 // GitStatus represents the status of a git repository.
@@ -962,13 +965,17 @@ func (e *AgentError) Error() string {
 	return fmt.Sprintf("agent error (%d): %s", e.StatusCode, e.Message)
 }
 
+// maxErrorResponse bounds an error read from the workspace, which names
+// at most a git merge's conflicting paths.
+const maxErrorResponse = 1 << 20
+
 func parseError(resp *http.Response) error {
 	var errResp struct {
 		Error      string               `json:"error"`
 		SSHHostKey *GitSSHHostKeyPrompt `json:"sshHostKey,omitempty"`
 		Conflicts  []string             `json:"conflicts,omitempty"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&errResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxErrorResponse)).Decode(&errResp); err != nil {
 		return &AgentError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("unexpected status %d", resp.StatusCode)}
 	}
 	return &AgentError{StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts}

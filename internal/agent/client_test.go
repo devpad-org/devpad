@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -204,6 +205,44 @@ func TestWaitCommandAsksTheAgentToWait(t *testing.T) {
 	want := []string{"GET /api/commands/cmd_1?wait_ms=90000", "GET /api/commands/cmd_1?"}
 	if strings.Join(asked, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("asked %q, want %q", asked, want)
+	}
+}
+
+func TestCommandCallsRefuseOversizedResponses(t *testing.T) {
+	command, status := "make", http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		if status != http.StatusOK {
+			json.NewEncoder(w).Encode(map[string]string{"error": command})
+			return
+		}
+		json.NewEncoder(w).Encode(ManagedCommand{CommandID: "cmd_1", Command: command, Status: "running"})
+	}))
+	defer srv.Close()
+	c := &Client{baseURL: srv.URL, http: srv.Client()}
+	calls := map[string]func() (*ManagedCommand, error){
+		"start":      func() (*ManagedCommand, error) { return c.StartCommand(context.Background(), "make", "") },
+		"foreground": func() (*ManagedCommand, error) { return c.StartForegroundCommand(context.Background(), "make", "") },
+		"wait":       func() (*ManagedCommand, error) { return c.WaitCommand(context.Background(), "cmd_1", time.Second) },
+		"stop":       func() (*ManagedCommand, error) { return c.StopCommand(context.Background(), "cmd_1") },
+	}
+	for name, call := range calls {
+		if got, err := call(); err != nil || got.Command != "make" {
+			t.Fatalf("%s: %+v %v", name, got, err)
+		}
+	}
+	// A workspace that answers with more than any status holds.
+	command = strings.Repeat("x", maxCommandStatusResponse)
+	for name, call := range calls {
+		if _, err := call(); err == nil || !strings.Contains(err.Error(), "decoding response") {
+			t.Fatalf("%s: expected an oversized status refused, got %v", name, err)
+		}
+	}
+	// Or with an error larger than any it sends.
+	command, status = strings.Repeat("x", maxErrorResponse), http.StatusInternalServerError
+	var agentErr *AgentError
+	if _, err := c.WaitCommand(context.Background(), "cmd_1", 0); !errors.As(err, &agentErr) || agentErr.Message != "unexpected status 500" {
+		t.Fatalf("expected an oversized error refused, got %v", err)
 	}
 }
 
