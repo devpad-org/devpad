@@ -3002,6 +3002,11 @@ func TestAutoMergeRefusals(t *testing.T) {
 			e.projects.mergeErr = &agent.AgentError{StatusCode: http.StatusConflict, Message: "task/1 conflicts with main", Conflicts: []string{"cart.go", "cart_test.go"}}
 			e.projects.mu.Unlock()
 		}, why: "task/1 conflicts with main in cart.go, cart_test.go", merges: true},
+		{name: "the merge fails with more conflicts than the agent names", before: func(_ *testing.T, e *env, _ *MergeRequest) {
+			e.projects.mu.Lock()
+			e.projects.mergeErr = &agent.AgentError{StatusCode: http.StatusConflict, Message: "task/1 conflicts with main", Conflicts: []string{"cart.go", "cart_test.go"}, ConflictCount: 4002}
+			e.projects.mu.Unlock()
+		}, why: "task/1 conflicts with main in cart.go, cart_test.go and 4000 more", merges: true},
 		{name: "the merge fails inside devpad", before: func(_ *testing.T, e *env, _ *MergeRequest) {
 			e.projects.mu.Lock()
 			e.projects.mergeErr = errors.New("sqlite: disk I/O error")

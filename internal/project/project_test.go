@@ -1906,6 +1906,22 @@ func TestHandlerMapsErrors(t *testing.T) {
 	}
 }
 
+func TestWriteAgentErrorSaysHowManyConflictsItLeavesOut(t *testing.T) {
+	rec := httptest.NewRecorder()
+	WriteAgentError(rec, &agent.AgentError{StatusCode: http.StatusConflict, Message: "task/1 conflicts with main", Conflicts: []string{"a.go", "b.go"}, ConflictCount: 5000})
+
+	var body struct {
+		Error     string   `json:"error"`
+		Conflicts []string `json:"conflicts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error != "task/1 conflicts with main in 5000 files, of which the first 2 are listed" || len(body.Conflicts) != 2 {
+		t.Fatalf("got %+v", body)
+	}
+}
+
 func (f *fakeWorkspaces) standalone(userID, id int64) (*workspace.Workspace, error) {
 	ws, ok := f.byID[id]
 	switch {

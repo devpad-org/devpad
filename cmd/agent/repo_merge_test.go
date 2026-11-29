@@ -275,11 +275,13 @@ func TestRepoMergeRefusesConflictsAndMovedSource(t *testing.T) {
 		t.Fatalf("expected 409 for a conflict, got %d %s", rec.Code, rec.Body)
 	}
 	var body struct {
-		Conflicts []string `json:"conflicts"`
+		Error         string   `json:"error"`
+		Conflicts     []string `json:"conflicts"`
+		ConflictCount int      `json:"conflict_count"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &body)
-	if !slices.Equal(body.Conflicts, []string{"shared.txt"}) {
-		t.Fatalf("conflicts = %v", body.Conflicts)
+	if !slices.Equal(body.Conflicts, []string{"shared.txt"}) || body.Error != "task/1 conflicts with main" || body.ConflictCount != 0 {
+		t.Fatalf("got %+v", body)
 	}
 
 	rec = mergeRequest(t, canonical, repoMergeRequest{Source: "task/1", ExpectedSourceSHA: strings.Repeat("a", 40)})
@@ -628,4 +630,68 @@ func TestRepoMergeLeavesUnchangedPathsAsTheTargetHasThem(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestReportedConflictsKeepAMergesErrorSmall(t *testing.T) {
+	many := make([]string, 5000)
+	for i := range many {
+		many[i] = fmt.Sprintf("src/file%04d.go", i)
+	}
+	if got := reportedConflicts(many); len(got) != maxReportedConflicts || got[0] != many[0] {
+		t.Fatalf("named %d of 5000 paths, want %d", len(got), maxReportedConflicts)
+	}
+	long := []string{strings.Repeat("a", maxReportedConflictBytes/2), strings.Repeat("b", maxReportedConflictBytes/2), "c"}
+	if got := reportedConflicts(long); len(got) != 2 {
+		t.Fatalf("named %d long paths, want the 2 that fit", len(got))
+	}
+	few := []string{"a.go", "b.go"}
+	if got := reportedConflicts(few); !slices.Equal(got, few) {
+		t.Fatalf("named %q, want %q", got, few)
+	}
+	// However its bytes are escaped, the most a merge names fits in what
+	// devpad reads of an error, a megabyte.
+	escaping := make([]string, 2*maxReportedConflicts)
+	for i := range escaping {
+		escaping[i] = strings.Repeat("\x01", maxReportedConflictBytes/maxReportedConflicts)
+	}
+	reported := reportedConflicts(escaping)
+	body, err := json.Marshal(map[string]any{"error": "task/1 conflicts with main", "conflicts": reported})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != maxReportedConflicts || len(body) >= 1<<20 {
+		t.Fatalf("%d paths escape to %d bytes", len(reported), len(body))
+	}
+}
+
+func TestRepoMergeCountsTheConflictsItLeavesOut(t *testing.T) {
+	canonical := initCanonical(t)
+	sandbox := seedSandbox(t, canonical, "task/1")
+	clone := t.TempDir()
+	runGit(t, clone, "clone", "--quiet", canonical, ".")
+	conflicting := maxReportedConflicts + 1
+	for _, side := range []struct{ dir, content string }{{sandbox, "from the task"}, {clone, "from main"}} {
+		for i := range conflicting {
+			if err := os.WriteFile(filepath.Join(side.dir, fmt.Sprintf("file%04d.txt", i)), []byte(side.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGit(t, side.dir, "add", "-A")
+		runGit(t, side.dir, "commit", "--quiet", "-m", side.content)
+	}
+	publish(t, canonical, sandbox, "task/1")
+	runGit(t, clone, "push", "--quiet", "origin", "HEAD:main")
+
+	rec := mergeRequest(t, canonical, repoMergeRequest{Source: "task/1"})
+	var body struct {
+		Error         string   `json:"error"`
+		Conflicts     []string `json:"conflicts"`
+		ConflictCount int      `json:"conflict_count"`
+	}
+	if rec.Code != http.StatusConflict || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+		t.Fatalf("expected 409 for a conflict, got %d", rec.Code)
+	}
+	if body.Error != "task/1 conflicts with main" || len(body.Conflicts) != maxReportedConflicts || body.ConflictCount != conflicting {
+		t.Fatalf("got error %q, %d conflicts named and a count of %d", body.Error, len(body.Conflicts), body.ConflictCount)
+	}
 }

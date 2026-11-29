@@ -151,16 +151,17 @@ export function toolFriendlyName(name: string): string {
 
 export function toolTargetLabel(seg: ToolDisplaySegment): string {
   switch (seg.name) {
-    case 'read_file':
     case 'write_file':
     case 'edit_file':
     case 'delete_file':
       return truncateMiddle(stringArg(seg.args, 'path') || formatToolArgs(seg.name, seg.args))
+    case 'read_file':
     case 'read_file_lines': {
       const path = stringArg(seg.args, 'path')
-      const startLine = numberArg(seg.args, 'start_line')
-      const endLine = numberArg(seg.args, 'end_line')
-      const range = startLine !== null && endLine !== null ? `:${startLine}-${endLine}` : ''
+      const startLine = countArg(seg.args, 'start_line')
+      const endLine = countArg(seg.args, 'end_line')
+      let range = ''
+      if (startLine !== null || endLine !== null) range = `:${startLine ?? 1}-${endLine ?? ''}`
       return truncateMiddle(`${path || formatToolArgs(seg.name, seg.args)}${range}`)
     }
     case 'list_files': {
@@ -170,7 +171,7 @@ export function toolTargetLabel(seg: ToolDisplaySegment): string {
     case 'search_files': {
       const pattern = stringArg(seg.args, 'pattern')
       const pathFilter = stringArg(seg.args, 'path_filter')
-      const target = pathFilter ? `${pattern} in ${pathFilter}` : pattern
+      const target = pattern && pathFilter ? `${pattern} in ${pathFilter}` : pattern || pathFilter
       return truncateEnd(target || formatToolArgs(seg.name, seg.args))
     }
     case 'run_command':
@@ -264,20 +265,40 @@ export function toolResultMeta(seg: ToolDisplaySegment): string {
   switch (seg.name) {
     case 'read_file':
     case 'read_file_lines': {
-      const lines = seg.result === '' ? 0 : seg.result.split('\n').length
+      // A read cut short ends with a note of the lines it shows.
+      const text = seg.result.replace(/(^|\n\n)\[(Showing|Line \d+ is|The file is empty)[^\n]*\]$/, '')
+      const lines = text === '' ? 0 : text.split('\n').length
       return `${lines} ${pluralize(lines, 'line')}`
     }
-    case 'search_files':
+    case 'search_files': {
+      // A conversation from before results were text keeps them as JSON,
+      // an array of matches, or null for none.
+      const saved = parseJSON(seg.result)
+      if (saved === null) return '0 matches'
+      if (Array.isArray(saved)) return `${saved.length} ${pluralize(saved.length, 'match', 'matches')}`
+      // Matches come one a line as path:line:content, context lines as
+      // path-line-content, groups apart with --, and notes in brackets. A
+      // path may start with a bracket too, as a Next.js route's [id]/ does.
+      const lines = seg.result.split('\n').filter((line) => line !== '' && line !== '--' && !isSearchNote(line))
+      const args = parseToolArgs(seg.args)
+      if (args?.files_only === true) return `${lines.length} ${pluralize(lines.length, 'file')}`
+      // Without context lines every line is a match.
+      const withContext = typeof args?.context_lines === 'number' && args.context_lines >= 1
+      const matches = withContext ? lines.filter(isSearchMatchLine).length : lines.length
+      return `${matches} ${pluralize(matches, 'match', 'matches')}`
+    }
     case 'list_files': {
-      try {
-        const parsed = JSON.parse(seg.result)
-        if (Array.isArray(parsed)) {
-          return `${parsed.length} ${seg.name === 'search_files' ? pluralize(parsed.length, 'match', 'matches') : pluralize(parsed.length, 'item')}`
-        }
-      } catch {
-        return 'Completed'
+      // A conversation from before results were text keeps them as JSON,
+      // with the listing's entries.
+      const saved = parseToolResult(seg.result)
+      if (saved) {
+        const entries = saved.entries
+        return Array.isArray(entries) ? `${entries.length} ${pluralize(entries.length, 'item')}` : 'Completed'
       }
-      return 'Completed'
+      // Each directory's path comes on a line of its own, then its entries
+      // indented below it, and notes in brackets.
+      const items = seg.result.split('\n').filter((line) => line.startsWith('  ')).length
+      return `${items} ${pluralize(items, 'item')}`
     }
     case 'run_command': {
       const lines = seg.result.trim() === '' ? 0 : seg.result.trim().split('\n').length
@@ -371,6 +392,15 @@ function parseToolResult(result: string): Record<string, unknown> | null {
   return parseToolArgs(result)
 }
 
+// parseJSON reads text as JSON of any kind, or gives undefined.
+function parseJSON(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
 function stringArg(args: string, key: string): string {
   const parsed = parseToolArgs(args)
   const value = parsed?.[key]
@@ -383,6 +413,14 @@ function numberArg(args: string, key: string): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
+// A count a call gives, or null when it leaves it at its default, as the
+// server reads one: a model that fills each optional parameter sends one it
+// leaves out as null or 0.
+function countArg(args: string, key: string): number | null {
+  const value = numberArg(args, key)
+  return value !== null && value >= 1 ? value : null
+}
+
 function truncateMiddle(value: string, maxLength = 82): string {
   if (value.length <= maxLength) return value
   const half = Math.floor((maxLength - 1) / 2)
@@ -392,6 +430,23 @@ function truncateMiddle(value: string, maxLength = 82): string {
 function truncateEnd(value: string, maxLength = 96): string {
   if (value.length <= maxLength) return value
   return `${value.slice(0, maxLength - 1)}…`
+}
+
+// isSearchNote tells the notes search_files writes in brackets, saying it
+// found nothing, stopped, or cut its output, from a path that starts with a
+// bracket.
+function isSearchNote(line: string): boolean {
+  return /^\[(No matches\.|No files match\.|Stopped at \d+ |Output truncated to \d+ bytes\.)[^\n]*\]$/.test(line)
+}
+
+// isSearchMatchLine tells a search_files match (path:line:content) from a
+// line of context around one (path-line-content) by which comes first. A
+// path with -digits- in it, as a dated file name has, can make a match look
+// like context, so it is asked only of results with context lines.
+function isSearchMatchLine(line: string): boolean {
+  const match = /:\d+:/.exec(line)
+  const context = /-\d+-/.exec(line)
+  return match !== null && (context === null || match.index < context.index)
 }
 
 function pluralize(count: number, singular: string, plural = `${singular}s`): string {

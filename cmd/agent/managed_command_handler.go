@@ -7,12 +7,19 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 )
 
 func handleStartCommand(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Command string `json:"command"`
 		CWD     string `json:"cwd"`
+		// Foreground marks a command the host waits for, as run_command
+		// does, which counts apart from long-running ones.
+		Foreground bool `json:"foreground"`
+		// TimeoutMS is when a foreground command is stopped, at most
+		// maxForegroundCommandRuntime.
+		TimeoutMS int64 `json:"timeout_ms"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
@@ -29,11 +36,20 @@ func handleStartCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := commandSessions.Start(req.Command, cwd)
+	var result *commandSessionResult
+	if req.Foreground {
+		timeoutMS := min(max(req.TimeoutMS, 0), maxForegroundCommandRuntime.Milliseconds())
+		result, err = commandSessions.StartForeground(req.Command, cwd, time.Duration(timeoutMS)*time.Millisecond)
+	} else {
+		result, err = commandSessions.Start(req.Command, cwd)
+	}
 	if err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, errTooManyCommandSessions) {
+		switch {
+		case errors.Is(err, errTooManyCommandSessions):
 			status = http.StatusTooManyRequests
+		case errors.Is(err, errNoWorkingDirectory):
+			status = http.StatusBadRequest
 		}
 		writeErr(w, status, err.Error())
 		return
@@ -42,8 +58,15 @@ func handleStartCommand(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// handleCommandStatus returns a command's status, first waiting up to
+// wait_ms for it to finish when that is given.
 func handleCommandStatus(w http.ResponseWriter, r *http.Request) {
-	result, err := commandSessions.Status(r.PathValue("id"))
+	waitMS, err := parseIntQuery(r.URL.Query(), "wait_ms", 0)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	result, err := commandSessions.Wait(r.Context(), r.PathValue("id"), time.Duration(waitMS)*time.Millisecond)
 	if err != nil {
 		writeCommandSessionErr(w, err)
 		return

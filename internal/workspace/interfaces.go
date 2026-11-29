@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
 )
@@ -56,7 +57,7 @@ type FileTreeService interface {
 
 // FileSearchService defines workspace file search operations.
 type FileSearchService interface {
-	SearchFiles(ctx context.Context, userID, workspaceID int64, pattern, pathFilter string, maxResults int) ([]agent.SearchResult, error)
+	SearchFiles(ctx context.Context, userID, workspaceID int64, opts agent.SearchOptions) (*agent.SearchResponse, error)
 }
 
 // FileService defines all workspace file operations and search.
@@ -69,9 +70,16 @@ type FileService interface {
 
 // CommandService defines workspace command execution.
 type CommandService interface {
-	RunCommand(ctx context.Context, userID, workspaceID int64, command string) (*agent.CommandResult, error)
+	// StartCommand starts a long-running command, such as a dev server.
 	StartCommand(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error)
+	// StartForegroundCommand starts a command the caller waits for, which
+	// the agent stops once timeout has passed and counts apart from
+	// long-running ones.
+	StartForegroundCommand(ctx context.Context, userID, workspaceID int64, command, cwd string, timeout time.Duration) (*agent.ManagedCommand, error)
 	CommandStatus(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error)
+	// WaitCommand returns a command's status once it has finished, or once
+	// wait has passed while it still runs.
+	WaitCommand(ctx context.Context, userID, workspaceID int64, commandID string, wait time.Duration) (*agent.ManagedCommand, error)
 	ReadCommandOutput(ctx context.Context, userID, workspaceID int64, commandID string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error)
 	StopCommand(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error)
 }

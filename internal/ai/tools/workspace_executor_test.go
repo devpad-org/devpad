@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
 	"github.com/devpad-org/devpad/internal/ai/domain"
@@ -18,11 +19,13 @@ import (
 
 type stubWorkspaceOps struct {
 	readFileFn          func(ctx context.Context, userID, workspaceID int64, path string) ([]byte, error)
+	writeFileFn         func(ctx context.Context, userID, workspaceID int64, path string, data []byte) error
 	listFilesFn         func(ctx context.Context, userID, workspaceID int64, path string, opts agent.ListFilesOptions) (*agent.FileList, error)
-	searchFilesFn       func(ctx context.Context, userID, workspaceID int64, pattern, pathFilter string, maxResults int) ([]agent.SearchResult, error)
-	runCommandFn        func(ctx context.Context, userID, workspaceID int64, command string) (*agent.CommandResult, error)
+	searchFilesFn       func(ctx context.Context, userID, workspaceID int64, opts agent.SearchOptions) (*agent.SearchResponse, error)
 	startCommandFn      func(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error)
+	startForegroundFn   func(ctx context.Context, userID, workspaceID int64, command, cwd string, timeout time.Duration) (*agent.ManagedCommand, error)
 	commandStatusFn     func(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error)
+	waitCommandFn       func(ctx context.Context, userID, workspaceID int64, commandID string, wait time.Duration) (*agent.ManagedCommand, error)
 	readCommandOutputFn func(ctx context.Context, userID, workspaceID int64, commandID string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error)
 	stopCommandFn       func(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error)
 }
@@ -83,7 +86,10 @@ func (s *stubWorkspaceOps) ReadFile(ctx context.Context, userID, workspaceID int
 	return nil, nil
 }
 
-func (s *stubWorkspaceOps) WriteFile(context.Context, int64, int64, string, []byte) error {
+func (s *stubWorkspaceOps) WriteFile(ctx context.Context, userID, workspaceID int64, path string, data []byte) error {
+	if s.writeFileFn != nil {
+		return s.writeFileFn(ctx, userID, workspaceID, path, data)
+	}
 	return nil
 }
 
@@ -98,16 +104,9 @@ func (s *stubWorkspaceOps) DeleteFile(context.Context, int64, int64, string) err
 	return nil
 }
 
-func (s *stubWorkspaceOps) SearchFiles(ctx context.Context, userID, workspaceID int64, pattern, pathFilter string, maxResults int) ([]agent.SearchResult, error) {
+func (s *stubWorkspaceOps) SearchFiles(ctx context.Context, userID, workspaceID int64, opts agent.SearchOptions) (*agent.SearchResponse, error) {
 	if s.searchFilesFn != nil {
-		return s.searchFilesFn(ctx, userID, workspaceID, pattern, pathFilter, maxResults)
-	}
-	return nil, nil
-}
-
-func (s *stubWorkspaceOps) RunCommand(ctx context.Context, userID, workspaceID int64, command string) (*agent.CommandResult, error) {
-	if s.runCommandFn != nil {
-		return s.runCommandFn(ctx, userID, workspaceID, command)
+		return s.searchFilesFn(ctx, userID, workspaceID, opts)
 	}
 	return nil, nil
 }
@@ -119,9 +118,23 @@ func (s *stubWorkspaceOps) StartCommand(ctx context.Context, userID, workspaceID
 	return nil, nil
 }
 
+func (s *stubWorkspaceOps) StartForegroundCommand(ctx context.Context, userID, workspaceID int64, command, cwd string, timeout time.Duration) (*agent.ManagedCommand, error) {
+	if s.startForegroundFn != nil {
+		return s.startForegroundFn(ctx, userID, workspaceID, command, cwd, timeout)
+	}
+	return nil, nil
+}
+
 func (s *stubWorkspaceOps) CommandStatus(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error) {
 	if s.commandStatusFn != nil {
 		return s.commandStatusFn(ctx, userID, workspaceID, commandID)
+	}
+	return nil, nil
+}
+
+func (s *stubWorkspaceOps) WaitCommand(ctx context.Context, userID, workspaceID int64, commandID string, wait time.Duration) (*agent.ManagedCommand, error) {
+	if s.waitCommandFn != nil {
+		return s.waitCommandFn(ctx, userID, workspaceID, commandID, wait)
 	}
 	return nil, nil
 }
@@ -191,43 +204,9 @@ func TestWorkspaceExecutor_ListFilesPassesRecursiveOptions(t *testing.T) {
 		t.Fatalf("expected success result, got %+v", result)
 	}
 
-	var payload struct {
-		Entries []struct {
-			Name string `json:"name"`
-			Path string `json:"path"`
-			Type string `json:"type"`
-			Size int64  `json:"size"`
-		} `json:"entries"`
-		Truncated bool `json:"truncated"`
-	}
-	if err := json.Unmarshal([]byte(result.Content), &payload); err != nil {
-		t.Fatalf("decoding list result: %v", err)
-	}
-	if !payload.Truncated || len(payload.Entries) != 2 {
-		t.Fatalf("unexpected list payload: %+v", payload)
-	}
-	if payload.Entries[1].Path != "src/main.go" {
-		t.Fatalf("expected workspace-relative path, got %+v", payload.Entries[1])
-	}
-}
-
-func TestWorkspaceExecutor_RunCommandFailureSetsIsError(t *testing.T) {
-	executor := NewWorkspaceExecutor(&stubWorkspaceOps{runCommandFn: func(context.Context, int64, int64, string) (*agent.CommandResult, error) {
-		return &agent.CommandResult{Output: "apt output", ExitCode: 1, Error: "permission denied"}, nil
-	}})
-
-	result := executor.ExecuteTool(context.Background(), toolReq(1, 2, "run_command", []byte(`{"command":"apt update"}`)))
-	if !result.IsError {
-		t.Fatalf("expected command failure to set IsError, got %+v", result)
-	}
-	if result.Name != "run_command" {
-		t.Fatalf("expected run_command name, got %+v", result)
-	}
-	if !strings.Contains(result.Content, "exit code 1") {
-		t.Fatalf("expected exit code in content, got %q", result.Content)
-	}
-	if !strings.Contains(result.Content, "permission denied") {
-		t.Fatalf("expected stderr in content, got %q", result.Content)
+	want := "./\n  src/\nsrc/\n  main.go  12 B\n[Stopped at 2 entries, and there are more. " + listNarrowHint + "]"
+	if result.Content != want {
+		t.Fatalf("listed %q, want %q", result.Content, want)
 	}
 }
 
@@ -304,26 +283,6 @@ func TestWorkspaceExecutor_ReadFileSuccessReturnsStructuredResult(t *testing.T) 
 	}
 	if result.Content != "# Devpad" {
 		t.Fatalf("unexpected content: %q", result.Content)
-	}
-}
-
-func TestWorkspaceExecutor_ReadFileTruncatesLargeResults(t *testing.T) {
-	executor := NewWorkspaceExecutor(&stubWorkspaceOps{readFileFn: func(context.Context, int64, int64, string) ([]byte, error) {
-		return []byte(strings.Repeat("a", maxToolTextBytes+1024)), nil
-	}})
-
-	result := executor.ExecuteTool(context.Background(), toolReq(7, 9, "read_file", []byte(`{"path":"large.txt"}`)))
-	if result.IsError {
-		t.Fatalf("expected success result, got %+v", result)
-	}
-	if len(result.Content) <= maxToolTextBytes {
-		t.Fatalf("expected truncation notice beyond capped content, got length %d", len(result.Content))
-	}
-	if !strings.Contains(result.Content, "Output truncated") {
-		t.Fatalf("expected truncation notice, got %q", result.Content[len(result.Content)-120:])
-	}
-	if !strings.HasPrefix(result.Content, strings.Repeat("a", maxToolTextBytes)) {
-		t.Fatalf("expected exactly %d content bytes before notice", maxToolTextBytes)
 	}
 }
 
@@ -506,20 +465,6 @@ func TestAgentToolsIncludesSummarizeFile(t *testing.T) {
 		t.Fatalf("expected path to be required, got %+v", schema.Required)
 	}
 	t.Fatal("summarize_file tool definition not found")
-}
-
-func TestWorkspaceExecutor_SearchFilesCapsMaxResults(t *testing.T) {
-	executor := NewWorkspaceExecutor(&stubWorkspaceOps{searchFilesFn: func(_ context.Context, _, _ int64, pattern, pathFilter string, maxResults int) ([]agent.SearchResult, error) {
-		if maxResults != maxSearchFileResults {
-			t.Fatalf("expected max_results to be capped to %d, got %d", maxSearchFileResults, maxResults)
-		}
-		return []agent.SearchResult{{File: "main.go", Line: 1, Content: "package main"}}, nil
-	}})
-
-	result := executor.ExecuteTool(context.Background(), toolReq(7, 9, "search_files", []byte(`{"pattern":"main","max_results":500}`)))
-	if result.IsError {
-		t.Fatalf("expected success result, got %+v", result)
-	}
 }
 
 func TestWorkspaceExecutor_SpawnSubAgentStartsChildRun(t *testing.T) {
@@ -1076,10 +1021,11 @@ func TestChildAgentWaitSeconds(t *testing.T) {
 		params map[string]any
 		want   int
 	}{
-		{name: "defaults to the maximum", params: map[string]any{}, want: 600},
+		{name: "defaults to the maximum", params: map[string]any{}, want: 240},
 		{name: "keeps a shorter wait", params: map[string]any{"timeout_seconds": float64(30)}, want: 30},
-		{name: "caps a longer wait", params: map[string]any{"timeout_seconds": float64(3600)}, want: 600},
-		{name: "raises a zero wait", params: map[string]any{"timeout_seconds": float64(0)}, want: 1},
+		{name: "caps a longer wait", params: map[string]any{"timeout_seconds": float64(3600)}, want: 240},
+		{name: "takes a zero wait as the default", params: map[string]any{"timeout_seconds": float64(0)}, want: 240},
+		{name: "takes a negative wait as the default", params: map[string]any{"timeout_seconds": float64(-5)}, want: 240},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

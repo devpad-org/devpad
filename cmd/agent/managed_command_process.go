@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os/exec"
 	"syscall"
 	"time"
@@ -13,12 +14,20 @@ import (
 
 func (s *managedCommand) wait() {
 	err := s.cmd.Wait()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// The command exited 0, and something it left running held its
+		// output open past foregroundOutputDelay.
+		err = nil
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	finishedAt := time.Now().UTC()
 	s.finishedAt = &finishedAt
+	if s.deadline != nil {
+		s.deadline.Stop()
+	}
 	if s.stopRequested {
 		s.status = "stopped"
 	} else {
@@ -78,6 +87,15 @@ func (s *managedCommand) stop(ctx context.Context) error {
 	}
 }
 
+// stopAtDeadline stops a foreground command whose timeout is up.
+func (s *managedCommand) stopAtDeadline() {
+	ctx, cancel := context.WithTimeout(context.Background(), managedCommandStopTimeout)
+	defer cancel()
+	if err := s.stop(ctx); err != nil {
+		log.Printf("stopping command %s at its timeout: %v", s.id, err)
+	}
+}
+
 func (s *managedCommand) isActive() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,6 +128,9 @@ func (s *managedCommand) snapshot() commandSessionResult {
 	}
 	if s.finishedAt != nil {
 		result.FinishedAt = s.finishedAt.Format(time.RFC3339Nano)
+	}
+	if s.stopsAt != nil {
+		result.StopsAt = s.stopsAt.Format(time.RFC3339Nano)
 	}
 	return result
 }

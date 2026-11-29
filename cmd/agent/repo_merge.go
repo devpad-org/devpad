@@ -484,10 +484,16 @@ func handleRepoMerge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(conflicts) > 0 {
-			writeJSON(w, http.StatusConflict, map[string]any{
+			reported := reportedConflicts(conflicts)
+			body := map[string]any{
 				"error":     fmt.Sprintf("%s conflicts with %s", req.Source, req.Target),
-				"conflicts": conflicts,
-			})
+				"conflicts": reported,
+			}
+			if len(reported) < len(conflicts) {
+				// How many conflict, when it names only the first of them.
+				body["conflict_count"] = len(conflicts)
+			}
+			writeJSON(w, http.StatusConflict, body)
 			return
 		}
 		if !landsExpectedTree(w, req, tree) || !leavesUnchanged(ctx, w, req, targetSHA, tree) {
@@ -548,6 +554,27 @@ func leavesUnchanged(ctx context.Context, w http.ResponseWriter, req repoMergeRe
 		return false
 	}
 	return true
+}
+
+// maxReportedConflicts and maxReportedConflictBytes bound the conflicting
+// paths a refused merge names, so that its error stays well inside the
+// megabyte devpad reads of one, however its paths' bytes are escaped.
+const (
+	maxReportedConflicts     = 1000
+	maxReportedConflictBytes = 128 << 10
+)
+
+// reportedConflicts is as many of a merge's conflicting paths as its error
+// names.
+func reportedConflicts(conflicts []string) []string {
+	size := 0
+	for i, path := range conflicts {
+		size += len(path)
+		if i == maxReportedConflicts || size > maxReportedConflictBytes {
+			return conflicts[:i]
+		}
+	}
+	return conflicts
 }
 
 // mergeTree computes the merged tree of two commits without a working tree.

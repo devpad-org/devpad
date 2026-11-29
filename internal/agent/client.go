@@ -320,19 +320,52 @@ func (c *Client) TerminalURL() string {
 	return strings.Replace(c.baseURL, "http://", "ws://", 1) + "/ws/terminal"
 }
 
-// SearchResult represents a single matching line from a search.
+// SearchResult represents a single matching line from a search, with the
+// lines around it that the search asked for.
 type SearchResult struct {
-	File    string `json:"file"`
-	Line    int    `json:"line"`
-	Content string `json:"content"`
+	File    string   `json:"file"`
+	Line    int      `json:"line"`
+	Content string   `json:"content"`
+	Before  []string `json:"before,omitempty"`
+	After   []string `json:"after,omitempty"`
 }
 
+// SearchOptions is what a search looks for.
+type SearchOptions struct {
+	// Pattern is a Go regular expression lines must match. It may be empty
+	// only with FilesOnly, which then lists the files PathFilter picks.
+	Pattern string
+	// PathFilter limits the search to the paths it picks: a glob, or text
+	// they contain.
+	PathFilter string
+	MaxResults int
+	// ContextLines asks for this many lines before and after each match.
+	ContextLines int
+	// FilesOnly asks for the paths of matching files instead of lines.
+	FilesOnly bool
+}
+
+// SearchResponse is what a search found: matching lines, or with FilesOnly
+// the files. Truncated says it stopped at its most results with more to
+// find.
+type SearchResponse struct {
+	Results   []SearchResult `json:"results"`
+	Files     []string       `json:"files"`
+	Truncated bool           `json:"truncated"`
+}
+
+// maxSearchResponse bounds a search response read from the workspace,
+// which may not keep to the results and context asked for.
+const maxSearchResponse = 4 << 20
+
 // SearchFiles searches for a regex pattern across files in the workspace.
-func (c *Client) SearchFiles(ctx context.Context, pattern, pathFilter string, maxResults int) ([]SearchResult, error) {
+func (c *Client) SearchFiles(ctx context.Context, opts SearchOptions) (*SearchResponse, error) {
 	payload, err := json.Marshal(map[string]any{
-		"pattern":     pattern,
-		"path_filter": pathFilter,
-		"max_results": maxResults,
+		"pattern":       opts.Pattern,
+		"path_filter":   opts.PathFilter,
+		"max_results":   opts.MaxResults,
+		"context_lines": opts.ContextLines,
+		"files_only":    opts.FilesOnly,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
@@ -354,13 +387,11 @@ func (c *Client) SearchFiles(ctx context.Context, pattern, pathFilter string, ma
 		return nil, parseError(resp)
 	}
 
-	var result struct {
-		Results []SearchResult `json:"results"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	var result SearchResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSearchResponse)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
-	return result.Results, nil
+	return &result, nil
 }
 
 // CommandResult holds the output of a command execution.
@@ -380,7 +411,10 @@ type ManagedCommand struct {
 	Error      string `json:"error,omitempty"`
 	StartedAt  string `json:"started_at"`
 	FinishedAt string `json:"finished_at,omitempty"`
-	Cursor     int64  `json:"cursor"`
+	// StopsAt is when the agent stops a foreground command that still
+	// runs. An agent from before it did leaves it empty.
+	StopsAt string `json:"stops_at,omitempty"`
+	Cursor  int64  `json:"cursor"`
 }
 
 // CommandOutput holds buffered output read from a managed command session.
@@ -429,11 +463,28 @@ func (c *Client) RunCommand(ctx context.Context, command string) (*CommandResult
 }
 
 // StartCommand starts a managed background command in the workspace container.
+// StartCommand starts a long-running command, such as a dev server. The
+// agent runs only a few of them at once.
 func (c *Client) StartCommand(ctx context.Context, command, cwd string) (*ManagedCommand, error) {
-	payload, err := json.Marshal(map[string]string{
-		"command": command,
-		"cwd":     cwd,
-	})
+	return c.startCommand(ctx, command, cwd, false, 0)
+}
+
+// StartForegroundCommand starts a command the caller waits for, as
+// run_command does, which the agent stops once timeout has passed. The
+// agent counts these apart from long-running ones, so that dev servers
+// leave room for them. The status it returns has StopsAt set, except from
+// an agent from before it stopped them, which leaves that to its caller.
+func (c *Client) StartForegroundCommand(ctx context.Context, command, cwd string, timeout time.Duration) (*ManagedCommand, error) {
+	return c.startCommand(ctx, command, cwd, true, timeout)
+}
+
+func (c *Client) startCommand(ctx context.Context, command, cwd string, foreground bool, timeout time.Duration) (*ManagedCommand, error) {
+	payload, err := json.Marshal(struct {
+		Command    string `json:"command"`
+		CWD        string `json:"cwd"`
+		Foreground bool   `json:"foreground,omitempty"`
+		TimeoutMS  int64  `json:"timeout_ms,omitempty"`
+	}{command, cwd, foreground, timeout.Milliseconds()})
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
 	}
@@ -454,8 +505,19 @@ func (c *Client) StartCommand(ctx context.Context, command, cwd string) (*Manage
 		return nil, parseError(resp)
 	}
 
+	return decodeCommandStatus(resp.Body)
+}
+
+// maxCommandStatusResponse bounds a command's status read from the
+// workspace. A status repeats its command, which a model wrote, so this
+// leaves room for a long script with every byte escaped.
+const maxCommandStatusResponse = 4 << 20
+
+// decodeCommandStatus reads a command's status from the workspace, which
+// is refused unread past maxCommandStatusResponse.
+func decodeCommandStatus(body io.Reader) (*ManagedCommand, error) {
 	var result ManagedCommand
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(body, maxCommandStatusResponse)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
 	return &result, nil
@@ -463,7 +525,18 @@ func (c *Client) StartCommand(ctx context.Context, command, cwd string) (*Manage
 
 // CommandStatus returns metadata for a managed command session.
 func (c *Client) CommandStatus(ctx context.Context, commandID string) (*ManagedCommand, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/commands/"+url.PathEscape(commandID), nil)
+	return c.WaitCommand(ctx, commandID, 0)
+}
+
+// WaitCommand returns a managed command's status once it has finished, or
+// once wait has passed while it still runs. The agent waits at most five
+// minutes per request; an agent from before it could wait answers at once.
+func (c *Client) WaitCommand(ctx context.Context, commandID string, wait time.Duration) (*ManagedCommand, error) {
+	u := c.baseURL + "/api/commands/" + url.PathEscape(commandID)
+	if wait > 0 {
+		u += fmt.Sprintf("?wait_ms=%d", wait.Milliseconds())
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -478,11 +551,7 @@ func (c *Client) CommandStatus(ctx context.Context, commandID string) (*ManagedC
 		return nil, parseError(resp)
 	}
 
-	var result ManagedCommand
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decoding response: %w", err)
-	}
-	return &result, nil
+	return decodeCommandStatus(resp.Body)
 }
 
 // maxCommandOutputResponse bounds a command output response read from the
@@ -533,11 +602,7 @@ func (c *Client) StopCommand(ctx context.Context, commandID string) (*ManagedCom
 		return nil, parseError(resp)
 	}
 
-	var result ManagedCommand
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decoding response: %w", err)
-	}
-	return &result, nil
+	return decodeCommandStatus(resp.Body)
 }
 
 // GitStatus represents the status of a git repository.
@@ -898,22 +963,38 @@ type AgentError struct {
 	StatusCode int
 	Message    string
 	SSHHostKey *GitSSHHostKeyPrompt
-	// Conflicts lists the conflicting paths when a merge is refused.
+	// Conflicts lists the conflicting paths when a merge is refused: all
+	// of them, or the first of the ConflictCount there are.
 	Conflicts []string
+	// ConflictCount is how many paths conflict when the repo agent names
+	// only the first of them, and otherwise 0.
+	ConflictCount int
+}
+
+// ConflictsLeftOut is how many of a refused merge's conflicting paths
+// Conflicts leaves out.
+func (e *AgentError) ConflictsLeftOut() int {
+	return max(e.ConflictCount-len(e.Conflicts), 0)
 }
 
 func (e *AgentError) Error() string {
 	return fmt.Sprintf("agent error (%d): %s", e.StatusCode, e.Message)
 }
 
+// maxErrorResponse bounds an error read from the workspace. The largest
+// devpad's agents send is a refused merge's, whose list of conflicting
+// paths the repo agent keeps well inside this.
+const maxErrorResponse = 1 << 20
+
 func parseError(resp *http.Response) error {
 	var errResp struct {
-		Error      string               `json:"error"`
-		SSHHostKey *GitSSHHostKeyPrompt `json:"sshHostKey,omitempty"`
-		Conflicts  []string             `json:"conflicts,omitempty"`
+		Error         string               `json:"error"`
+		SSHHostKey    *GitSSHHostKeyPrompt `json:"sshHostKey,omitempty"`
+		Conflicts     []string             `json:"conflicts,omitempty"`
+		ConflictCount int                  `json:"conflict_count,omitempty"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&errResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxErrorResponse)).Decode(&errResp); err != nil {
 		return &AgentError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("unexpected status %d", resp.StatusCode)}
 	}
-	return &AgentError{StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts}
+	return &AgentError{StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts, ConflictCount: errResp.ConflictCount}
 }
