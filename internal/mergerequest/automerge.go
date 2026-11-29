@@ -53,7 +53,11 @@ func autoMergeReason(err error) string {
 		return string(r)
 	case errors.As(err, &agentErr) && agentErr.StatusCode >= 400 && agentErr.StatusCode < 500:
 		if len(agentErr.Conflicts) > 0 {
-			return fmt.Sprintf("%s in %s", agentErr.Message, strings.Join(agentErr.Conflicts, ", "))
+			reason := fmt.Sprintf("%s in %s", agentErr.Message, strings.Join(agentErr.Conflicts, ", "))
+			if more := agentErr.ConflictsLeftOut(); more > 0 {
+				reason += fmt.Sprintf(" and %d more", more)
+			}
+			return reason
 		}
 		return agentErr.Message
 	case errors.Is(err, project.ErrInvalidInput):

@@ -25,8 +25,8 @@ func (e *WorkspaceExecutor) searchFiles(ctx context.Context, userID, workspaceID
 	if opts.Pattern == "" && !opts.FilesOnly {
 		return toolFailure("search_files", "Error: pattern is required, unless files_only is set")
 	}
-	if value, ok := params["max_results"].(float64); ok {
-		opts.MaxResults = clamp(int(value), 1, maxSearchFileResults)
+	if value, ok := countParam(params, "max_results"); ok {
+		opts.MaxResults = min(value, maxSearchFileResults)
 	}
 	if value, ok := params["context_lines"].(float64); ok && !opts.FilesOnly {
 		opts.ContextLines = clamp(int(value), 0, maxSearchContextLines)

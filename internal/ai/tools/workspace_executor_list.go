@@ -25,11 +25,11 @@ func (e *WorkspaceExecutor) listFiles(ctx context.Context, userID, workspaceID i
 	if value, ok := params["recursive"].(bool); ok {
 		opts.Recursive = value
 	}
-	if value, ok := params["max_depth"].(float64); ok {
-		opts.MaxDepth = clamp(int(value), 1, maxListFilesDepth)
+	if value, ok := countParam(params, "max_depth"); ok {
+		opts.MaxDepth = min(value, maxListFilesDepth)
 	}
-	if value, ok := params["max_entries"].(float64); ok {
-		opts.MaxEntries = clamp(int(value), 1, maxListFilesEntries)
+	if value, ok := countParam(params, "max_entries"); ok {
+		opts.MaxEntries = min(value, maxListFilesEntries)
 	}
 
 	list, err := e.ws.ListFiles(ctx, userID, workspaceID, dir, opts)

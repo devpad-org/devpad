@@ -470,3 +470,109 @@ func TestReadCommandOutputAtExitKeepsToATinyMaxBytes(t *testing.T) {
 		}
 	}
 }
+
+// maxCommandNotes is room for the notes run_command writes around a
+// command's output.
+const maxCommandNotes = 512
+
+func TestRunCommandKeepsOutputThatIsNotUTF8WithinItsBudget(t *testing.T) {
+	ops := (&fakeCommand{output: strings.Repeat("\x00", 30000)}).ops()
+	read := ops.readCommandOutputFn
+	// The agent sends each byte that is not UTF-8 as a three-byte U+FFFD.
+	ops.readCommandOutputFn = func(ctx context.Context, userID, workspaceID int64, commandID string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error) {
+		out, err := read(ctx, userID, workspaceID, commandID, opts)
+		if err == nil {
+			out.Output = strings.Repeat("�", len(out.Output))
+		}
+		return out, err
+	}
+	result := NewWorkspaceExecutor(ops).ExecuteTool(context.Background(), toolReq(1, 2, "run_command", []byte(`{"command":"cat image.png"}`)))
+
+	if result.IsError || len(result.Content) > maxToolTextBytes+maxCommandNotes {
+		t.Fatalf("expected at most %d bytes of output, got %d", maxToolTextBytes, len(result.Content))
+	}
+}
+
+func TestRunCommandBoundsAnAgentThatIgnoresMaxBytes(t *testing.T) {
+	f := &fakeCommand{output: numberedLines(50000)}
+	ops := f.ops()
+	ops.readCommandOutputFn = func(_ context.Context, _, _ int64, _ string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error) {
+		return &agent.CommandOutput{CommandID: "cmd_1", Status: "exited", Output: f.output[opts.Cursor:], Cursor: opts.Cursor, NextCursor: int64(len(f.output))}, nil
+	}
+	result := NewWorkspaceExecutor(ops).ExecuteTool(context.Background(), toolReq(1, 2, "run_command", []byte(`{"command":"make"}`)))
+
+	if result.IsError || len(result.Content) > maxToolTextBytes+maxCommandNotes {
+		t.Fatalf("expected at most %d bytes of output, got %d", maxToolTextBytes, len(result.Content))
+	}
+	if !strings.HasPrefix(result.Content, "line 0000\n") || !strings.HasSuffix(result.Content, "line 49999\n") {
+		t.Fatalf("expected the start and end of the output, got %q…%q", result.Content[:20], result.Content[len(result.Content)-20:])
+	}
+}
+
+func TestReadCommandOutputBoundsAnAgentThatIgnoresMaxBytes(t *testing.T) {
+	f := &fakeCommand{output: strings.Repeat("x", 10000)}
+	ops := f.ops()
+	ops.readCommandOutputFn = func(_ context.Context, _, _ int64, _ string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error) {
+		return &agent.CommandOutput{CommandID: "cmd_1", Status: "running", Output: f.output, NextCursor: int64(len(f.output))}, nil
+	}
+	result := NewWorkspaceExecutor(ops).ExecuteTool(context.Background(), toolReq(1, 2, "read_command_output", []byte(`{"command_id":"cmd_1","max_bytes":100}`)))
+
+	var payload agent.CommandOutput
+	if err := json.Unmarshal([]byte(result.Content), &payload); err != nil {
+		t.Fatalf("unmarshal result content: %v", err)
+	}
+	if len(payload.Output) != 100 || payload.NextCursor != 100 {
+		t.Fatalf("expected the first 100 bytes and a cursor after them, got %d bytes and cursor %d", len(payload.Output), payload.NextCursor)
+	}
+}
+
+// A command that prints more than the agent keeps between its status and
+// the reads leaves nothing of the output the status counted.
+func TestRunCommandSaysWhenAllTheOutputItCountedIsGone(t *testing.T) {
+	f := &fakeCommand{output: numberedLines(3000), late: numberedLines(200), dropped: 30100}
+	result := NewWorkspaceExecutor(f.ops()).ExecuteTool(context.Background(), toolReq(1, 2, "run_command", []byte(`{"command":"make"}`)))
+
+	if result.IsError || !strings.HasPrefix(result.Content, "[Output before cursor 30100 is no longer kept.]") {
+		t.Fatalf("expected a note of the output lost, got %q", result.Content)
+	}
+	if strings.Contains(result.Content, "left out") || strings.Contains(result.Content, "-") {
+		t.Fatalf("expected no note of output left out between the reads, got %q", result.Content)
+	}
+}
+
+// A head read that starts at the oldest output the agent keeps can run on
+// past where the tail starts.
+func TestRunCommandShowsOutputOnceWhenItsStartIsGone(t *testing.T) {
+	f := &fakeCommand{output: numberedLines(3000), dropped: 15000}
+	result := NewWorkspaceExecutor(f.ops()).ExecuteTool(context.Background(), toolReq(1, 2, "run_command", []byte(`{"command":"make"}`)))
+
+	if result.IsError || !strings.HasPrefix(result.Content, "[Output before cursor 15000 is no longer kept.]\nline 1500\n") || !strings.HasSuffix(result.Content, "line 2999\n") {
+		t.Fatalf("expected the output the agent keeps, got %q", result.Content)
+	}
+	if strings.Contains(result.Content, "left out") {
+		t.Fatalf("expected no note of output left out between the reads, got %q", result.Content)
+	}
+	for _, line := range []string{"line 1800\n", "line 1908\n", "line 1909\n"} {
+		if n := strings.Count(result.Content, line); n != 1 {
+			t.Fatalf("expected %q once, got it %d times in %q", line, n, result.Content)
+		}
+	}
+}
+
+func TestRunCommandStopsACommandWhoseOutputItCannotRead(t *testing.T) {
+	shortenCommandSecond(t)
+	saved := maxToolWait
+	maxToolWait = 20 * time.Millisecond
+	t.Cleanup(func() { maxToolWait = saved })
+
+	f := &fakeCommand{output: "running tests\n", running: -1, agentStops: true}
+	ops := f.ops()
+	ops.readCommandOutputFn = func(context.Context, int64, int64, string, agent.CommandOutputOptions) (*agent.CommandOutput, error) {
+		return nil, context.Canceled
+	}
+	result := NewWorkspaceExecutor(ops).ExecuteTool(context.Background(), toolReq(1, 2, "run_command", []byte(`{"command":"go test ./...","timeout_seconds":100}`)))
+
+	if !result.IsError || !f.stopped {
+		t.Fatalf("expected the command stopped once its output could not be read, got stopped=%v, %+v", f.stopped, result)
+	}
+}

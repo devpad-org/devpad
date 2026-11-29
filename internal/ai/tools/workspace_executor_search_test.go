@@ -105,3 +105,12 @@ func TestSearchFilesQuotesPathsThatWouldBreakALine(t *testing.T) {
 		t.Fatalf("files_only: got %q, want %q", content, want)
 	}
 }
+
+func TestSearchFilesTakesAMaxResultsOfZeroAsTheDefault(t *testing.T) {
+	for _, maxResults := range []string{`0`, `null`, `-1`} {
+		asked, _, _ := searchWith(t, `{"pattern":"main","max_results":`+maxResults+`,"context_lines":0}`, &agent.SearchResponse{})
+		if asked.MaxResults != maxSearchFileResults {
+			t.Fatalf("max_results %s: asked for %d results, want the default %d", maxResults, asked.MaxResults, maxSearchFileResults)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -274,6 +275,22 @@ func TestSearchReturnsContextAroundEachMatch(t *testing.T) {
 	}
 }
 
+func TestSearchFindsNoLineAfterAFilesLastNewline(t *testing.T) {
+	searchTree(t, map[string]string{"a.go": "one\nneedle\n", "empty.go": "", "blank.go": "\n"})
+	r := search(t, searchRequest{Pattern: "needle", ContextLines: 2}).Results
+	if len(r) != 1 || !slices.Equal(r[0].Before, []string{"one"}) || len(r[0].After) != 0 {
+		t.Fatalf("context at the end of a file %+v", r)
+	}
+	// An empty line matches, and a file with no lines has none.
+	var found []string
+	for _, r := range search(t, searchRequest{Pattern: "^$"}).Results {
+		found = append(found, fmt.Sprintf("%s:%d", r.File, r.Line))
+	}
+	if !slices.Equal(found, []string{"blank.go:1"}) {
+		t.Fatalf("empty lines found at %q, want only blank.go:1", found)
+	}
+}
+
 func TestSearchSaysWhenItStoppedWithMoreToFind(t *testing.T) {
 	searchTree(t, map[string]string{"a.go": "x\nx\n", "b.go": "x\n"})
 	if resp := search(t, searchRequest{Pattern: "x", MaxResults: 3}); resp.Truncated || resp.Count != 3 {
@@ -311,6 +328,9 @@ func TestSearchFilesOnlyFindsFilesByName(t *testing.T) {
 		{"internal/**/*_test.go", []string{"internal/auth/service_test.go"}},
 		{"internal/", []string{"internal/auth/service.go", "internal/auth/service_test.go"}},
 		{"[A-Z]*.vue", []string{"frontend/src/App.vue", "frontend/src/components/A.vue"}},
+		// A glob ending in / names directories, whose files it matches.
+		{"{auth,components}/", []string{"frontend/src/components/A.vue", "internal/auth/service.go", "internal/auth/service_test.go"}},
+		{"frontend/*/", []string{"frontend/src/App.vue", "frontend/src/components/A.vue", "frontend/src/main.ts"}},
 	} {
 		resp := search(t, searchRequest{FilesOnly: true, PathFilter: tc.filter})
 		if !slices.Equal(resp.Files, tc.want) {

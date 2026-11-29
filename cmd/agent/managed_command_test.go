@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -188,6 +189,44 @@ func TestCommandSessionManagerCountsForegroundCommandsApart(t *testing.T) {
 	if _, err := manager.Start(`true`, t.TempDir()); !errors.Is(err, errTooManyCommandSessions) {
 		t.Fatalf("second background command: got %v, want %v", err, errTooManyCommandSessions)
 	}
+}
+
+func TestCommandSessionManagerFinishesAForegroundCommandWhoseOutputStaysOpen(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+	manager.maxForeground = 1
+
+	// The sleep it leaves running holds its output open, as a daemon can.
+	session, err := manager.StartForeground(`printf "started"; sleep 30 &`, t.TempDir(), time.Minute)
+	if err != nil {
+		t.Fatalf("start command: %v", err)
+	}
+	running, err := manager.get(session.CommandID)
+	if err != nil {
+		t.Fatalf("get command: %v", err)
+	}
+	t.Cleanup(func() { _ = signalProcessGroup(running.pid, syscall.SIGKILL) })
+
+	status, err := manager.Wait(context.Background(), session.CommandID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("wait for command: %v", err)
+	}
+	if status.Status != "exited" || status.ExitCode == nil || *status.ExitCode != 0 || status.Error != "" {
+		t.Fatalf("expected the command to exit 0 once its shell did, got %+v", status)
+	}
+	output, err := manager.ReadOutput(context.Background(), session.CommandID, 0, 1024, 0)
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	if output.Output != "started" {
+		t.Fatalf("expected the output from before it exited, got %q", output.Output)
+	}
+	// Its place among the foreground commands is free again.
+	next, err := manager.StartForeground(`true`, t.TempDir(), time.Minute)
+	if err != nil {
+		t.Fatalf("start the next foreground command: %v", err)
+	}
+	waitForCommandStatus(t, manager, next.CommandID, "exited")
 }
 
 func TestCommandSessionManagerWaitReturnsOnceTheCommandFinishes(t *testing.T) {

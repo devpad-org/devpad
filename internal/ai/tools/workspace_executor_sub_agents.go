@@ -476,9 +476,8 @@ func summarizeSubAgentWaitResults(results []subAgentWaitResult) (completed, fail
 // asks for, by default and at most maxToolWait.
 func childAgentWaitSeconds(params map[string]any) int {
 	most := int(maxToolWait / time.Second)
-	timeoutSeconds := most
-	if value, ok := params["timeout_seconds"].(float64); ok {
-		timeoutSeconds = int(value)
+	if value, ok := countParam(params, "timeout_seconds"); ok {
+		return min(value, most)
 	}
-	return clamp(timeoutSeconds, 1, most)
+	return most
 }

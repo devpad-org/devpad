@@ -14,6 +14,11 @@ import (
 
 func (s *managedCommand) wait() {
 	err := s.cmd.Wait()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// The command exited 0, and something it left running held its
+		// output open past foregroundOutputDelay.
+		err = nil
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

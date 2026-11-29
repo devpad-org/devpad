@@ -318,3 +318,17 @@ func TestStartForegroundCommandSendsItsTimeout(t *testing.T) {
 		t.Fatalf("sent %v for a long-running command, want neither foreground nor timeout_ms", got)
 	}
 }
+
+func TestParseErrorKeepsHowManyConflictsTheAgentLeftOut(t *testing.T) {
+	body := `{"error":"task/1 conflicts with main","conflicts":["a.go","b.go"],"conflict_count":5}`
+	err := parseError(&http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(body))})
+	var agentErr *AgentError
+	if !errors.As(err, &agentErr) || agentErr.ConflictCount != 5 || agentErr.ConflictsLeftOut() != 3 {
+		t.Fatalf("expected 3 of 5 conflicts left out, got %+v", err)
+	}
+	// An agent that names every conflict leaves none out.
+	all := &AgentError{Conflicts: []string{"a.go"}}
+	if all.ConflictsLeftOut() != 0 {
+		t.Fatalf("expected none left out, got %d", all.ConflictsLeftOut())
+	}
+}

@@ -37,12 +37,18 @@ const (
 	// maxCommandWait bounds one wait for a command to finish, below the
 	// host client's request timeout. The host waits longer in several.
 	maxCommandWait = 5 * time.Minute
+	// foregroundOutputDelay is how long a foreground command's output is
+	// read after its shell exits. A process it leaves running, such as a
+	// daemon started with setsid, may hold the output open for good, and
+	// the command would run on, holding its place among
+	// maxForegroundCommandSessions, for as long.
+	foregroundOutputDelay = time.Second
 )
 
 var (
 	errCommandSessionNotFound = errors.New("command session not found")
 	errTooManyCommandSessions = errors.New("too many running command sessions")
-	errNoWorkingDirectory     = errors.New("the working directory does not exist")
+	errNoWorkingDirectory     = errors.New("cannot run in that working directory")
 	commandSessions           = newCommandSessionManager(maxManagedCommandOutput, maxManagedCommandSessions, managedCommandCleanupAfter)
 )
 
@@ -149,8 +155,10 @@ func (m *commandSessionManager) start(command, cwd string, foreground bool, time
 	if cwd == "" {
 		cwd = workspaceRoot
 	}
-	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("%w: %s", errNoWorkingDirectory, cwd)
+	if info, err := os.Stat(cwd); err != nil {
+		return nil, fmt.Errorf("%w: %w", errNoWorkingDirectory, err)
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("%w: %s is not a directory", errNoWorkingDirectory, cwd)
 	}
 
 	id, err := newCommandSessionID()
@@ -188,6 +196,9 @@ func (m *commandSessionManager) start(command, cwd string, foreground bool, time
 	cmd.SysProcAttr = commandSysProcAttr()
 	cmd.Stdout = session.output
 	cmd.Stderr = session.output
+	if foreground {
+		cmd.WaitDelay = foregroundOutputDelay
+	}
 
 	if err := cmd.Start(); err != nil {
 		m.remove(id)

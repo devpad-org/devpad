@@ -963,8 +963,18 @@ type AgentError struct {
 	StatusCode int
 	Message    string
 	SSHHostKey *GitSSHHostKeyPrompt
-	// Conflicts lists the conflicting paths when a merge is refused.
+	// Conflicts lists the conflicting paths when a merge is refused: all
+	// of them, or the first of the ConflictCount there are.
 	Conflicts []string
+	// ConflictCount is how many paths conflict when the repo agent names
+	// only the first of them, and otherwise 0.
+	ConflictCount int
+}
+
+// ConflictsLeftOut is how many of a refused merge's conflicting paths
+// Conflicts leaves out.
+func (e *AgentError) ConflictsLeftOut() int {
+	return max(e.ConflictCount-len(e.Conflicts), 0)
 }
 
 func (e *AgentError) Error() string {
@@ -978,12 +988,13 @@ const maxErrorResponse = 1 << 20
 
 func parseError(resp *http.Response) error {
 	var errResp struct {
-		Error      string               `json:"error"`
-		SSHHostKey *GitSSHHostKeyPrompt `json:"sshHostKey,omitempty"`
-		Conflicts  []string             `json:"conflicts,omitempty"`
+		Error         string               `json:"error"`
+		SSHHostKey    *GitSSHHostKeyPrompt `json:"sshHostKey,omitempty"`
+		Conflicts     []string             `json:"conflicts,omitempty"`
+		ConflictCount int                  `json:"conflict_count,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxErrorResponse)).Decode(&errResp); err != nil {
 		return &AgentError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("unexpected status %d", resp.StatusCode)}
 	}
-	return &AgentError{StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts}
+	return &AgentError{StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts, ConflictCount: errResp.ConflictCount}
 }

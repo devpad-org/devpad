@@ -76,6 +76,8 @@ func (e *WorkspaceExecutor) runCommand(ctx context.Context, userID, workspaceID 
 		}
 		output, err := e.commandOutput(ctx, userID, workspaceID, started.CommandID, 0, status.Cursor, maxToolTextBytes)
 		if err != nil {
+			// Nothing else knows the command's id to wait on it.
+			e.stopCommandQuietly(ctx, userID, workspaceID, started.CommandID)
 			return toolFailure("run_command", "Error reading the command's output: %v", err)
 		}
 		message := fmt.Sprintf("The command is still running after %s. It runs on until it ends, or until its timeout_seconds of %d are up, when it is stopped. Wait for it with read_command_output: command_id %q, wait_for_exit true, cursor %d for only the output after what is here.", waitText(wait), seconds, started.CommandID, status.Cursor)
@@ -214,26 +216,27 @@ func (e *WorkspaceExecutor) stopCommandQuietly(ctx context.Context, userID, work
 func (e *WorkspaceExecutor) commandOutput(ctx context.Context, userID, workspaceID int64, commandID string, from, end int64, budget int) (string, error) {
 	// read returns size bytes from cursor, none of them past end: a command
 	// still running has printed more since its status gave end, which the
-	// caller's next read, from end, will show.
-	read := func(cursor int64, size int) (*agent.CommandOutput, error) {
+	// caller's next read, from end, will show. It reports whether the text
+	// is the bytes between the read's cursors, as exactRead does.
+	read := func(cursor int64, size int) (*agent.CommandOutput, bool, error) {
 		if size <= 0 {
 			// A read of no bytes would get the agent's default size
 			// instead, as a budget too small to share out asks for.
-			return &agent.CommandOutput{CommandID: commandID, Cursor: cursor, NextCursor: cursor}, nil
+			return &agent.CommandOutput{CommandID: commandID, Cursor: cursor, NextCursor: cursor}, true, nil
 		}
 		out, err := e.ws.ReadCommandOutput(ctx, userID, workspaceID, commandID, agent.CommandOutputOptions{Cursor: cursor, MaxBytes: size})
 		if err == nil && out == nil {
 			err = errors.New("empty command output response")
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if out.NextCursor > end && exactRead(out) {
 			keep := max(end-out.Cursor, 0)
 			out.Output = out.Output[:keep]
 			out.NextCursor = out.Cursor + keep
 		}
-		return out, nil
+		return out, boundOutput(out, size), nil
 	}
 	if end <= from {
 		// Nothing to read, and a read of no bytes would get the agent's
@@ -241,7 +244,7 @@ func (e *WorkspaceExecutor) commandOutput(ctx context.Context, userID, workspace
 		return "", nil
 	}
 	if end-from <= int64(budget) {
-		out, err := read(from, int(end-from))
+		out, _, err := read(from, int(end-from))
 		if err != nil {
 			return "", err
 		}
@@ -250,18 +253,53 @@ func (e *WorkspaceExecutor) commandOutput(ctx context.Context, userID, workspace
 
 	headSize := budget / 4
 	tailSize := budget - headSize
-	head, err := read(from, headSize)
+	head, headExact, err := read(from, headSize)
 	if err != nil {
 		return "", err
 	}
-	tail, err := read(end-int64(tailSize), tailSize)
+	tail, tailExact, err := read(end-int64(tailSize), tailSize)
 	if err != nil {
 		return "", err
 	}
-	headText, headEnd := headLines(head)
-	tailText, tailStart := tailLines(tail)
-	return fmt.Sprintf("%s%s\n\n[… %d bytes of output left out here. Read them with read_command_output: command_id %q, cursor %d; they end at cursor %d.]\n\n%s",
-		lostOutputNote(head), strings.TrimSuffix(headText, "\n"), tailStart-headEnd, commandID, headEnd, tailStart, tailText), nil
+	headText, headEnd := headLines(head, headExact)
+	tailText, tailStart := tailLines(tail, tailExact)
+	// Output the agent no longer keeps moves a read past where it was
+	// asked to start, even past end, and an agent may send any cursors.
+	headEnd = min(max(headEnd, from), end)
+	tailStart = min(max(tailStart, from), end)
+	if tailStart < headEnd {
+		// The head started late, at the oldest output the agent keeps,
+		// and ran on into the tail.
+		if tailExact {
+			tailText = tailText[min(headEnd-tailStart, int64(len(tailText))):]
+		}
+		tailStart = headEnd
+	}
+	tailNote := ""
+	if tail.Truncated && (!head.Truncated || tail.Cursor > head.Cursor) {
+		tailNote = lostOutputNote(tail)
+	}
+	gap := "\n"
+	if tailStart > headEnd {
+		gap = fmt.Sprintf("\n\n[… %d bytes of output left out here. Read them with read_command_output: command_id %q, cursor %d; they end at cursor %d.]\n\n", tailStart-headEnd, commandID, headEnd, tailStart)
+	}
+	return lostOutputNote(head) + strings.TrimSuffix(headText, "\n") + gap + tailNote + tailText, nil
+}
+
+// boundOutput keeps a read's text within size bytes, which an agent that
+// ignores max_bytes would send more than, as would output that is not
+// UTF-8, whose every such byte the agent sends as a three-byte U+FFFD. It
+// reports whether the read was exact (exactRead) before the cut, as a read
+// that was not can look exact once cut.
+func boundOutput(out *agent.CommandOutput, size int) bool {
+	exact := exactRead(out)
+	if len(out.Output) > size {
+		out.Output = domain.CutText(out.Output, size)
+		if exact {
+			out.NextCursor = out.Cursor + int64(len(out.Output))
+		}
+	}
+	return exact
 }
 
 // lostOutputNote says when a read starts later than asked because the agent
@@ -273,11 +311,11 @@ func lostOutputNote(out *agent.CommandOutput) string {
 	return fmt.Sprintf("[Output before cursor %d is no longer kept.]\n", out.Cursor)
 }
 
-// headLines cuts a read after its last whole line, when that keeps at least
-// half of it, and returns the cursor where what it keeps ends.
-func headLines(out *agent.CommandOutput) (string, int64) {
+// headLines cuts an exact read after its last whole line, when that keeps
+// at least half of it, and returns the cursor where what it keeps ends.
+func headLines(out *agent.CommandOutput, exact bool) (string, int64) {
 	text := out.Output
-	if !exactRead(out) {
+	if !exact {
 		return text, out.NextCursor
 	}
 	if i := strings.LastIndexByte(text, '\n'); i >= len(text)/2 {
@@ -286,11 +324,12 @@ func headLines(out *agent.CommandOutput) (string, int64) {
 	return text, out.NextCursor
 }
 
-// tailLines cuts a read before its first whole line, when that keeps at
-// least half of it, and returns the cursor where what it keeps starts.
-func tailLines(out *agent.CommandOutput) (string, int64) {
+// tailLines cuts an exact read before its first whole line, when that
+// keeps at least half of it, and returns the cursor where what it keeps
+// starts.
+func tailLines(out *agent.CommandOutput, exact bool) (string, int64) {
 	text := out.Output
-	if !exactRead(out) {
+	if !exact {
 		return text, out.Cursor
 	}
 	if i := strings.IndexByte(text, '\n'); i >= 0 && i < len(text)/2 {
@@ -344,6 +383,10 @@ func (e *WorkspaceExecutor) readCommandOutput(ctx context.Context, userID, works
 	if err != nil {
 		return toolFailure("read_command_output", "Error: %v", err)
 	}
+	if result == nil {
+		return toolFailure("read_command_output", "Error: empty command output response")
+	}
+	boundOutput(result, opts.MaxBytes)
 	return marshalToolResponse("read_command_output", result)
 }
 

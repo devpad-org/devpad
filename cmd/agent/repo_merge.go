@@ -484,15 +484,16 @@ func handleRepoMerge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(conflicts) > 0 {
-			message := fmt.Sprintf("%s conflicts with %s", req.Source, req.Target)
 			reported := reportedConflicts(conflicts)
-			if len(reported) < len(conflicts) {
-				message += fmt.Sprintf(" in %d files, of which the first %d are listed", len(conflicts), len(reported))
-			}
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":     message,
+			body := map[string]any{
+				"error":     fmt.Sprintf("%s conflicts with %s", req.Source, req.Target),
 				"conflicts": reported,
-			})
+			}
+			if len(reported) < len(conflicts) {
+				// How many conflict, when it names only the first of them.
+				body["conflict_count"] = len(conflicts)
+			}
+			writeJSON(w, http.StatusConflict, body)
 			return
 		}
 		if !landsExpectedTree(w, req, tree) || !leavesUnchanged(ctx, w, req, targetSHA, tree) {

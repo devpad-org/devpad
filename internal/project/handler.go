@@ -3,6 +3,7 @@ package project
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -725,6 +726,9 @@ func WriteAgentError(w http.ResponseWriter, err *agent.AgentError) {
 		body := map[string]any{"error": err.Message}
 		if len(err.Conflicts) > 0 {
 			body["conflicts"] = err.Conflicts
+			if err.ConflictsLeftOut() > 0 {
+				body["error"] = fmt.Sprintf("%s in %d files, of which the first %d are listed", err.Message, err.ConflictCount, len(err.Conflicts))
+			}
 		}
 		writeJSON(w, err.StatusCode, body)
 	default:

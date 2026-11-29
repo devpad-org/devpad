@@ -1024,7 +1024,8 @@ func TestChildAgentWaitSeconds(t *testing.T) {
 		{name: "defaults to the maximum", params: map[string]any{}, want: 240},
 		{name: "keeps a shorter wait", params: map[string]any{"timeout_seconds": float64(30)}, want: 30},
 		{name: "caps a longer wait", params: map[string]any{"timeout_seconds": float64(3600)}, want: 240},
-		{name: "raises a zero wait", params: map[string]any{"timeout_seconds": float64(0)}, want: 1},
+		{name: "takes a zero wait as the default", params: map[string]any{"timeout_seconds": float64(0)}, want: 240},
+		{name: "takes a negative wait as the default", params: map[string]any{"timeout_seconds": float64(-5)}, want: 240},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

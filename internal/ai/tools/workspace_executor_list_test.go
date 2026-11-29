@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -108,5 +109,19 @@ func TestFileSize(t *testing.T) {
 		if got := fileSize(size); got != want {
 			t.Errorf("fileSize(%d) = %q, want %q", size, got, want)
 		}
+	}
+}
+
+func TestListFilesTakesCountsOfZeroAsTheDefaults(t *testing.T) {
+	var asked agent.ListFilesOptions
+	executor := NewWorkspaceExecutor(&stubWorkspaceOps{listFilesFn: func(_ context.Context, _, _ int64, _ string, opts agent.ListFilesOptions) (*agent.FileList, error) {
+		asked = opts
+		return &agent.FileList{}, nil
+	}})
+	executor.ExecuteTool(context.Background(), toolReq(7, 9, "list_files", []byte(`{"path":"","recursive":true,"max_depth":0,"max_entries":0}`)))
+
+	// The agent's own defaults stand for counts left out.
+	if asked.MaxDepth != 0 || asked.MaxEntries != 0 {
+		t.Fatalf("asked %+v, want the agent's defaults", asked)
 	}
 }

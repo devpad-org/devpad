@@ -275,11 +275,13 @@ func TestRepoMergeRefusesConflictsAndMovedSource(t *testing.T) {
 		t.Fatalf("expected 409 for a conflict, got %d %s", rec.Code, rec.Body)
 	}
 	var body struct {
-		Conflicts []string `json:"conflicts"`
+		Error         string   `json:"error"`
+		Conflicts     []string `json:"conflicts"`
+		ConflictCount int      `json:"conflict_count"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &body)
-	if !slices.Equal(body.Conflicts, []string{"shared.txt"}) {
-		t.Fatalf("conflicts = %v", body.Conflicts)
+	if !slices.Equal(body.Conflicts, []string{"shared.txt"}) || body.Error != "task/1 conflicts with main" || body.ConflictCount != 0 {
+		t.Fatalf("got %+v", body)
 	}
 
 	rec = mergeRequest(t, canonical, repoMergeRequest{Source: "task/1", ExpectedSourceSHA: strings.Repeat("a", 40)})
@@ -659,5 +661,37 @@ func TestReportedConflictsKeepAMergesErrorSmall(t *testing.T) {
 	}
 	if len(reported) != maxReportedConflicts || len(body) >= 1<<20 {
 		t.Fatalf("%d paths escape to %d bytes", len(reported), len(body))
+	}
+}
+
+func TestRepoMergeCountsTheConflictsItLeavesOut(t *testing.T) {
+	canonical := initCanonical(t)
+	sandbox := seedSandbox(t, canonical, "task/1")
+	clone := t.TempDir()
+	runGit(t, clone, "clone", "--quiet", canonical, ".")
+	conflicting := maxReportedConflicts + 1
+	for _, side := range []struct{ dir, content string }{{sandbox, "from the task"}, {clone, "from main"}} {
+		for i := range conflicting {
+			if err := os.WriteFile(filepath.Join(side.dir, fmt.Sprintf("file%04d.txt", i)), []byte(side.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGit(t, side.dir, "add", "-A")
+		runGit(t, side.dir, "commit", "--quiet", "-m", side.content)
+	}
+	publish(t, canonical, sandbox, "task/1")
+	runGit(t, clone, "push", "--quiet", "origin", "HEAD:main")
+
+	rec := mergeRequest(t, canonical, repoMergeRequest{Source: "task/1"})
+	var body struct {
+		Error         string   `json:"error"`
+		Conflicts     []string `json:"conflicts"`
+		ConflictCount int      `json:"conflict_count"`
+	}
+	if rec.Code != http.StatusConflict || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+		t.Fatalf("expected 409 for a conflict, got %d", rec.Code)
+	}
+	if body.Error != "task/1 conflicts with main" || len(body.Conflicts) != maxReportedConflicts || body.ConflictCount != conflicting {
+		t.Fatalf("got error %q, %d conflicts named and a count of %d", body.Error, len(body.Conflicts), body.ConflictCount)
 	}
 }

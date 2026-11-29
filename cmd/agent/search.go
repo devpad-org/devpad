@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -236,8 +237,14 @@ func gitSearchPaths(ctx context.Context, dir string, skipped, named []string, de
 			continue
 		}
 		nested, err := gitSearchPaths(ctx, full, skipped, named, depth-1)
-		if err != nil {
-			continue // a repo git cannot read has nothing to search
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case err != nil:
+			// The search goes on without the files of a repo git cannot
+			// read, such as one it does not trust.
+			log.Printf("search: leaving out the repo at %s: %v", repo, err)
+			continue
 		}
 		for _, rel := range nested {
 			paths = append(paths, repo+"/"+rel)
@@ -271,7 +278,9 @@ func ignoredSearchPaths(ctx context.Context, dir string, skipped, named []string
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
 		case err != nil:
-			continue // a directory gone or unreadable has nothing to search
+			// The search goes on without a directory gone or unreadable.
+			log.Printf("search: leaving out %s: %v", sub, err)
+			continue
 		}
 		paths = append(paths, walked...)
 	}
@@ -385,7 +394,9 @@ func (w *searchWalk) follow(path, rel string) (bool, error) {
 		if w.ctx.Err() != nil {
 			return true, w.ctx.Err()
 		}
-		return false, nil // a directory it cannot read has nothing to search
+		// The walk goes on without a directory it cannot read.
+		log.Printf("search: leaving out %s, a link to %s: %v", rel, target, err)
+		return false, nil
 	}
 	return true, nil
 }
@@ -425,10 +436,11 @@ func isSearchableFile(rel string) bool {
 // around it that contextLines asks for.
 func searchFile(rel string, re *regexp.Regexp, contextLines int) []searchResult {
 	data, ok := readSearchable(rel)
-	if !ok {
+	if !ok || len(data) == 0 {
 		return nil
 	}
-	lines := strings.Split(string(data), "\n")
+	// A file's last line ends in a newline, which no line follows.
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	var results []searchResult
 	for i, line := range lines {
 		if !re.MatchString(line) {
@@ -477,9 +489,10 @@ type pathMatchers struct {
 // characters is a glob, where * and ? stay within a directory, ** spans
 // directories, [abc] is one of its characters and {a,b} is either glob, matched
 // against the end of a path from a directory boundary: *.ts matches every
-// .ts file, and internal/**/*.go every .go file under any internal/. Any
-// other filter is text a path contains, such as src/. An empty filter
-// matches every path.
+// .ts file, and internal/**/*.go every .go file under any internal/. A glob
+// ending in / matches everything below the directories it matches, as
+// packages/*/src/ does. Any other filter is text a path contains, such as
+// src/. An empty filter matches every path.
 //
 // Brackets are also part of names, as in the [id] directories of Next.js
 // and SvelteKit routes, so a filter with them is also read with them as
@@ -530,6 +543,10 @@ func globRegexp(glob string, literalBrackets bool) (*regexp.Regexp, error) {
 	pattern, err := globPattern(glob, literalBrackets)
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasSuffix(glob, "/") {
+		// No path ends in /, so a glob that does names directories.
+		pattern += `.*`
 	}
 	return regexp.Compile(`^(?:.*/)?` + pattern + `$`)
 }

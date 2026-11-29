@@ -158,8 +158,8 @@ export function toolTargetLabel(seg: ToolDisplaySegment): string {
     case 'read_file':
     case 'read_file_lines': {
       const path = stringArg(seg.args, 'path')
-      const startLine = numberArg(seg.args, 'start_line')
-      const endLine = numberArg(seg.args, 'end_line')
+      const startLine = countArg(seg.args, 'start_line')
+      const endLine = countArg(seg.args, 'end_line')
       let range = ''
       if (startLine !== null || endLine !== null) range = `:${startLine ?? 1}-${endLine ?? ''}`
       return truncateMiddle(`${path || formatToolArgs(seg.name, seg.args)}${range}`)
@@ -411,6 +411,14 @@ function numberArg(args: string, key: string): number | null {
   const parsed = parseToolArgs(args)
   const value = parsed?.[key]
   return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+// A count a call gives, or null when it leaves it at its default, as the
+// server reads one: a model that fills each optional parameter sends one it
+// leaves out as null or 0.
+function countArg(args: string, key: string): number | null {
+  const value = numberArg(args, key)
+  return value !== null && value >= 1 ? value : null
 }
 
 function truncateMiddle(value: string, maxLength = 82): string {
