@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -97,6 +98,85 @@ func TestSearchReadsIgnoredDependencyDirectoriesAFilterNames(t *testing.T) {
 	got = resultFiles(search(t, searchRequest{Pattern: "needle", PathFilter: "node_modules/react"}))
 	if !slices.Equal(got, []string{"node_modules/react/index.js"}) {
 		t.Fatalf("a filter naming node_modules/react searched %q", got)
+	}
+}
+
+// pnpmTree writes a workspace whose node_modules is laid out as pnpm lays
+// it out, each package in node_modules/.pnpm and linked in from there, with
+// links that lead back up, in a loop and out of the workspace.
+func pnpmTree(t *testing.T) string {
+	t.Helper()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.js"), []byte("needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := searchTree(t, map[string]string{
+		".gitignore":           "node_modules/\n",
+		"main.go":              "needle\n",
+		"packages/ui/index.ts": "needle\n",
+		"node_modules/.pnpm/react@18.3.1/node_modules/react/index.js":        "needle\n",
+		"node_modules/.pnpm/react@18.3.1/node_modules/loose-envify/index.js": "needle\n",
+		"node_modules/.pnpm/a@1.0.0/node_modules/a/x.js":                     "needle\n",
+		"node_modules/.pnpm/b@1.0.0/node_modules/b/y.js":                     "needle\n",
+	})
+	for link, target := range map[string]string{
+		"node_modules/react":    ".pnpm/react@18.3.1/node_modules/react",
+		"node_modules/@acme/ui": "../../packages/ui",
+		"node_modules/outside":  outside,
+		"node_modules/.pnpm/react@18.3.1/node_modules/react/up": "..",
+		"node_modules/a": ".pnpm/a@1.0.0/node_modules/a",
+		"node_modules/.pnpm/a@1.0.0/node_modules/a/b": "../../../b@1.0.0/node_modules/b",
+		"node_modules/.pnpm/b@1.0.0/node_modules/b/a": "../../../a@1.0.0/node_modules/a",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, link)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestSearchReadsThePackagesLinkedIntoADependencyDirectory(t *testing.T) {
+	root := pnpmTree(t)
+	runGit(t, root, "init", "-q")
+	runGit(t, root, "add", ".gitignore", "main.go", "packages")
+	runGit(t, root, "commit", "-q", "-m", "init")
+
+	if got := resultFiles(search(t, searchRequest{Pattern: "needle"})); !slices.Equal(got, []string{"main.go", "packages/ui/index.ts"}) {
+		t.Fatalf("without a filter naming node_modules, searched %q", got)
+	}
+	// The packages linked in, by the paths the code imports them by, each
+	// once however links loop, and none from outside the workspace.
+	got := resultFiles(search(t, searchRequest{Pattern: "needle", PathFilter: "node_modules/"}))
+	want := []string{"node_modules/@acme/ui/index.ts", "node_modules/a/b/y.js", "node_modules/a/x.js", "node_modules/react/index.js"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a filter naming node_modules searched %q, want %q", got, want)
+	}
+	if got := resultFiles(search(t, searchRequest{Pattern: "needle", PathFilter: "node_modules/react"})); !slices.Equal(got, []string{"node_modules/react/index.js"}) {
+		t.Fatalf("a filter naming node_modules/react searched %q", got)
+	}
+	if resp := search(t, searchRequest{FilesOnly: true, PathFilter: "node_modules/react/**"}); !slices.Equal(resp.Files, []string{"node_modules/react/index.js"}) {
+		t.Fatalf("files in node_modules/react: %q", resp.Files)
+	}
+}
+
+func TestSearchOutsideAGitCheckoutReadsThePackagesLinkedIntoADependencyDirectory(t *testing.T) {
+	pnpmTree(t)
+	got := resultFiles(search(t, searchRequest{Pattern: "needle", PathFilter: "node_modules/"}))
+	want := []string{"node_modules/@acme/ui/index.ts", "node_modules/a/b/y.js", "node_modules/a/x.js", "node_modules/react/index.js"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a filter naming node_modules searched %q, want %q", got, want)
+	}
+}
+
+func TestSearchStopsWalkingWhenTheSearchEnds(t *testing.T) {
+	root := searchTree(t, map[string]string{"a.go": "needle\n"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := walkSearchPaths(ctx, root, "", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("walked a cancelled search, got %v", err)
 	}
 }
 

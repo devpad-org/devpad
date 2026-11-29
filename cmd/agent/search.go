@@ -160,7 +160,8 @@ func searchFiles(ctx context.Context, req searchRequest) (*searchResponse, error
 // does not ignore, so build output is left out and tracked dotfiles such as
 // .devpad/ are in; elsewhere they are a walk that skips hidden directories.
 // Either way the dependency directories are left out unless the filter
-// names them, when they are in even where git ignores them.
+// names them, when they are in even where git ignores them, with the
+// packages linked into them, as pnpm links each one in.
 func searchPaths(ctx context.Context, filter string) ([]string, error) {
 	var skipped, named []string
 	for _, dir := range searchSkippedDirs {
@@ -172,7 +173,7 @@ func searchPaths(ctx context.Context, filter string) ([]string, error) {
 	}
 	paths, err := gitSearchPaths(ctx, workspaceRoot, skipped, named, maxNestedSearchRepos)
 	if err != nil {
-		return walkSearchPaths(workspaceRoot, "", skipped)
+		return walkSearchPaths(ctx, workspaceRoot, "", skipped, named)
 	}
 	return paths, nil
 }
@@ -265,8 +266,11 @@ func ignoredSearchPaths(ctx context.Context, dir string, skipped, named []string
 			paths = append(paths, path)
 			continue
 		}
-		walked, err := walkSearchPaths(dir, sub, skipped)
-		if err != nil {
+		walked, err := walkSearchPaths(ctx, dir, sub, skipped, named)
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case err != nil:
 			continue // a directory gone or unreadable has nothing to search
 		}
 		paths = append(paths, walked...)
@@ -295,32 +299,104 @@ func inSkippedDir(rel string, skipped []string) bool {
 
 // walkSearchPaths lists the files on disk under dir's directory sub, or
 // all of dir's when sub is empty, relative to dir, leaving out the hidden
-// and skipped directories below it. It fails only when it cannot read sub
-// itself; a file or directory below it that it cannot read is left out.
-func walkSearchPaths(dir, sub string, skipped []string) ([]string, error) {
+// and skipped directories below it. In a named directory it also lists the
+// files of a directory a link leads to, under the link's path, as pnpm
+// links each package into node_modules from the hidden node_modules/.pnpm.
+// It fails only when it cannot read sub itself, or the search ends; a file
+// or directory below it that it cannot read is left out.
+func walkSearchPaths(ctx context.Context, dir, sub string, skipped, named []string) ([]string, error) {
 	root := filepath.Join(dir, sub)
-	var paths []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		switch {
-		case err != nil && path == root:
-			return err
-		case err != nil:
-			return nil
-		case d.IsDir():
-			if name := d.Name(); path != root && (strings.HasPrefix(name, ".") || slices.Contains(skipped, name)) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if rel, err := filepath.Rel(dir, path); err == nil {
-			paths = append(paths, filepath.ToSlash(rel))
-		}
-		return nil
-	})
+	workspace, err := filepath.EvalSymlinks(workspaceRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolving %s: %w", workspaceRoot, err)
+	}
+	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, fmt.Errorf("walking %s: %w", root, err)
 	}
-	return paths, nil
+	w := &searchWalk{ctx: ctx, workspace: workspace, skipped: skipped, named: named, followed: map[string]bool{}}
+	if !w.inWorkspace(real) {
+		return nil, nil
+	}
+	if err := w.walk(real, filepath.ToSlash(sub)); err != nil {
+		return nil, fmt.Errorf("walking %s: %w", root, err)
+	}
+	return w.paths, nil
+}
+
+// searchWalk is a walk of the files a search reads.
+type searchWalk struct {
+	ctx context.Context
+	// workspace is the workspace root with its links resolved.
+	workspace      string
+	skipped, named []string
+	// followed holds the directories links have led the walk to.
+	followed map[string]bool
+	paths    []string
+}
+
+// walk lists the files under real, a directory with its links resolved,
+// by their paths under rel, the path the search knows real by.
+func (w *searchWalk) walk(real, rel string) error {
+	return filepath.WalkDir(real, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case w.ctx.Err() != nil:
+			return w.ctx.Err()
+		case err != nil && path == real:
+			return err
+		case err != nil:
+			return nil
+		}
+		at := rel
+		if path != real {
+			at = filepath.ToSlash(filepath.Join(rel, strings.TrimPrefix(path, real+string(filepath.Separator))))
+		}
+		switch {
+		case d.IsDir():
+			if name := d.Name(); path != real && (strings.HasPrefix(name, ".") || slices.Contains(w.skipped, name)) {
+				return filepath.SkipDir
+			}
+			return nil
+		case d.Type()&fs.ModeSymlink != 0 && inSkippedDir(at, w.named):
+			if followed, err := w.follow(path, at); followed || err != nil {
+				return err
+			}
+		}
+		w.paths = append(w.paths, at)
+		return nil
+	})
+}
+
+// follow walks the directory the link at path leads to, by the link's
+// path rel, and reports whether it did. It follows a link only into the
+// workspace, as read_file opens a path through a link only there, and to a
+// directory no link has led to, which neither holds the link: either would
+// walk the same files again, or a loop of links forever.
+func (w *searchWalk) follow(path, rel string) (bool, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil || !w.inWorkspace(target) || w.followed[target] || within(filepath.Dir(path), target) {
+		return false, nil
+	}
+	if info, err := os.Stat(target); err != nil || !info.IsDir() {
+		return false, nil
+	}
+	w.followed[target] = true
+	if err := w.walk(target, rel); err != nil {
+		if w.ctx.Err() != nil {
+			return true, w.ctx.Err()
+		}
+		return false, nil // a directory it cannot read has nothing to search
+	}
+	return true, nil
+}
+
+func (w *searchWalk) inWorkspace(path string) bool {
+	return within(path, w.workspace)
+}
+
+// within reports whether path is dir or lies under it.
+func within(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
 // readSearchable reads a regular file small enough to search, reporting
