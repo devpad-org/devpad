@@ -7,7 +7,7 @@ import SelectMenu from '@/components/SelectMenu.vue'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { branchActionError } from './branchErrors'
 import { confirmDiscardKey, type BranchChange } from '@/components/ide/ideShell'
-import type { GitNotice } from '@/components/ide/gitNotice'
+import { mergeStoppedNotice, type GitNotice } from '@/components/ide/gitNotice'
 
 const REFRESH_INTERVAL_MS = 10000
 const DEVPAD_REMOTE = 'devpad'
@@ -162,16 +162,22 @@ async function publish() {
 }
 
 // Merges devpad/<branch> into the local branch; on the default branch that
-// fast-forwards it.
-async function mergeFromProject(branch: string): Promise<'merged' | 'current' | 'failed'> {
+// fast-forwards it. A merge that stops on conflicts hasn't failed: Source
+// Control shows it until the user commits or aborts it.
+async function mergeFromProject(branch: string): Promise<'merged' | 'current' | 'stopped' | 'failed'> {
   const result = await gitApi.action(props.workspaceId, 'merge', { branch, remote: DEVPAD_REMOTE })
-  const current = result.success && /up to date/i.test(result.output)
-  // A merge rewrites files, and a conflicted one leaves markers in them.
+  // An agent older than outcomes says only what git printed.
+  const current = result.outcome ? result.outcome === 'unchanged' : result.success && /up to date/i.test(result.output)
+  // A merge rewrites files, and a stopped one leaves markers in them.
   if (!current) emit('changed', 'checkout')
+  if (result.outcome === 'stopped') {
+    emit('notify', mergeStoppedNotice(`Merging ${DEVPAD_REMOTE}/${branch}`))
+    return 'stopped'
+  }
   if (!result.success) {
     emit('notify', {
       tone: 'error',
-      text: /conflict/i.test(result.output) ? 'The merge has conflicts. Resolve them, then commit.' : `Couldn't merge ${DEVPAD_REMOTE}/${branch}`,
+      text: !result.outcome && /conflict/i.test(result.output) ? 'The merge has conflicts. Resolve them, then commit.' : `Couldn't merge ${DEVPAD_REMOTE}/${branch}`,
       detail: result.output || result.error || undefined,
     })
     return 'failed'

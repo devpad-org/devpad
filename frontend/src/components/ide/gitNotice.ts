@@ -5,3 +5,9 @@ export interface GitNotice {
   text: string
   detail?: string
 }
+
+// The notice for a merge that stopped on conflicts (outcome 'stopped'),
+// which hasn't failed: Source Control's Merging banner takes it from there.
+export function mergeStoppedNotice(merge: string): GitNotice {
+  return { tone: 'info', text: `${merge} stopped on conflicts. Resolve each conflicted file and stage it, then commit to finish.` }
+}

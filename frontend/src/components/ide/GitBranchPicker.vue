@@ -8,7 +8,7 @@ import { branchActionError } from '@/components/project/branchErrors'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import GitSshHostKeyModal from './GitSshHostKeyModal.vue'
 import { confirmDiscardKey, type BranchChange } from './ideShell'
-import type { GitNotice } from './gitNotice'
+import { mergeStoppedNotice, type GitNotice } from './gitNotice'
 
 // The current branch, and a palette to switch to, create, merge or delete
 // branches. In a project workspace it also lists the project's branches,
@@ -335,12 +335,20 @@ async function mergeBranch(b: GitBranch, key: string) {
     try {
       const result = await gitApi.action(props.workspaceId, 'merge', actionPayload(b))
       if (promptFromActionResult(result, () => mergeBranch(b, key))) return
+      if (result.outcome === 'stopped') {
+        emit('notify', mergeStoppedNotice(`Merging ${source} into ${props.current}`))
+        close()
+        emit('changed', 'checkout')
+        return
+      }
       if (!result.success) {
         emit('notify', gitFailure(result, `Couldn't merge ${source} into ${props.current}`))
         emit('changed', 'checkout')
         return
       }
-      emit('notify', /up to date/i.test(result.output)
+      // An agent older than outcomes says only what git printed.
+      const unchanged = result.outcome ? result.outcome === 'unchanged' : /up to date/i.test(result.output)
+      emit('notify', unchanged
         ? { tone: 'info', text: `${props.current} already has everything in ${source}` }
         : { tone: 'success', text: `Merged ${source} into ${props.current}` })
       close()

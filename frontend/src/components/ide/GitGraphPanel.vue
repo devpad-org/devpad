@@ -168,7 +168,9 @@ async function doAction(action: string) {
   try {
     const result = await gitApi.action(props.workspaceId, action)
     if (promptFromActionResult(result, () => doAction(action))) return
-    if (!result.success) {
+    // A pull that stopped on conflicts hasn't failed: the graph shows where
+    // it stands, and Source Control the merge to finish.
+    if (!result.success && result.outcome !== 'stopped') {
       error.value = result.output || result.error || `${action} failed`
     } else {
       await refresh(false)
