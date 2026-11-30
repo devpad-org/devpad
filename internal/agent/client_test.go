@@ -332,3 +332,23 @@ func TestParseErrorKeepsHowManyConflictsTheAgentLeftOut(t *testing.T) {
 		t.Fatalf("expected none left out, got %d", all.ConflictsLeftOut())
 	}
 }
+
+// A workspace agent refuses a repo route with 409 both when other git work
+// holds the repo, which is worth trying again, and for the route's own
+// reasons, which are not; only the reason tells them apart.
+func TestParseErrorTellsABusyRepoFromOtherConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		busy bool
+	}{
+		{`{"error":"Git is busy with stage. Try again once it finishes.","reason":"busy"}`, true},
+		{`{"error":"A merge is stopped part-way. Finish or abort it first.","reason":"operation_in_progress"}`, false},
+		{`{"error":"the repository has changed since devpad made it; it was left in place"}`, false},
+	} {
+		err := parseError(&http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(tc.body))})
+		var agentErr *AgentError
+		if !errors.As(err, &agentErr) || agentErr.Busy() != tc.busy {
+			t.Fatalf("%s: busy = %v, want %v", tc.body, agentErr.Busy(), tc.busy)
+		}
+	}
+}

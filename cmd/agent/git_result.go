@@ -1,0 +1,338 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// Outcomes of a git action, worked out from the repo before and after it
+// rather than from git's output, which is only ever shown.
+const (
+	// outcomeDone: the action did what it was asked.
+	outcomeDone = "done"
+	// outcomeUnchanged: a merge, pull, rebase or checkout that had nothing
+	// to do, such as a branch already up to date.
+	outcomeUnchanged = "unchanged"
+	// outcomeStopped: a rebase or merge stopped part-way, on a conflict or
+	// at an edit step, and waits in Operation.
+	outcomeStopped = "stopped"
+	// outcomeRefused: devpad stopped the action before git ran (Reason).
+	outcomeRefused = "refused"
+	// outcomeFailed: git ran and failed, leaving nothing in progress.
+	outcomeFailed = "failed"
+)
+
+// gitActionResult is what a git action did. Success, Output, Error and
+// SSHHostKey are as before outcomes existed, for clients that predate them.
+type gitActionResult struct {
+	Success bool   `json:"success"`
+	Outcome string `json:"outcome"`
+	// Reason says why an action was refused or failed, when devpad knows.
+	Reason string `json:"reason,omitempty"`
+	// Output is git's own text, for showing only.
+	Output string `json:"output"`
+	Error  string `json:"error,omitempty"`
+	// HeadBefore and HeadAfter are HEAD's commit around an action that
+	// writes the repo, empty on an unborn branch.
+	HeadBefore string `json:"headBefore,omitempty"`
+	HeadAfter  string `json:"headAfter,omitempty"`
+	// ReloadFiles is set when the action rewrote files on disk: HEAD's tree
+	// moved under a checkout, merge or rebase, conflict markers were
+	// written, or files were reset. Open editors are stale until reloaded.
+	ReloadFiles bool `json:"reloadFiles"`
+	// Operation is the rebase or merge left stopped part-way, if any.
+	Operation *gitOperation `json:"operation,omitempty"`
+	// Commit is the commit a commit action made.
+	Commit string `json:"commit,omitempty"`
+	// Paths are the files the outcome is about: those Stage all left out
+	// because they conflict, or those a conflict_markers refusal, or an
+	// unstage refused for conflicts_unresolved, names.
+	Paths      []string          `json:"paths,omitempty"`
+	SSHHostKey *sshHostKeyPrompt `json:"sshHostKey,omitempty"`
+}
+
+// worktreeActions can rewrite files on disk, so their result says whether
+// open editors need reloading.
+var worktreeActions = map[string]bool{
+	"checkout":        true,
+	"merge":           true,
+	"merge-abort":     true,
+	"rebase":          true,
+	"rebase-continue": true,
+	"rebase-skip":     true,
+	"rebase-abort":    true,
+	"pull":            true,
+	"discard":         true,
+	"clone":           true,
+}
+
+// headActions move HEAD only when they have something to do, so one that
+// leaves it where it was is unchanged rather than done.
+var headActions = map[string]bool{
+	"checkout": true,
+	"merge":    true,
+	"pull":     true,
+	"rebase":   true,
+}
+
+// repoSnapshot is the part of the repo an action's outcome is read from.
+type repoSnapshot struct {
+	// ref is the branch HEAD names, empty while it is detached.
+	ref, head, tree string
+	op              *gitOperation
+}
+
+// indexActions write only the index, or the files they name: none moves
+// HEAD or starts or ends a rebase or merge, so HEAD and the operation in
+// progress are not read again after one.
+var indexActions = map[string]bool{
+	"stage":   true,
+	"unstage": true,
+	"discard": true,
+}
+
+// readRepoSnapshot reads HEAD, with op the operation in progress, already
+// read.
+func readRepoSnapshot(ctx context.Context, op *gitOperation) repoSnapshot {
+	s := repoSnapshot{op: op}
+	if out, err := gitOutput(ctx, "symbolic-ref", "--quiet", "HEAD"); err == nil {
+		s.ref = strings.TrimSpace(out)
+	}
+	if out, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
+		s.head = strings.TrimSpace(out)
+	}
+	if out, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{tree}"); err == nil {
+		s.tree = strings.TrimSpace(out)
+	}
+	return s
+}
+
+func readGitRepoState(ctx context.Context) gitRepoState {
+	return repoStateOf(gitOperationInProgress(ctx), parseGitStatus(ctx))
+}
+
+func sameOperation(a, b *gitOperation) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func refusal(reason string, st gitRepoState, busy *gitBusy) *gitActionResult {
+	return &gitActionResult{
+		Outcome:   outcomeRefused,
+		Reason:    reason,
+		Error:     refusalText(reason, st, busy),
+		Operation: st.Operation,
+	}
+}
+
+// runGitAction runs one git action: refused while other work holds the
+// repo or its state blocks the action, else run, and its outcome read from
+// the repo before and after. A *gitActionError from fn is returned as the
+// error, for a 400.
+func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (*gitActionResult, error) {
+	if gitWriteActions[req.Action] {
+		unlock, held := lockGitWrites(ctx, req.Action)
+		if held != nil {
+			return refusal(reasonBusy, gitRepoState{}, held), nil
+		}
+		defer unlock()
+		if busy := terminalGitOperation(); busy != nil {
+			return refusal(reasonBusy, gitRepoState{}, busy), nil
+		}
+	}
+
+	op := gitOperationInProgress(ctx)
+	st := repoStateOf(op, parseGitStatus(ctx))
+	if reason := blockedActions(st)[req.Action]; reason != "" {
+		return refusal(reason, st, nil), nil
+	}
+	if res := checkPreconditions(req, st); res != nil {
+		return res, nil
+	}
+	if len(req.Files) == 0 {
+		req.unmerged = st.Conflicted
+	}
+
+	if !gitWriteActions[req.Action] {
+		out, err := fn(ctx, req)
+		return plainResult(ctx, req, out, err)
+	}
+
+	before := readRepoSnapshot(ctx, op)
+	out, err := fn(ctx, req)
+	var actionErr *gitActionError
+	if errors.As(err, &actionErr) {
+		return nil, err
+	}
+	// An action that ran out of time leaves ctx spent, and what it left
+	// behind still has to be read.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
+	defer cancel()
+	after := before
+	if !indexActions[req.Action] {
+		after = readRepoSnapshot(ctx, gitOperationInProgress(ctx))
+	}
+
+	res := &gitActionResult{
+		Success:    err == nil,
+		Output:     strings.TrimSpace(out),
+		HeadBefore: before.head,
+		HeadAfter:  after.head,
+		Operation:  after.op,
+	}
+	if err != nil {
+		res.Error = err.Error()
+	}
+	moved := before.ref != after.ref || before.head != after.head || before.tree != after.tree
+	switch {
+	case after.op != nil && !sameOperation(before.op, after.op):
+		// A rebase or merge stopped, or a rebase went on to stop again.
+		res.Outcome = outcomeStopped
+	case err != nil:
+		res.Outcome = outcomeFailed
+	case headActions[req.Action] && !moved && after.op == nil:
+		res.Outcome = outcomeUnchanged
+	default:
+		res.Outcome = outcomeDone
+	}
+	if worktreeActions[req.Action] {
+		res.ReloadFiles = before.tree != after.tree || !sameOperation(before.op, after.op) ||
+			(req.Action == "discard" && err == nil)
+	}
+	if req.Action == "commit" && err == nil {
+		res.Commit = after.head
+	}
+	if req.Action == "stage" && len(req.Files) == 0 {
+		res.Paths = req.unmerged
+	}
+	if err != nil {
+		res.Reason = failureReason(ctx, req, out, res)
+	}
+	return res, nil
+}
+
+// plainResult is the result of an action that only moves refs or config,
+// which is done or failed.
+func plainResult(ctx context.Context, req gitActionRequest, out string, err error) (*gitActionResult, error) {
+	var actionErr *gitActionError
+	if errors.As(err, &actionErr) {
+		return nil, err
+	}
+	if err == nil {
+		return &gitActionResult{Success: true, Outcome: outcomeDone, Output: strings.TrimSpace(out)}, nil
+	}
+	res := &gitActionResult{Outcome: outcomeFailed, Output: strings.TrimSpace(out), Error: err.Error()}
+	res.Reason = failureReason(ctx, req, out, res)
+	return res, nil
+}
+
+// failureReason says why git failed an action, where devpad can tell from
+// the repo, and attaches an SSH host key prompt the failure asks for.
+func failureReason(ctx context.Context, req gitActionRequest, out string, res *gitActionResult) string {
+	if prompt := sshHostKeyPromptFromGitFailure(ctx, out, req); prompt != nil {
+		res.SSHHostKey = prompt
+		return reasonSSHHostKey
+	}
+	if req.Action == "delete-branch" && req.Remote == "" && !branchMerged(ctx, req.Branch) {
+		return reasonNotFullyMerged
+	}
+	return ""
+}
+
+// checkPreconditions refuses an action whose outcome is already known to
+// be a failure, so the reason comes from the repo rather than from git's
+// complaint.
+func checkPreconditions(req gitActionRequest, st gitRepoState) *gitActionResult {
+	switch req.Action {
+	case "unstage":
+		// A conflicted file isn't staged: resetting it to HEAD would throw
+		// its conflict away, leaving its markers as an ordinary change.
+		var conflicted []string
+		for _, p := range req.Files {
+			if slices.Contains(st.Conflicted, p) {
+				conflicted = append(conflicted, p)
+			}
+		}
+		if len(conflicted) > 0 {
+			res := refusal(reasonConflictsUnresolved, st, nil)
+			res.Paths = conflicted
+			return res
+		}
+	case "stage":
+		// Staging a conflicted file marks it resolved, so one still
+		// holding conflict markers is staged only once the user says so.
+		if len(req.Files) == 0 || req.Force {
+			return nil
+		}
+		conflicted := map[string]bool{}
+		for _, p := range st.Conflicted {
+			conflicted[p] = true
+		}
+		var marked []string
+		for _, p := range req.Files {
+			if conflicted[p] && hasConflictMarkers(filepath.Join(workspaceRoot, p)) {
+				marked = append(marked, p)
+			}
+		}
+		if len(marked) > 0 {
+			res := refusal(reasonConflictMarkers, st, nil)
+			res.Paths = marked
+			return res
+		}
+	}
+	return nil
+}
+
+// branchMerged reports whether git branch -d would delete branch: its
+// commits are all in the branch it tracks, or in HEAD when it tracks none.
+func branchMerged(ctx context.Context, branch string) bool {
+	into := "HEAD"
+	if out, err := gitOutput(ctx, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "refs/heads/"+branch+"@{upstream}"); err == nil && strings.TrimSpace(out) != "" {
+		into = strings.TrimSpace(out)
+	}
+	return gitExec(ctx, "merge-base", "--is-ancestor", "refs/heads/"+branch, into) == nil
+}
+
+// hasConflictMarkers reports whether a file has a line starting with the
+// marker git writes before or after a conflict's sides. The separator
+// (=======) alone is too common in ordinary text to count.
+func hasConflictMarkers(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 64*1024)
+	atLineStart := true
+	for {
+		line, err := r.ReadSlice('\n')
+		if atLineStart && (isConflictMarker(line, '<') || isConflictMarker(line, '>')) {
+			return true
+		}
+		// A line longer than the buffer comes in pieces; only its first
+		// piece starts a line.
+		atLineStart = !errors.Is(err, bufio.ErrBufferFull)
+		if err != nil && atLineStart {
+			return false
+		}
+	}
+}
+
+// isConflictMarker reports whether line starts with seven of c followed by
+// a space or the end of the line.
+func isConflictMarker(line []byte, c byte) bool {
+	marker := bytes.Repeat([]byte{c}, 7)
+	if !bytes.HasPrefix(line, marker) {
+		return false
+	}
+	rest := line[len(marker):]
+	return len(rest) == 0 || rest[0] == ' ' || rest[0] == '\n' || rest[0] == '\r'
+}

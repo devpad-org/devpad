@@ -1,0 +1,701 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/devpad-org/devpad/internal/agent"
+)
+
+func doGitAction(t *testing.T, body string) gitActionResult {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	handleGitAction(rec, httptest.NewRequest(http.MethodPost, "/api/git/action", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s: status %d: %s", body, rec.Code, rec.Body)
+	}
+	var res gitActionResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decoding %s: %v", rec.Body, err)
+	}
+	return res
+}
+
+// branchedRepo makes a repo on feature, which adds b.txt to main's a.txt,
+// with git's identity set for the agent's own commits.
+func branchedRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	runGit(t, repo, "config", "user.name", "test")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	commitFile(t, repo, "a.txt", "a\n")
+	runGit(t, repo, "checkout", "-q", "-b", "feature")
+	commitFile(t, repo, "b.txt", "b\n")
+	withWorkspaceRoot(t, repo)
+	return repo
+}
+
+func TestBlockedActions(t *testing.T) {
+	no, op, conflicts := reasonNoOperation, reasonOperationInProgress, reasonConflictsUnresolved
+	rebase := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2}
+	merge := &gitOperation{Kind: "merge"}
+	tests := []struct {
+		name string
+		st   gitRepoState
+		want map[string]string
+	}{
+		{"nothing in progress", gitRepoState{}, map[string]string{
+			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no, "merge-abort": no,
+		}},
+		{"tracked changes", gitRepoState{Dirty: true}, map[string]string{
+			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no, "merge-abort": no,
+			"rebase": reasonDirtyWorktree,
+		}},
+		{"rebase stopped at an edit", gitRepoState{Operation: rebase}, map[string]string{
+			"merge-abort": no, "commit": op,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"rebase stopped on a conflict", gitRepoState{Operation: rebase, Conflicted: []string{"a.txt"}}, map[string]string{
+			"merge-abort": no, "commit": op, "rebase-continue": conflicts,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"merge with every conflict staged", gitRepoState{Operation: merge}, map[string]string{
+			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"merge stopped on a conflict", gitRepoState{Operation: merge, Conflicted: []string{"a.txt"}}, map[string]string{
+			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no, "commit": conflicts,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := blockedActions(tt.st); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("blockedActions = %v\nwant %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGitSubcommand(t *testing.T) {
+	tests := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"git", "rebase", "-i", "main"}, "rebase"},
+		{[]string{"/usr/bin/git", "-C", "/workspace", "-c", "core.editor=vi", "merge", "main"}, "merge"},
+		{[]string{"git", "--git-dir", "/w/.git", "--no-pager", "pull"}, "pull"},
+		{[]string{"git", "--no-pager", "log"}, "log"},
+		{[]string{"git"}, ""},
+		{[]string{"gitk", "rebase"}, ""},
+		{[]string{"bash", "-c", "git rebase main"}, ""},
+	}
+	for _, tt := range tests {
+		if got := gitSubcommand(tt.args); got != tt.want {
+			t.Errorf("gitSubcommand(%q) = %q, want %q", tt.args, got, tt.want)
+		}
+	}
+}
+
+func TestGitActionOutcomes(t *testing.T) {
+	t.Run("a merge with nothing to bring is unchanged", func(t *testing.T) {
+		branchedRepo(t)
+		res := doGitAction(t, `{"action":"merge","branch":"main"}`)
+		if res.Outcome != outcomeUnchanged || !res.Success || res.ReloadFiles || res.HeadBefore != res.HeadAfter {
+			t.Fatalf("merge: %+v", res)
+		}
+	})
+
+	t.Run("a fast-forward merge is done and reloads files", func(t *testing.T) {
+		repo := branchedRepo(t)
+		feature := runGit(t, repo, "rev-parse", "feature")
+		runGit(t, repo, "checkout", "-q", "main")
+		res := doGitAction(t, `{"action":"merge","branch":"feature"}`)
+		if res.Outcome != outcomeDone || !res.ReloadFiles || res.HeadAfter != feature {
+			t.Fatalf("merge: %+v", res)
+		}
+	})
+
+	t.Run("a conflicting merge stops", func(t *testing.T) {
+		conflictingRepo(t)
+		res := doGitAction(t, `{"action":"merge","branch":"main"}`)
+		if res.Outcome != outcomeStopped || res.Success || !res.ReloadFiles || res.Operation == nil || res.Operation.Kind != "merge" {
+			t.Fatalf("merge: %+v", res)
+		}
+	})
+
+	t.Run("a merge of no such branch fails", func(t *testing.T) {
+		branchedRepo(t)
+		res := doGitAction(t, `{"action":"merge","branch":"nope"}`)
+		if res.Outcome != outcomeFailed || res.Success || res.ReloadFiles || res.Operation != nil {
+			t.Fatalf("merge: %+v", res)
+		}
+	})
+
+	t.Run("a rebase with nothing to do is unchanged", func(t *testing.T) {
+		branchedRepo(t)
+		res := doGitAction(t, `{"action":"rebase","branch":"main"}`)
+		if res.Outcome != outcomeUnchanged || res.ReloadFiles {
+			t.Fatalf("rebase: %+v", res)
+		}
+	})
+
+	// The IDE once read "up to date" in the output as a rebase with
+	// nothing to do, and so missed reloading the files it rewrote.
+	t.Run("a rebase that moves the branch is done whatever its hooks print", func(t *testing.T) {
+		repo := branchedRepo(t)
+		runGit(t, repo, "checkout", "-q", "main")
+		commitFile(t, repo, "c.txt", "c\n")
+		runGit(t, repo, "checkout", "-q", "feature")
+		for _, hook := range []string{"post-checkout", "post-rewrite"} {
+			path := filepath.Join(repo, ".git", "hooks", hook)
+			if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'up to date, audited 412 packages'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res := doGitAction(t, `{"action":"rebase","branch":"main"}`)
+		if !strings.Contains(res.Output, "up to date") {
+			t.Fatalf("the hooks didn't run: %+v", res)
+		}
+		if res.Outcome != outcomeDone || !res.ReloadFiles || res.HeadBefore == res.HeadAfter {
+			t.Fatalf("rebase: %+v", res)
+		}
+	})
+
+	t.Run("a rebase over uncommitted changes is refused", func(t *testing.T) {
+		repo := branchedRepo(t)
+		runGit(t, repo, "checkout", "-q", "main")
+		commitFile(t, repo, "c.txt", "c\n")
+		runGit(t, repo, "checkout", "-q", "feature")
+		before := runGit(t, repo, "rev-parse", "HEAD")
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if st := readGitStatus(t); st.Blocked["rebase"] != reasonDirtyWorktree {
+			t.Fatalf("status doesn't say rebase is blocked: %v", st.Blocked)
+		}
+		res := doGitAction(t, `{"action":"rebase","branch":"main"}`)
+		if res.Outcome != outcomeRefused || res.Reason != reasonDirtyWorktree || res.Error == "" {
+			t.Fatalf("rebase: %+v", res)
+		}
+		if got := runGit(t, repo, "rev-parse", "HEAD"); got != before {
+			t.Fatalf("HEAD moved to %s", got)
+		}
+	})
+
+	t.Run("a checkout of the branch already out is unchanged", func(t *testing.T) {
+		branchedRepo(t)
+		if res := doGitAction(t, `{"action":"checkout","branch":"feature"}`); res.Outcome != outcomeUnchanged || res.ReloadFiles {
+			t.Fatalf("checkout: %+v", res)
+		}
+	})
+
+	t.Run("a checkout of another branch at the same commit leaves files", func(t *testing.T) {
+		repo := branchedRepo(t)
+		runGit(t, repo, "branch", "twin")
+		if res := doGitAction(t, `{"action":"checkout","branch":"twin"}`); res.Outcome != outcomeDone || res.ReloadFiles {
+			t.Fatalf("checkout: %+v", res)
+		}
+	})
+
+	t.Run("a checkout of a branch with other files reloads them", func(t *testing.T) {
+		branchedRepo(t)
+		if res := doGitAction(t, `{"action":"checkout","branch":"main"}`); res.Outcome != outcomeDone || !res.ReloadFiles {
+			t.Fatalf("checkout: %+v", res)
+		}
+	})
+
+	t.Run("a new branch leaves files", func(t *testing.T) {
+		branchedRepo(t)
+		if res := doGitAction(t, `{"action":"checkout-new","branch":"next"}`); res.Outcome != outcomeDone || res.ReloadFiles {
+			t.Fatalf("checkout-new: %+v", res)
+		}
+	})
+
+	t.Run("a commit names its commit and leaves files", func(t *testing.T) {
+		repo := branchedRepo(t)
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if res := doGitAction(t, `{"action":"stage","files":["a.txt"]}`); res.Outcome != outcomeDone || res.ReloadFiles {
+			t.Fatalf("stage: %+v", res)
+		}
+		res := doGitAction(t, `{"action":"commit","message":"change a"}`)
+		if res.Outcome != outcomeDone || res.ReloadFiles || res.Commit == "" || res.Commit != res.HeadAfter || res.HeadBefore == res.HeadAfter {
+			t.Fatalf("commit: %+v", res)
+		}
+		if got := runGit(t, repo, "rev-parse", "HEAD"); got != res.Commit {
+			t.Fatalf("HEAD = %s, commit = %s", got, res.Commit)
+		}
+	})
+
+	t.Run("a discard reloads files", func(t *testing.T) {
+		repo := branchedRepo(t)
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if res := doGitAction(t, `{"action":"discard","files":["a.txt"]}`); res.Outcome != outcomeDone || !res.ReloadFiles {
+			t.Fatalf("discard: %+v", res)
+		}
+	})
+
+	t.Run("an action that only moves config is done", func(t *testing.T) {
+		branchedRepo(t)
+		res := doGitAction(t, `{"action":"remote-add","remote":"other","url":"https://example.com/repo.git"}`)
+		if res.Outcome != outcomeDone || !res.Success || res.HeadBefore != "" {
+			t.Fatalf("remote-add: %+v", res)
+		}
+	})
+}
+
+func TestGitActionsRefusedWhileBusy(t *testing.T) {
+	repo := branchedRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	unlock, held := lockGitWrites(context.Background(), "rebase")
+	if held != nil {
+		t.Fatalf("lock held by %+v", held)
+	}
+	// A failure below must not leave every later test refused as busy.
+	t.Cleanup(unlock)
+	res := doGitAction(t, `{"action":"stage","files":["a.txt"]}`)
+	if res.Outcome != outcomeRefused || res.Reason != reasonBusy || !strings.Contains(res.Error, "rebase") {
+		t.Fatalf("stage while busy: %+v", res)
+	}
+	if st := readGitStatus(t); st.Busy == nil || st.Busy.Action != "rebase" || st.Busy.Since == nil || st.Busy.Terminal {
+		t.Fatalf("status while busy: %+v", st.Busy)
+	}
+	// What moves only refs or config doesn't wait on the work tree.
+	if res := doGitAction(t, `{"action":"remote-add","remote":"other","url":"https://example.com/repo.git"}`); res.Outcome != outcomeDone {
+		t.Fatalf("remote-add while busy: %+v", res)
+	}
+	unlock()
+
+	if st := readGitStatus(t); st.Busy != nil {
+		t.Fatalf("status once free: %+v", st.Busy)
+	}
+	if res := doGitAction(t, `{"action":"stage","files":["a.txt"]}`); res.Outcome != outcomeDone {
+		t.Fatalf("stage once free: %+v", res)
+	}
+}
+
+// gitActionAsync runs a git action in the background, for an action that
+// waits on the lock.
+func gitActionAsync(body string) <-chan *httptest.ResponseRecorder {
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		handleGitAction(rec, httptest.NewRequest(http.MethodPost, "/api/git/action", strings.NewReader(body)))
+		done <- rec
+	}()
+	return done
+}
+
+func decodeGitResult(t *testing.T, rec *httptest.ResponseRecorder) gitActionResult {
+	t.Helper()
+	var res gitActionResult
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decoding %s: %v", rec.Body, err)
+	}
+	return res
+}
+
+// Staging one file and then another before the first has finished queues
+// the second, rather than refusing it; nothing else queues.
+func TestQuickGitActionsWaitForEachOther(t *testing.T) {
+	repo := branchedRepo(t)
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait := gitLockWait
+	t.Cleanup(func() { gitLockWait = wait })
+
+	t.Run("a stage waits for a stage", func(t *testing.T) {
+		gitLockWait = 10 * time.Second
+		unlock, _ := lockGitWrites(context.Background(), "stage")
+		t.Cleanup(unlock)
+		done := gitActionAsync(`{"action":"stage","files":["b.txt"]}`)
+		select {
+		case rec := <-done:
+			t.Fatalf("didn't wait: %s", rec.Body)
+		case <-time.After(100 * time.Millisecond):
+		}
+		unlock()
+		if res := decodeGitResult(t, <-done); res.Outcome != outcomeDone {
+			t.Fatalf("stage after the wait: %+v", res)
+		}
+	})
+
+	t.Run("only for so long", func(t *testing.T) {
+		gitLockWait = 50 * time.Millisecond
+		unlock, _ := lockGitWrites(context.Background(), "commit")
+		t.Cleanup(unlock)
+		if res := doGitAction(t, `{"action":"unstage","files":["b.txt"]}`); res.Outcome != outcomeRefused || res.Reason != reasonBusy {
+			t.Fatalf("unstage behind a commit that doesn't end: %+v", res)
+		}
+	})
+
+	for _, tc := range []struct{ holder, body string }{
+		{"checkout", `{"action":"stage","files":["a.txt"]}`},
+		{"stage", `{"action":"rebase-abort"}`},
+		{"stage", `{"action":"checkout","branch":"main"}`},
+	} {
+		t.Run(tc.body+" never waits for "+tc.holder, func(t *testing.T) {
+			gitLockWait = 10 * time.Second
+			unlock, _ := lockGitWrites(context.Background(), tc.holder)
+			t.Cleanup(unlock)
+			start := time.Now()
+			res := doGitAction(t, tc.body)
+			if res.Outcome != outcomeRefused || res.Reason != reasonBusy || time.Since(start) > 5*time.Second {
+				t.Fatalf("after %v: %+v", time.Since(start), res)
+			}
+		})
+	}
+}
+
+// Unstage all once ran git reset with no paths, which ended a merge in
+// progress and turned each conflict into an ordinary change, markers and
+// all, for the next commit.
+func TestUnstageAllKeepsAMergeInProgress(t *testing.T) {
+	repo := conflictingRepo(t)
+	runGit(t, repo, "checkout", "-q", "main")
+	commitFile(t, repo, "c.txt", "c\n")
+	runGit(t, repo, "checkout", "-q", "feature")
+	if res := doGitAction(t, `{"action":"merge","branch":"main"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("merge: %+v", res)
+	}
+
+	if res := doGitAction(t, `{"action":"unstage"}`); res.Outcome != outcomeDone {
+		t.Fatalf("unstage all: %+v", res)
+	}
+	runGit(t, repo, "rev-parse", "--verify", "MERGE_HEAD")
+	if got := runGit(t, repo, "status", "--porcelain"); got != "UU a.txt\n?? c.txt" {
+		t.Fatalf("after unstage all:\n%s", got)
+	}
+
+	res := doGitAction(t, `{"action":"unstage","files":["a.txt"]}`)
+	if res.Outcome != outcomeRefused || res.Reason != reasonConflictsUnresolved || !reflect.DeepEqual(res.Paths, []string{"a.txt"}) {
+		t.Fatalf("unstage a conflicted file: %+v", res)
+	}
+	if got := runGit(t, repo, "status", "--porcelain", "--", "a.txt"); got != "UU a.txt" {
+		t.Fatalf("a.txt after the refusal: %s", got)
+	}
+}
+
+// Without -z, git status quotes a path with a space in it, which then
+// matched neither Stage all's exclude nor the file on disk, so Stage all
+// staged its conflict markers.
+func TestStageAllLeavesAConflictedFileWithASpace(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	commitFile(t, repo, "my file.txt", "base\n")
+	runGit(t, repo, "checkout", "-q", "-b", "feature")
+	commitFile(t, repo, "my file.txt", "feature\n")
+	runGit(t, repo, "checkout", "-q", "main")
+	commitFile(t, repo, "my file.txt", "main\n")
+	runGit(t, repo, "checkout", "-q", "feature")
+	withWorkspaceRoot(t, repo)
+	if res := doGitAction(t, `{"action":"merge","branch":"main"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("merge: %+v", res)
+	}
+
+	st := readGitStatus(t)
+	if want := (gitStatusEntry{Path: "my file.txt", StatusCode: "UU", Status: "conflicted"}); len(st.Files) != 1 || st.Files[0] != want {
+		t.Fatalf("status files: %+v", st.Files)
+	}
+	res := doGitAction(t, `{"action":"stage"}`)
+	if res.Outcome != outcomeDone || !reflect.DeepEqual(res.Paths, []string{"my file.txt"}) {
+		t.Fatalf("stage all: %+v", res)
+	}
+	if got := runGit(t, repo, "status", "--porcelain"); got != `UU "my file.txt"` {
+		t.Fatalf("after stage all: %s", got)
+	}
+	res = doGitAction(t, `{"action":"stage","files":["my file.txt"]}`)
+	if res.Outcome != outcomeRefused || res.Reason != reasonConflictMarkers {
+		t.Fatalf("stage with markers: %+v", res)
+	}
+}
+
+// A `git rebase -i` whose todo list is open in an editor looks to status
+// just like a rebase stopped on a conflict, so it counts as busy.
+func TestTerminalRebaseCountsAsBusy(t *testing.T) {
+	repo := branchedRepo(t)
+	cmd := exec.Command("git", "rebase", "-i", "main")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GIT_SEQUENCE_EDITOR=sleep 60 #")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	}
+	t.Cleanup(stop)
+
+	var busy *gitBusy
+	for deadline := time.Now().Add(10 * time.Second); busy == nil && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		busy = terminalGitOperation()
+	}
+	if busy == nil || busy.Action != "rebase" || !busy.Terminal {
+		t.Fatalf("terminal rebase: %+v", busy)
+	}
+	if st := readGitStatus(t); st.Busy == nil || !st.Busy.Terminal {
+		t.Fatalf("status: %+v", st.Busy)
+	}
+	res := doGitAction(t, `{"action":"checkout","branch":"main"}`)
+	if res.Outcome != outcomeRefused || res.Reason != reasonBusy || !strings.Contains(res.Error, "git rebase") {
+		t.Fatalf("checkout during a terminal rebase: %+v", res)
+	}
+
+	stop()
+	if busy := terminalGitOperation(); busy != nil {
+		t.Fatalf("after the rebase ended: %+v", busy)
+	}
+}
+
+func TestStageAllLeavesConflictedFiles(t *testing.T) {
+	repo := conflictingRepo(t)
+	doGitAction(t, `{"action":"merge","branch":"main"}`)
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "c.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := doGitAction(t, `{"action":"stage"}`)
+	if res.Outcome != outcomeDone || !reflect.DeepEqual(res.Paths, []string{"a.txt"}) {
+		t.Fatalf("stage all: %+v", res)
+	}
+	if got := runGit(t, repo, "status", "--porcelain"); got != "M  b.txt\nA  c.txt\nUU a.txt" && got != "UU a.txt\nM  b.txt\nA  c.txt" {
+		t.Fatalf("after stage all:\n%s", got)
+	}
+
+	// Staging a.txt by name would mark its markers resolved.
+	res = doGitAction(t, `{"action":"stage","files":["a.txt"]}`)
+	if res.Outcome != outcomeRefused || res.Reason != reasonConflictMarkers || !reflect.DeepEqual(res.Paths, []string{"a.txt"}) {
+		t.Fatalf("stage a.txt with markers: %+v", res)
+	}
+	if res := doGitAction(t, `{"action":"commit","message":"merge"}`); res.Outcome != outcomeRefused || res.Reason != reasonConflictsUnresolved {
+		t.Fatalf("commit with a conflict left: %+v", res)
+	}
+	if res := doGitAction(t, `{"action":"stage","files":["a.txt"],"force":true}`); res.Outcome != outcomeDone {
+		t.Fatalf("stage a.txt anyway: %+v", res)
+	}
+	if res := doGitAction(t, `{"action":"commit","message":"merge"}`); res.Outcome != outcomeDone || res.Operation != nil {
+		t.Fatalf("commit: %+v", res)
+	}
+}
+
+// Keeping your own side of every conflict leaves nothing that differs from
+// HEAD, and the merge still has to be committed.
+func TestMergeResolvedToHeadCanBeCommitted(t *testing.T) {
+	repo := conflictingRepo(t)
+	doGitAction(t, `{"action":"merge","branch":"main"}`)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := doGitAction(t, `{"action":"stage","files":["a.txt"]}`); res.Outcome != outcomeDone {
+		t.Fatalf("stage: %+v", res)
+	}
+	st := readGitStatus(t)
+	if len(st.Files) != 0 || st.Operation == nil || st.Operation.Kind != "merge" || st.Blocked["commit"] != "" {
+		t.Fatalf("status: %+v", st)
+	}
+	if res := doGitAction(t, `{"action":"commit","message":"merge main"}`); res.Outcome != outcomeDone || res.Operation != nil {
+		t.Fatalf("commit: %+v", res)
+	}
+	if got := runGit(t, repo, "rev-list", "--parents", "-n", "1", "HEAD"); len(strings.Fields(got)) != 3 {
+		t.Fatalf("HEAD isn't a merge: %s", got)
+	}
+}
+
+func TestStoppedRebaseRefusesBranchActions(t *testing.T) {
+	conflictingRepo(t)
+	doGitAction(t, `{"action":"rebase","branch":"main"}`)
+
+	res := doGitAction(t, `{"action":"checkout-new","branch":"handoff"}`)
+	if res.Outcome != outcomeRefused || res.Reason != reasonOperationInProgress || !strings.Contains(res.Error, "rebase") ||
+		res.Operation == nil || res.Operation.Kind != "rebase" {
+		t.Fatalf("checkout-new: %+v", res)
+	}
+	if res := doGitAction(t, `{"action":"merge-abort"}`); res.Outcome != outcomeRefused || res.Reason != reasonNoOperation {
+		t.Fatalf("merge-abort during a rebase: %+v", res)
+	}
+	st := readGitStatus(t)
+	if st.Blocked["checkout-new"] != reasonOperationInProgress || st.Blocked["commit"] != reasonOperationInProgress ||
+		st.Blocked["rebase-continue"] != reasonConflictsUnresolved || st.Blocked["rebase-abort"] != "" {
+		t.Fatalf("blocked: %v", st.Blocked)
+	}
+}
+
+func TestRepoCheckoutRefusedWhileTheRepoIsHeld(t *testing.T) {
+	called := false
+	route := gitWriteRoute("checkout", func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+	// post answers the route's status and, for a refusal, its reason, which
+	// tells the host whether it is worth trying again.
+	post := func() (int, string) {
+		rec := httptest.NewRecorder()
+		route(rec, httptest.NewRequest(http.MethodPost, "/api/repo/checkout?branch=main", nil))
+		var refused struct{ Reason string }
+		_ = json.Unmarshal(rec.Body.Bytes(), &refused)
+		return rec.Code, refused.Reason
+	}
+
+	conflictingRepo(t)
+	doGitAction(t, `{"action":"merge","branch":"main"}`)
+	if code, reason := post(); code != http.StatusConflict || reason != reasonOperationInProgress || called {
+		t.Fatalf("checkout during a merge: %d %s, called %v", code, reason, called)
+	}
+	doGitAction(t, `{"action":"merge-abort"}`)
+
+	// A commit is quick, but a checkout never waits on one.
+	unlock, _ := lockGitWrites(context.Background(), "commit")
+	t.Cleanup(unlock)
+	if code, reason := post(); code != http.StatusConflict || reason != reasonBusy || called {
+		t.Fatalf("checkout while busy: %d %s, called %v", code, reason, called)
+	}
+	unlock()
+
+	if code, _ := post(); code != http.StatusOK || !called {
+		t.Fatalf("checkout: %d, called %v", code, called)
+	}
+}
+
+func TestHasConflictMarkers(t *testing.T) {
+	long := strings.Repeat("x", 100*1024)
+	tests := []struct {
+		name, content string
+		want          bool
+	}{
+		{"ours", "a\n<<<<<<< HEAD\nb\n", true},
+		{"theirs", "a\n>>>>>>> main\n", true},
+		{"a bare marker at the end", "a\n<<<<<<<", true},
+		{"a CRLF line", "<<<<<<<\r\n", true},
+		{"the separator alone", "title\n=======\n", false},
+		{"eight in a row", "<<<<<<<<\n", false},
+		{"inside a line", "x <<<<<<< y\n", false},
+		{"after a long line", long + "\n<<<<<<< HEAD\n", true},
+		{"inside a long line", strings.Repeat("x", 64*1024) + "<<<<<<< y\n", false},
+		{"none", "plain\n", false},
+	}
+	dir := t.TempDir()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(dir, "f")
+			if err := os.WriteFile(path, []byte(tt.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := hasConflictMarkers(path); got != tt.want {
+				t.Fatalf("hasConflictMarkers = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if hasConflictMarkers(filepath.Join(dir, "missing")) {
+		t.Fatal("a missing file has markers")
+	}
+}
+
+// jsonPaths lists every key in a JSON document, nested ones as a.b and an
+// array's elements' as a[].b.
+func jsonPaths(t *testing.T, data []byte) map[string]bool {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]bool{}
+	var walk func(prefix string, v any)
+	walk = func(prefix string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, child := range v {
+				paths[prefix+k] = true
+				walk(prefix+k+".", child)
+			}
+		case []any:
+			for _, child := range v {
+				walk(strings.TrimSuffix(prefix, ".")+"[].", child)
+			}
+		}
+	}
+	walk("", v)
+	return paths
+}
+
+// roundTrip decodes what the agent sent into the host's type and encodes
+// it again, as the host does on its way to the IDE.
+func roundTrip[T any](t *testing.T, data []byte) []byte {
+	t.Helper()
+	var host T
+	if err := json.Unmarshal(data, &host); err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func assertSamePaths(t *testing.T, what string, sent, passed []byte) {
+	t.Helper()
+	kept := jsonPaths(t, passed)
+	for p := range jsonPaths(t, sent) {
+		if !kept[p] {
+			t.Errorf("%s: the host drops %s", what, p)
+		}
+	}
+}
+
+// The host passes git status and action results on by decoding them into
+// its own types, so a field those lack never reaches the IDE.
+func TestHostTypesKeepEveryGitField(t *testing.T) {
+	conflictingRepo(t)
+	doGitAction(t, `{"action":"rebase","branch":"main"}`)
+	unlock, _ := lockGitWrites(context.Background(), "rebase-continue")
+	t.Cleanup(unlock)
+	rec := httptest.NewRecorder()
+	handleGitStatus(rec, httptest.NewRequest(http.MethodGet, "/api/git/status", nil))
+	unlock()
+	status := rec.Body.Bytes()
+	for _, p := range []string{"operation.step", "busy.since", "blocked.commit", "files[].statusCode"} {
+		if !jsonPaths(t, status)[p] {
+			t.Fatalf("status lacks %s, so the test can't check it: %s", p, status)
+		}
+	}
+	assertSamePaths(t, "status", status, roundTrip[agent.GitStatus](t, status))
+
+	result, err := json.Marshal(gitActionResult{
+		Success: true, Outcome: outcomeStopped, Reason: reasonBusy, Output: "o", Error: "e",
+		HeadBefore: "a", HeadAfter: "b", ReloadFiles: true, Commit: "c", Paths: []string{"p"},
+		Operation:  &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2},
+		SSHHostKey: &sshHostKeyPrompt{Host: "h", KeyType: "k", Fingerprint: "f", RawOutput: "r"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSamePaths(t, "action result", result, roundTrip[agent.GitActionResult](t, result))
+}

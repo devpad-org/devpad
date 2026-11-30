@@ -27,13 +27,17 @@ const gitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o Numb
 var sshHostAuthenticityRE = regexp.MustCompile(`(?is)The authenticity of host '([^']+)' can't be established\.\s*([A-Za-z0-9_-]+) key fingerprint is ([^\s.]+)`)
 
 // gitActionTimeout returns the context timeout appropriate for a given action.
-// Network-heavy actions (clone, push, pull) get a longer timeout.
+// Network-heavy actions (clone, push, pull) get a longer timeout, and so do
+// rebases, which replay one commit after another.
 var longRunningActions = map[string]bool{
-	"clone":         true,
-	"push":          true,
-	"pull":          true,
-	"fetch":         true,
-	"delete-branch": true,
+	"clone":           true,
+	"push":            true,
+	"pull":            true,
+	"fetch":           true,
+	"delete-branch":   true,
+	"rebase":          true,
+	"rebase-continue": true,
+	"rebase-skip":     true,
 }
 
 func gitActionTimeout(action string) time.Duration {
@@ -156,6 +160,7 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 		userEmail = strings.TrimSpace(out)
 	}
 
+	op := gitOperationInProgress(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"isRepo":    true,
 		"branch":    branch,
@@ -165,7 +170,74 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 		"remotes":   remotes,
 		"userName":  userName,
 		"userEmail": userEmail,
+		"operation": op,
+		"blocked":   blockedActions(repoStateOf(op, files)),
+		"busy":      currentGitBusy(),
 	})
+}
+
+// gitOperation is a rebase or merge that has stopped part-way, usually on a
+// conflict, for the user to finish or abort.
+type gitOperation struct {
+	// Kind is "rebase" or "merge".
+	Kind string `json:"kind"`
+	// Branch is the branch being rebased, since HEAD is detached meanwhile.
+	Branch string `json:"branch,omitempty"`
+	// Step is the commit a rebase stopped at, counting from 1, of Total.
+	Step  int `json:"step,omitempty"`
+	Total int `json:"total,omitempty"`
+}
+
+// gitOperationInProgress reads the state git keeps while a rebase or merge
+// is under way, or returns nil when there is none. A rebase started in the
+// terminal counts too, interactive or not; git am, which shares the apply
+// backend's directory, does not.
+func gitOperationInProgress(ctx context.Context) *gitOperation {
+	out, err := gitOutput(ctx, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return nil
+	}
+	gitDir := strings.TrimSpace(out)
+	for _, backend := range []struct{ dir, step, total string }{
+		{"rebase-merge", "msgnum", "end"},
+		{"rebase-apply", "next", "last"},
+	} {
+		dir := filepath.Join(gitDir, backend.dir)
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, "applying")); err == nil {
+			continue
+		}
+		op := &gitOperation{
+			Kind:  "rebase",
+			Step:  readGitStateInt(filepath.Join(dir, backend.step)),
+			Total: readGitStateInt(filepath.Join(dir, backend.total)),
+		}
+		if head, err := os.ReadFile(filepath.Join(dir, "head-name")); err == nil {
+			op.Branch = strings.TrimPrefix(strings.TrimSpace(string(head)), "refs/heads/")
+			if op.Branch == "detached HEAD" {
+				op.Branch = ""
+			}
+		}
+		return op
+	}
+	if gitExec(ctx, "rev-parse", "--quiet", "--verify", "MERGE_HEAD") == nil {
+		return &gitOperation{Kind: "merge"}
+	}
+	return nil
+}
+
+func readGitStateInt(path string) int {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 func handleGitLog(w http.ResponseWriter, r *http.Request) {
@@ -922,6 +994,13 @@ type gitActionRequest struct {
 	Host        string   `json:"host"`
 	KeyType     string   `json:"keyType"`
 	Fingerprint string   `json:"fingerprint"`
+	// Force stages conflicted files that still hold conflict markers,
+	// once the user has confirmed it.
+	Force bool `json:"force"`
+
+	// unmerged are the conflicted paths Stage all and Unstage all leave
+	// out, filled in from the repo's state, never from the request.
+	unmerged []string
 }
 
 type sshHostKeyPrompt struct {
@@ -954,6 +1033,11 @@ var gitActions = map[string]gitActionFunc{
 	"checkout":            actionCheckout,
 	"checkout-new":        actionCheckoutNew,
 	"merge":               actionMerge,
+	"merge-abort":         actionMergeAbort,
+	"rebase":              actionRebase,
+	"rebase-continue":     actionRebaseContinue,
+	"rebase-skip":         actionRebaseSkip,
+	"rebase-abort":        actionRebaseAbort,
 	"delete-branch":       actionDeleteBranch,
 	"force-delete-branch": actionForceDeleteBranch,
 	"discard":             actionDiscard,
@@ -989,29 +1073,17 @@ func handleGitAction(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), gitActionTimeout(req.Action))
 	defer cancel()
 
-	out, err := fn(ctx, req)
+	res, err := runGitAction(ctx, req, fn)
 	if err != nil {
 		var actionErr *gitActionError
 		if errors.As(err, &actionErr) {
 			writeErr(w, http.StatusBadRequest, actionErr.msg)
 			return
 		}
-		resp := map[string]any{
-			"success": false,
-			"output":  out,
-			"error":   err.Error(),
-		}
-		if prompt := sshHostKeyPromptFromGitFailure(ctx, out, req); prompt != nil {
-			resp["sshHostKey"] = prompt
-		}
-		writeJSON(w, http.StatusOK, resp)
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"success": true,
-		"output":  strings.TrimSpace(out),
-	})
+	writeJSON(w, http.StatusOK, res)
 }
 
 // validateGitActionInputs performs shared input sanitization to prevent flag injection
@@ -1055,21 +1127,40 @@ func validateGitActionInputs(req gitActionRequest) error {
 	return nil
 }
 
+// actionStage stages the named files, or with none every change but the
+// conflicted files, which are staged one by one to mark each resolved:
+// staging one wholesale would commit its conflict markers.
 func actionStage(ctx context.Context, req gitActionRequest) (string, error) {
 	if len(req.Files) == 0 {
-		return gitOutput(ctx, "add", "-A")
+		args := []string{"add", "-A"}
+		if len(req.unmerged) > 0 {
+			args = append(args, "--", ".")
+			for _, p := range req.unmerged {
+				args = append(args, ":(exclude,literal)"+p)
+			}
+		}
+		return gitOutput(ctx, args...)
 	}
 	args := append([]string{"add", "--"}, req.Files...)
 	return gitOutput(ctx, args...)
 }
 
+// actionUnstage resets the named files, or with none every staged change, to
+// HEAD. Unstage all names paths too, leaving out the conflicted ones: a
+// reset without paths would end a merge or cherry-pick in progress
+// (MERGE_HEAD goes) and throw every conflict away, leaving its markers as
+// an ordinary change for the next commit.
 func actionUnstage(ctx context.Context, req gitActionRequest) (string, error) {
 	// On an empty repo with no commits, HEAD doesn't exist so "git reset HEAD" fails.
 	// Use "git rm --cached" in that case.
 	hasHead := gitExec(ctx, "rev-parse", "HEAD") == nil
 	if hasHead {
 		if len(req.Files) == 0 {
-			return gitOutput(ctx, "reset", "HEAD")
+			args := []string{"reset", "HEAD", "--", "."}
+			for _, p := range req.unmerged {
+				args = append(args, ":(exclude,literal)"+p)
+			}
+			return gitOutput(ctx, args...)
 		}
 		args := append([]string{"reset", "HEAD", "--"}, req.Files...)
 		return gitOutput(ctx, args...)
@@ -1196,6 +1287,40 @@ func actionMerge(ctx context.Context, req gitActionRequest) (string, error) {
 		target = req.Remote + "/" + req.Branch
 	}
 	return gitOutput(ctx, "merge", "--no-edit", target)
+}
+
+func actionMergeAbort(ctx context.Context, _ gitActionRequest) (string, error) {
+	return gitOutput(ctx, "merge", "--abort")
+}
+
+// actionRebase replays the current branch's commits on top of another, such
+// as the project's latest devpad/main. Only a plain rebase: picking,
+// squashing or rewording commits is left to the terminal. A conflict stops
+// it part-way, which status reports, until rebase-continue, rebase-skip or
+// rebase-abort.
+func actionRebase(ctx context.Context, req gitActionRequest) (string, error) {
+	if req.Branch == "" {
+		return "", &gitActionError{"branch is required"}
+	}
+	onto := req.Branch
+	if req.Remote != "" {
+		onto = req.Remote + "/" + req.Branch
+	}
+	return gitOutput(ctx, "rebase", onto)
+}
+
+// actionRebaseContinue commits the stopped commit as the user resolved it,
+// with its own message (GIT_EDITOR is true), and replays the rest.
+func actionRebaseContinue(ctx context.Context, _ gitActionRequest) (string, error) {
+	return gitOutput(ctx, "rebase", "--continue")
+}
+
+func actionRebaseSkip(ctx context.Context, _ gitActionRequest) (string, error) {
+	return gitOutput(ctx, "rebase", "--skip")
+}
+
+func actionRebaseAbort(ctx context.Context, _ gitActionRequest) (string, error) {
+	return gitOutput(ctx, "rebase", "--abort")
 }
 
 func actionDeleteBranch(ctx context.Context, req gitActionRequest) (string, error) {
@@ -1536,13 +1661,18 @@ func actionRemoteSetURL(ctx context.Context, req gitActionRequest) (string, erro
 	return gitOutput(ctx, "remote", "set-url", req.Remote, req.URL)
 }
 
-// parseGitStatus runs git status --porcelain=v1 and returns structured entries.
+// parseGitStatus runs git status and returns structured entries. Its
+// paths come NUL-terminated (-z), so a name with a space, a quote or a
+// character outside ASCII arrives as it is, not quoted. Status takes no
+// optional locks, so refreshing the index never holds .git/index.lock
+// while an action under the agent's lock needs it.
 func parseGitStatus(ctx context.Context) []gitStatusEntry {
-	out, err := gitOutput(ctx, "status", "--porcelain=v1")
+	cmd := gitCommand(ctx, "--no-optional-locks", "status", "--porcelain=v1", "-z")
+	out, err := cmd.Output()
 	if err != nil {
 		return []gitStatusEntry{}
 	}
-	return parseGitStatusOutput(out)
+	return parseGitStatusOutput(string(out))
 }
 
 // statusLabel maps a single porcelain status byte to a human-readable string.
@@ -1563,21 +1693,30 @@ func statusLabel(b byte) string {
 	}
 }
 
-// parseGitStatusOutput parses the output of `git status --porcelain=v1` into
-// structured entries. When a file has changes in both the index and the
+// unmergedStatusCodes are the porcelain codes of a path a merge or rebase
+// left conflicted.
+var unmergedStatusCodes = map[string]bool{
+	"DD": true, "AU": true, "UD": true, "UA": true, "DU": true, "AA": true, "UU": true,
+}
+
+// parseGitStatusOutput parses the output of `git status --porcelain=v1 -z`
+// into structured entries. When a file has changes in both the index and the
 // work-tree (e.g. "MM"), two entries are emitted: one staged and one unstaged.
 func parseGitStatusOutput(out string) []gitStatusEntry {
 	entries := []gitStatusEntry{}
-	for _, line := range strings.Split(out, "\n") {
-		if len(line) < 4 {
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); i++ {
+		field := fields[i]
+		if len(field) < 4 {
 			continue
 		}
-		xy := line[:2]
-		path := line[3:]
+		xy := field[:2]
+		path := field[3:]
 
-		// Handle renames: "R  old -> new"
-		if idx := strings.Index(path, " -> "); idx != -1 {
-			path = path[idx+4:]
+		// A rename or copy names the new path, then the one it came from
+		// as a field of its own.
+		if strings.ContainsAny(xy, "RC") {
+			i++
 		}
 
 		indexStatus := xy[0]
@@ -1598,6 +1737,17 @@ func parseGitStatusOutput(out string) []gitStatusEntry {
 				Path:       path,
 				StatusCode: xy,
 				Status:     "ignored",
+				Staged:     false,
+			})
+			continue
+		}
+		// An unmerged path is one entry, unstaged until the user stages
+		// it to mark it resolved.
+		if unmergedStatusCodes[xy] {
+			entries = append(entries, gitStatusEntry{
+				Path:       path,
+				StatusCode: xy,
+				Status:     "conflicted",
 				Staged:     false,
 			})
 			continue

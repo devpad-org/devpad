@@ -16,6 +16,46 @@ export interface GitStatus {
   remotes: string[]
   userName: string
   userEmail: string
+  // A rebase or merge stopped part-way, absent when there is none.
+  operation?: GitOperation | null
+  // Each action the repo's state blocks, with the reason, which the agent
+  // also refuses it for. Absent from an agent older than the guard.
+  blocked?: Partial<Record<string, GitReason>>
+  // Work holding the repo, which refuses every action that writes it.
+  busy?: GitBusy | null
+}
+
+// Why the agent refused or failed an action.
+export type GitReason =
+  | 'busy'
+  | 'operation_in_progress'
+  | 'no_operation'
+  | 'conflicts_unresolved'
+  | 'conflict_markers'
+  | 'dirty_worktree'
+  | 'not_fully_merged'
+  | 'ssh_host_key'
+
+// Work holding a workspace repo: one of devpad's git actions, or git run
+// outside them, such as a rebase in a terminal.
+export interface GitBusy {
+  // The action, or the git subcommand a terminal runs.
+  action: string
+  terminal?: boolean
+  // When devpad's action started.
+  since?: string
+}
+
+// A rebase or merge that has stopped part-way, usually on a conflict, for
+// the user to finish or abort. Its conflicted files have the status
+// 'conflicted' until they are staged.
+export interface GitOperation {
+  kind: 'rebase' | 'merge'
+  // The branch being rebased, since HEAD is detached meanwhile.
+  branch?: string
+  // The commit a rebase stopped at, counting from 1, of total.
+  step?: number
+  total?: number
 }
 
 export interface GitCommit {
@@ -72,12 +112,34 @@ export interface GitSshHostKey {
   rawOutput?: string
 }
 
+// What an action did, worked out from the repo before and after it. An
+// agent older than outcomes sends only success, output, error and
+// sshHostKey.
 export interface GitActionResult {
   success: boolean
+  outcome?: GitOutcome
+  reason?: GitReason
+  // Git's own text, for showing only.
   output: string
   error?: string
+  headBefore?: string
+  headAfter?: string
+  // Files on disk changed, so open editors are stale.
+  reloadFiles?: boolean
+  // The rebase or merge left stopped part-way.
+  operation?: GitOperation
+  // The commit a commit action made.
+  commit?: string
+  // The conflicted files Stage all left out, or those a conflict_markers
+  // refusal names.
+  paths?: string[]
   sshHostKey?: GitSshHostKey
 }
+
+// done: it did what it was asked. unchanged: a merge, pull, rebase or
+// checkout with nothing to do. stopped: a rebase or merge stopped part-way.
+// refused: devpad stopped it before git ran. failed: git ran and failed.
+export type GitOutcome = 'done' | 'unchanged' | 'stopped' | 'refused' | 'failed'
 
 interface GitLogResponse {
   commits: GitCommit[]
@@ -170,6 +232,8 @@ export const gitApi = {
       host?: string
       keyType?: string
       fingerprint?: string
+      // Stage conflicted files that still hold conflict markers.
+      force?: boolean
     } = {}
   ): Promise<GitActionResult> {
     return apiClient.post<GitActionResult>(
@@ -187,6 +251,7 @@ export const gitApi = {
         host: opts.host ?? '',
         keyType: opts.keyType ?? '',
         fingerprint: opts.fingerprint ?? '',
+        force: opts.force ?? false,
       }
     )
   },

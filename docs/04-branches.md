@@ -37,6 +37,14 @@ When a branch with an open merge request is published, the merge request moves t
 
 `git push origin` is refused: `origin` is a read-only view of the upstream. `git push devpad :<branch>` is refused too: branches are deleted in the Branches dialog.
 
+## Conflicts {#conflicts}
+
+When a merge stops on a conflict, whether you started it from **Update from &lt;base&gt;**, the branch picker or the terminal, each conflicted file is listed once under **Changes**, marked **!**. Resolve it in the editor, then stage it to mark it resolved. Devpad won't stage a file that still has conflict markers (lines starting `<<<<<<<` or `>>>>>>>`), and **Stage all** and **Commit all** leave conflicted files out, so nothing is committed until each one is resolved. While the merge is under way, Source Control says so above the commit box. Commit to finish the merge, even when the files you kept leave nothing that differs from your branch, or **Abort merge** to put your branch back as it was before the merge. **Unstage all** leaves conflicted files as they are, and a conflicted file can't be unstaged on its own: resolve it and stage it instead.
+
+Until the merge is finished or aborted, devpad won't switch branches, start a new branch, merge, pull or push: each would leave the merge half done.
+
+Devpad also runs one git action at a time in your workspace. Staging, unstaging, discarding and committing wait a few seconds for one another, so you can stage one file after another. Anything else that would change your files is refused while another action runs, or while a rebase, merge, cherry-pick, revert, `am` or pull runs in a terminal, and you can try again once it finishes.
+
 ## Deleting branches {#deleting-branches}
 
 Only you delete branches, from the **Branches** dialog: the bin beside a branch under **Other branches**, then **Delete**, deletes it at once, without Save. A branch can't be deleted while it's:
