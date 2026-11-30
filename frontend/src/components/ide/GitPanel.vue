@@ -352,6 +352,8 @@ function statusLetter(status: string): string {
       return 'C'
     case 'untracked':
       return 'U'
+    case 'conflicted':
+      return '!'
     default:
       return '?'
   }
@@ -654,14 +656,14 @@ onUnmounted(() => {
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
                   </button>
                   <button
-                    v-if="file.status !== 'untracked'"
+                    v-if="file.status !== 'untracked' && file.status !== 'conflicted'"
                     class="git-icon-btn git-icon-btn--danger"
                     title="Discard changes"
                     @click.stop="discardTarget = file"
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6" /><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" /></svg>
                   </button>
-                  <button class="git-icon-btn" title="Stage" @click.stop="stageFile(file.path)">
+                  <button class="git-icon-btn" :title="file.status === 'conflicted' ? 'Stage to mark resolved' : 'Stage'" @click.stop="stageFile(file.path)">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14" /><path d="M5 12h14" /></svg>
                   </button>
                 </div>
@@ -1145,7 +1147,8 @@ onUnmounted(() => {
   color: var(--success);
 }
 
-.st-deleted {
+.st-deleted,
+.st-conflicted {
   color: var(--error);
 }
 

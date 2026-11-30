@@ -75,6 +75,7 @@ Devpad is a Go web server that serves an embedded Vue 3 IDE frontend and manages
 - Code that needs live filesystem, terminal, command, or Git data for a workspace belongs in `cmd/agent` plus a proxy/client path in the host — not only in the Vue frontend.
 - Agent requests use the `X-Devpad-Agent-Token` header; `/healthz` and `/api/version` are intentionally unauthenticated.
 - The agent cannot call the host. When something inside a workspace needs devpad (like `git push devpad`), the agent queues it and the host polls for it; treat everything queued as untrusted input.
+- Git actions that write a workspace repo's index, HEAD or work tree (`gitWriteActions`, and the repo routes wrapped in `gitWriteRoute`) run one at a time under the agent's lock, and are refused while git runs a rebase, merge or pull in a terminal (`terminalGitOperation`) or while the repo's state blocks them (`blockedActions`, which status sends as `blocked`): a new action or state is a line there, not a rule in each caller. A result says what the action did (`outcome`, `reason`, `reloadFiles`, the heads), read from the repo before and after; nothing decides anything from git's `output`, which is only shown. The host re-encodes status and results through `internal/agent`'s types, so a field added to either goes there too (`TestHostTypesKeepEveryGitField`).
 
 **Frontend**
 - Use Vue 3 `<script setup lang="ts">`, strict TypeScript, and the `@/` alias for `frontend/src`.

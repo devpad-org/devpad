@@ -91,12 +91,14 @@ func main() {
 	authedMux.HandleFunc("GET /api/git/remotes", handleGitRemotes)
 	authedMux.HandleFunc("POST /api/git/action", handleGitAction)
 
-	// Project repo transfers (bundles between the canonical repo and sandboxes)
+	// Project repo transfers (bundles between the canonical repo and sandboxes).
+	// Those that write a workspace repo's HEAD, index or work tree share the
+	// git actions' lock and guard (gitWriteRoute).
 	authedMux.HandleFunc("POST /api/repo/init", handleRepoInit)
 	authedMux.HandleFunc("GET /api/repo/refs", handleRepoRefs)
 	authedMux.HandleFunc("GET /api/repo/bundle", handleRepoBundle)
 	authedMux.HandleFunc("GET /api/repo/compare", handleRepoCompare)
-	authedMux.HandleFunc("POST /api/repo/seed", handleRepoSeed)
+	authedMux.HandleFunc("POST /api/repo/seed", gitWriteRoute("seed", handleRepoSeed))
 	authedMux.HandleFunc("POST /api/repo/import", handleRepoImport)
 	authedMux.HandleFunc("GET /api/repo/diff", handleRepoDiff)
 	authedMux.HandleFunc("GET /api/repo/log", handleRepoLog)
@@ -117,12 +119,12 @@ func main() {
 	authedMux.HandleFunc("GET /api/repo/upstream/status", handleRepoUpstreamStatus)
 	authedMux.HandleFunc("GET /api/repo/upstream/refs", handleRepoUpstreamRefs)
 	authedMux.HandleFunc("PUT /api/repo/upstream", handleRepoSetUpstream)
-	authedMux.HandleFunc("POST /api/repo/checkout", handleRepoCheckout)
+	authedMux.HandleFunc("POST /api/repo/checkout", gitWriteRoute("checkout", handleRepoCheckout))
 	authedMux.HandleFunc("GET /api/repo/branch-status", handleRepoBranchStatus)
 	authedMux.HandleFunc("GET /api/repo/discover", handleRepoDiscover)
 	authedMux.HandleFunc("GET /api/repo/bundle-all", handleRepoBundleAll)
-	authedMux.HandleFunc("POST /api/repo/init-contents", handleRepoInitContents)
-	authedMux.HandleFunc("POST /api/repo/init-contents/undo", handleRepoUndoInitContents)
+	authedMux.HandleFunc("POST /api/repo/init-contents", gitWriteRoute("init-contents", handleRepoInitContents))
+	authedMux.HandleFunc("POST /api/repo/init-contents/undo", gitWriteRoute("init-contents-undo", handleRepoUndoInitContents))
 	authedMux.HandleFunc("POST /api/repo/import-initial", handleRepoImportInitial)
 	authedMux.HandleFunc("POST /api/ssh/remove-managed", handleSSHRemoveManaged)
 	authedMux.HandleFunc("POST /api/credentials/strip", handleCredentialsStrip)

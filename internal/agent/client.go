@@ -615,6 +615,34 @@ type GitStatus struct {
 	Remotes   []string        `json:"remotes"`
 	UserName  string          `json:"userName"`
 	UserEmail string          `json:"userEmail"`
+	// Operation is a rebase or merge stopped part-way, nil when there is
+	// none.
+	Operation *GitOperation `json:"operation,omitempty"`
+	// Blocked maps each action the repo's state blocks to the reason, which
+	// the agent also refuses the action for.
+	Blocked map[string]string `json:"blocked,omitempty"`
+	// Busy is work holding the repo, nil when there is none.
+	Busy *GitBusy `json:"busy,omitempty"`
+}
+
+// GitBusy is work holding a workspace repo: one of devpad's git actions,
+// or git run outside them, such as a rebase in a terminal.
+type GitBusy struct {
+	Action   string     `json:"action"`
+	Terminal bool       `json:"terminal,omitempty"`
+	Since    *time.Time `json:"since,omitempty"`
+}
+
+// GitOperation is a rebase or merge that has stopped part-way, usually on a
+// conflict. The workspace reports it, so it is fit only for showing.
+type GitOperation struct {
+	// Kind is "rebase" or "merge".
+	Kind string `json:"kind"`
+	// Branch is the branch being rebased, since HEAD is detached meanwhile.
+	Branch string `json:"branch,omitempty"`
+	// Step is the commit a rebase stopped at, counting from 1, of Total.
+	Step  int `json:"step,omitempty"`
+	Total int `json:"total,omitempty"`
 }
 
 // GitFileStatus represents a single file in git status.
@@ -692,6 +720,9 @@ type GitActionRequest struct {
 	Host        string   `json:"host,omitempty"`
 	KeyType     string   `json:"keyType,omitempty"`
 	Fingerprint string   `json:"fingerprint,omitempty"`
+	// Force stages conflicted files that still hold conflict markers,
+	// once the user has confirmed it.
+	Force bool `json:"force,omitempty"`
 }
 
 // GitSSHHostKeyPrompt describes an SSH host key that needs user approval.
@@ -702,11 +733,27 @@ type GitSSHHostKeyPrompt struct {
 	RawOutput   string `json:"rawOutput,omitempty"`
 }
 
-// GitActionResult represents the result of a git action.
+// GitActionResult represents the result of a git action. The workspace
+// reports what the action did, worked out from its repo before and after
+// (Outcome, Reason, the heads, ReloadFiles), so it is fit only for showing;
+// Output is git's own text. An agent older than outcomes sends only
+// Success, Output, Error and SSHHostKey.
 type GitActionResult struct {
-	Success    bool                 `json:"success"`
-	Output     string               `json:"output"`
-	Error      string               `json:"error,omitempty"`
+	Success bool `json:"success"`
+	// Outcome is "done", "unchanged", "stopped", "refused" or "failed".
+	Outcome string `json:"outcome,omitempty"`
+	// Reason says why an action was refused or failed, when known.
+	Reason      string        `json:"reason,omitempty"`
+	Output      string        `json:"output"`
+	Error       string        `json:"error,omitempty"`
+	HeadBefore  string        `json:"headBefore,omitempty"`
+	HeadAfter   string        `json:"headAfter,omitempty"`
+	ReloadFiles bool          `json:"reloadFiles,omitempty"`
+	Operation   *GitOperation `json:"operation,omitempty"`
+	Commit      string        `json:"commit,omitempty"`
+	// Paths are the files the outcome is about: those Stage all left out
+	// because they conflict, or those a conflict_markers refusal names.
+	Paths      []string             `json:"paths,omitempty"`
 	SSHHostKey *GitSSHHostKeyPrompt `json:"sshHostKey,omitempty"`
 }
 

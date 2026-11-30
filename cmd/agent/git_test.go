@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -114,6 +116,16 @@ func TestParseGitStatusOutput(t *testing.T) {
 			expected: []gitStatusEntry{
 				{Path: "newfile.go", StatusCode: "AD", Status: "added", Staged: true},
 				{Path: "newfile.go", StatusCode: "AD", Status: "deleted", Staged: false},
+			},
+		},
+		{
+			name:  "conflicted paths are one unstaged entry each",
+			input: "UU both.go\nAA added.go\nDU gone.go\nUD kept.go\n",
+			expected: []gitStatusEntry{
+				{Path: "both.go", StatusCode: "UU", Status: "conflicted", Staged: false},
+				{Path: "added.go", StatusCode: "AA", Status: "conflicted", Staged: false},
+				{Path: "gone.go", StatusCode: "DU", Status: "conflicted", Staged: false},
+				{Path: "kept.go", StatusCode: "UD", Status: "conflicted", Staged: false},
 			},
 		},
 	}
@@ -648,9 +660,10 @@ func TestDeleteBranchAsksBeforeLosingUnmergedCommits(t *testing.T) {
 		return rec.Code, res
 	}
 
-	// The IDE recognises this output and offers to delete the branch anyway.
+	// The IDE offers to delete the branch anyway. Older IDEs recognise git's
+	// output for that, so it is kept.
 	if code, res := action(`{"action":"delete-branch","branch":"feature"}`); code != http.StatusOK || res["success"] != false ||
-		!strings.Contains(res["output"].(string), "not fully merged") {
+		res["outcome"] != outcomeFailed || res["reason"] != reasonNotFullyMerged || !strings.Contains(res["output"].(string), "not fully merged") {
 		t.Fatalf("delete-branch of an unmerged branch: %d %v", code, res)
 	}
 	runGit(t, repo, "rev-parse", "--verify", "refs/heads/feature")
@@ -664,5 +677,176 @@ func TestDeleteBranchAsksBeforeLosingUnmergedCommits(t *testing.T) {
 	}
 	if got := runGit(t, repo, "branch", "--list", "feature"); got != "" {
 		t.Fatalf("feature still exists: %q", got)
+	}
+}
+
+// conflictingRepo makes a repo checked out on feature, whose two commits
+// change a.txt, which main's newer commit conflicts with, and add b.txt.
+func conflictingRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	runGit(t, repo, "config", "user.name", "test")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	commitFile(t, repo, "a.txt", "base\n")
+	runGit(t, repo, "checkout", "-q", "-b", "feature")
+	commitFile(t, repo, "a.txt", "feature\n")
+	commitFile(t, repo, "b.txt", "b\n")
+	runGit(t, repo, "checkout", "-q", "main")
+	commitFile(t, repo, "a.txt", "main\n")
+	runGit(t, repo, "checkout", "-q", "feature")
+	withWorkspaceRoot(t, repo)
+	return repo
+}
+
+func postGitAction(t *testing.T, body string) map[string]any {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	handleGitAction(rec, httptest.NewRequest(http.MethodPost, "/api/git/action", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s: status %d: %s", body, rec.Code, rec.Body)
+	}
+	var res map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decoding %s: %v", rec.Body, err)
+	}
+	return res
+}
+
+type testGitStatus struct {
+	Branch    string            `json:"branch"`
+	Files     []gitStatusEntry  `json:"files"`
+	Operation *gitOperation     `json:"operation"`
+	Blocked   map[string]string `json:"blocked"`
+	Busy      *gitBusy          `json:"busy"`
+}
+
+func readGitStatus(t *testing.T) testGitStatus {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	handleGitStatus(rec, httptest.NewRequest(http.MethodGet, "/api/git/status", nil))
+	var st testGitStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decoding status %s: %v", rec.Body, err)
+	}
+	return st
+}
+
+func TestRebaseStopsOnAConflictUntilContinued(t *testing.T) {
+	repo := conflictingRepo(t)
+	mainTip := runGit(t, repo, "rev-parse", "main")
+
+	if res := postGitAction(t, `{"action":"rebase","branch":"main"}`); res["success"] != false || res["outcome"] != outcomeStopped || res["reloadFiles"] != true {
+		t.Fatalf("rebase onto a conflicting main: %v", res)
+	}
+	st := readGitStatus(t)
+	if want := (gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2}); st.Operation == nil || *st.Operation != want {
+		t.Fatalf("operation = %+v, want %+v", st.Operation, want)
+	}
+	if want := []gitStatusEntry{{Path: "a.txt", StatusCode: "UU", Status: "conflicted"}}; len(st.Files) != 1 || st.Files[0] != want[0] {
+		t.Fatalf("files = %+v, want %+v", st.Files, want)
+	}
+	// Picking the conflicted file shows its markers against HEAD.
+	if diff, err := gitWorkingFileDiff(context.Background(), "a.txt", false); err != nil || diff.OldContent != "main\n" || !strings.Contains(diff.NewContent, "<<<<<<<") {
+		t.Fatalf("diff of the conflicted file: %+v, %v", diff, err)
+	}
+
+	// Nothing goes on while a path is still unmerged.
+	if res := postGitAction(t, `{"action":"rebase-continue"}`); res["outcome"] != outcomeRefused || res["reason"] != reasonConflictsUnresolved {
+		t.Fatalf("rebase-continue with a conflict left: %v", res)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("both\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := postGitAction(t, `{"action":"stage","files":["a.txt"]}`); res["success"] != true {
+		t.Fatalf("stage: %v", res)
+	}
+	if res := postGitAction(t, `{"action":"rebase-continue"}`); res["success"] != true || res["outcome"] != outcomeDone {
+		t.Fatalf("rebase-continue: %v", res)
+	}
+
+	st = readGitStatus(t)
+	if st.Operation != nil || st.Branch != "feature" || len(st.Files) != 0 {
+		t.Fatalf("after the rebase: %+v", st)
+	}
+	if got := runGit(t, repo, "rev-parse", "feature~2"); got != mainTip {
+		t.Fatalf("feature~2 = %s, want main's tip %s", got, mainTip)
+	}
+	if got := runGit(t, repo, "show", "feature:a.txt"); got != "both" {
+		t.Fatalf("a.txt = %q, want the resolution", got)
+	}
+	// Continuing keeps the commit's own message.
+	if got := runGit(t, repo, "log", "-1", "--format=%s", "feature~1"); got != "add a.txt" {
+		t.Fatalf("message = %q", got)
+	}
+}
+
+func TestRebaseAbortAndSkip(t *testing.T) {
+	t.Run("abort puts the branch back", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		before := runGit(t, repo, "rev-parse", "feature")
+		postGitAction(t, `{"action":"rebase","branch":"main"}`)
+		if res := postGitAction(t, `{"action":"rebase-abort"}`); res["outcome"] != outcomeDone || res["reloadFiles"] != true {
+			t.Fatalf("rebase-abort: %v", res)
+		}
+		if st := readGitStatus(t); st.Operation != nil || st.Branch != "feature" {
+			t.Fatalf("after aborting: %+v", st)
+		}
+		if got := runGit(t, repo, "rev-parse", "feature"); got != before {
+			t.Fatalf("feature = %s, want %s", got, before)
+		}
+	})
+
+	t.Run("skip leaves the conflicting commit out", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		mainTip := runGit(t, repo, "rev-parse", "main")
+		postGitAction(t, `{"action":"rebase","branch":"main"}`)
+		if res := postGitAction(t, `{"action":"rebase-skip"}`); res["success"] != true {
+			t.Fatalf("rebase-skip: %v", res)
+		}
+		if st := readGitStatus(t); st.Operation != nil {
+			t.Fatalf("after skipping: %+v", st)
+		}
+		if got := runGit(t, repo, "rev-parse", "feature~1"); got != mainTip {
+			t.Fatalf("feature~1 = %s, want main's tip %s", got, mainTip)
+		}
+		if got := runGit(t, repo, "show", "feature:a.txt"); got != "main" {
+			t.Fatalf("a.txt = %q, want main's", got)
+		}
+	})
+}
+
+func TestRebaseOfABranchAlreadyOnTop(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	commitFile(t, repo, "a.txt", "a\n")
+	runGit(t, repo, "checkout", "-q", "-b", "feature")
+	commitFile(t, repo, "b.txt", "b\n")
+	withWorkspaceRoot(t, repo)
+
+	if res := postGitAction(t, `{"action":"rebase","branch":"main"}`); res["success"] != true || res["outcome"] != outcomeUnchanged || res["reloadFiles"] != false {
+		t.Fatalf("rebase onto an ancestor: %v", res)
+	}
+}
+
+func TestMergeInProgressCanBeAborted(t *testing.T) {
+	repo := conflictingRepo(t)
+	before := runGit(t, repo, "rev-parse", "feature")
+
+	if res := postGitAction(t, `{"action":"merge","branch":"main"}`); res["success"] != false {
+		t.Fatalf("merging a conflicting main: %v", res)
+	}
+	st := readGitStatus(t)
+	if st.Operation == nil || *st.Operation != (gitOperation{Kind: "merge"}) || st.Branch != "feature" {
+		t.Fatalf("during the merge: %+v", st)
+	}
+	if res := postGitAction(t, `{"action":"merge-abort"}`); res["outcome"] != outcomeDone || res["reloadFiles"] != true {
+		t.Fatalf("merge-abort: %v", res)
+	}
+	if st := readGitStatus(t); st.Operation != nil || len(st.Files) != 0 {
+		t.Fatalf("after aborting: %+v", st)
+	}
+	if got := runGit(t, repo, "rev-parse", "feature"); got != before {
+		t.Fatalf("feature = %s, want %s", got, before)
 	}
 }

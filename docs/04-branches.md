@@ -37,6 +37,14 @@ When a branch with an open merge request is published, the merge request moves t
 
 `git push origin` is refused: `origin` is a read-only view of the upstream. `git push devpad :<branch>` is refused too: branches are deleted in the Branches dialog.
 
+## Conflicts {#conflicts}
+
+When a merge stops on a conflict, whether you started it from **Update from &lt;base&gt;**, the branch picker or the terminal, each conflicted file is listed once under **Changes**, marked **!**. Resolve it in the editor, then stage it to mark it resolved. Devpad won't stage a file that still has conflict markers (lines starting `<<<<<<<` or `>>>>>>>`), and **Stage all** and **Commit all** leave conflicted files out, so nothing is committed until each one is resolved. Commit to finish the merge, or run `git merge --abort` to put your branch back.
+
+Until the merge is finished or aborted, devpad won't switch branches, start a new branch, merge, pull or push: each would leave the merge half done.
+
+Devpad also runs one git action at a time in your workspace, and waits on a rebase, merge, cherry-pick, revert, `am` or pull running in a terminal: until it finishes, an action that would change your files is refused, and you can try again.
+
 ## Deleting branches {#deleting-branches}
 
 Only you delete branches, from the **Branches** dialog: the bin beside a branch under **Other branches**, then **Delete**, deletes it at once, without Save. A branch can't be deleted while it's:
