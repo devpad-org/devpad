@@ -58,28 +58,70 @@ type gitBusy struct {
 	Since *time.Time `json:"since,omitempty"`
 }
 
-var gitWrites struct {
+var gitWrites = struct {
 	mu      sync.Mutex
 	running *gitBusy
+	// freed is closed, and replaced, each time the lock is released.
+	freed chan struct{}
+}{freed: make(chan struct{})}
+
+// quickGitActions write only the index, the files they name or, for a
+// commit, HEAD's branch, and finish in moments. Each waits up to
+// gitLockWait for another of them, so staging one file after another never
+// trips over the last; none waits behind work that changes what it acts
+// on, such as a checkout or a rebase.
+var quickGitActions = map[string]bool{
+	"stage":   true,
+	"unstage": true,
+	"discard": true,
+	"commit":  true,
 }
 
+var gitLockWait = 10 * time.Second
+
 // lockGitWrites claims the workspace repo for action, or reports the work
-// that already holds it. A second action is refused, never queued: an
-// Abort queued behind a rebase would run after the rebase it meant to stop.
-func lockGitWrites(action string) (unlock func(), held *gitBusy) {
-	gitWrites.mu.Lock()
-	defer gitWrites.mu.Unlock()
-	if gitWrites.running != nil {
-		b := *gitWrites.running
-		return nil, &b
-	}
-	now := time.Now().UTC()
-	gitWrites.running = &gitBusy{Action: action, Since: &now}
-	return func() {
+// that already holds it. A quick action waits for another quick one, until
+// gitLockWait or ctx ends; anything else is refused, never queued: an Abort
+// queued behind a rebase would run after the rebase it meant to stop. The
+// returned unlock may be called more than once.
+func lockGitWrites(ctx context.Context, action string) (unlock func(), held *gitBusy) {
+	var timeout <-chan time.Time
+	for {
 		gitWrites.mu.Lock()
-		gitWrites.running = nil
+		if gitWrites.running == nil {
+			now := time.Now().UTC()
+			gitWrites.running = &gitBusy{Action: action, Since: &now}
+			gitWrites.mu.Unlock()
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					gitWrites.mu.Lock()
+					gitWrites.running = nil
+					close(gitWrites.freed)
+					gitWrites.freed = make(chan struct{})
+					gitWrites.mu.Unlock()
+				})
+			}, nil
+		}
+		b := *gitWrites.running
+		freed := gitWrites.freed
 		gitWrites.mu.Unlock()
-	}, nil
+		if !quickGitActions[action] || !quickGitActions[b.Action] {
+			return nil, &b
+		}
+		if timeout == nil {
+			t := time.NewTimer(gitLockWait)
+			defer t.Stop()
+			timeout = t.C
+		}
+		select {
+		case <-freed:
+		case <-timeout:
+			return nil, &b
+		case <-ctx.Done():
+			return nil, &b
+		}
+	}
 }
 
 // currentGitBusy reports what holds the workspace repo, or nil. It never
@@ -206,6 +248,10 @@ func blockedActions(st gitRepoState) map[string]string {
 	if op == nil || op.Kind != "merge" {
 		blocked["merge-abort"] = reasonNoOperation
 	}
+	if st.Dirty {
+		// Git refuses to rebase over tracked changes, staged or not.
+		blocked["rebase"] = reasonDirtyWorktree
+	}
 	if len(st.Conflicted) > 0 {
 		// A conflicted file is resolved by staging it; until then git
 		// can't commit, nor go on with a rebase.
@@ -260,25 +306,31 @@ func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
 // gitWriteRoute runs a repo route that writes the workspace repo's HEAD,
 // index or work tree under the same lock and guard as the git actions,
 // such as switching to a project branch, refusing it with 409 otherwise.
+// A refusal carries its reason, so the host can tell busy, which is worth
+// trying again, from the route's own 409s, which are not.
 func gitWriteRoute(action string, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		unlock, held := lockGitWrites(action)
+		unlock, held := lockGitWrites(r.Context(), action)
 		if held != nil {
-			writeErr(w, http.StatusConflict, refusalText(reasonBusy, gitRepoState{}, held))
+			writeRefusal(w, reasonBusy, refusalText(reasonBusy, gitRepoState{}, held))
 			return
 		}
 		defer unlock()
 		if busy := terminalGitOperation(); busy != nil {
-			writeErr(w, http.StatusConflict, refusalText(reasonBusy, gitRepoState{}, busy))
+			writeRefusal(w, reasonBusy, refusalText(reasonBusy, gitRepoState{}, busy))
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), gitTimeout)
 		st := readGitRepoState(ctx)
 		cancel()
 		if reason := blockedActions(st)[action]; reason != "" {
-			writeErr(w, http.StatusConflict, refusalText(reason, st, nil))
+			writeRefusal(w, reason, refusalText(reason, st, nil))
 			return
 		}
 		h(w, r)
 	}
+}
+
+func writeRefusal(w http.ResponseWriter, reason, message string) {
+	writeJSON(w, http.StatusConflict, map[string]string{"error": message, "reason": reason})
 }

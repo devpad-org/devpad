@@ -480,7 +480,8 @@ func (s *service) undoConversion(ctx context.Context, p *Project, conv *Conversi
 // The caller holds the workspace's conversion mark. It reports whether that
 // is settled: removed, never made, or left in place because it changed
 // since devpad made it or the workspace is no longer standalone. False means
-// it could not be tried, so the caller keeps what it needs to retry.
+// it could not be tried, such as while other git work held the repo, so the
+// caller keeps what it needs to retry.
 func (s *service) undoInit(ctx context.Context, conv *Conversion) bool {
 	if conv.InitSHA == "" {
 		return true
@@ -490,6 +491,9 @@ func (s *service) undoInit(ctx context.Context, conv *Conversion) bool {
 	switch {
 	case err == nil:
 		return true
+	case errors.As(err, &agentErr) && agentErr.Busy():
+		log.Printf("workspace %d: the repo made for a failed conversion is busy; removing it later: %s", conv.WorkspaceID, agentErr.Message)
+		return false
 	case errors.As(err, &agentErr) && agentErr.StatusCode == http.StatusConflict:
 		log.Printf("workspace %d: the repo made for a failed conversion changed since; it was left in place", conv.WorkspaceID)
 		return true

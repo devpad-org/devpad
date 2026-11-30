@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -56,6 +57,10 @@ func TestBlockedActions(t *testing.T) {
 	}{
 		{"nothing in progress", gitRepoState{}, map[string]string{
 			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no, "merge-abort": no,
+		}},
+		{"tracked changes", gitRepoState{Dirty: true}, map[string]string{
+			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no, "merge-abort": no,
+			"rebase": reasonDirtyWorktree,
 		}},
 		{"rebase stopped at an edit", gitRepoState{Operation: rebase}, map[string]string{
 			"merge-abort": no, "commit": op,
@@ -177,6 +182,9 @@ func TestGitActionOutcomes(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("changed\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		if st := readGitStatus(t); st.Blocked["rebase"] != reasonDirtyWorktree {
+			t.Fatalf("status doesn't say rebase is blocked: %v", st.Blocked)
+		}
 		res := doGitAction(t, `{"action":"rebase","branch":"main"}`)
 		if res.Outcome != outcomeRefused || res.Reason != reasonDirtyWorktree || res.Error == "" {
 			t.Fatalf("rebase: %+v", res)
@@ -257,10 +265,12 @@ func TestGitActionsRefusedWhileBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	unlock, held := lockGitWrites("rebase")
+	unlock, held := lockGitWrites(context.Background(), "rebase")
 	if held != nil {
 		t.Fatalf("lock held by %+v", held)
 	}
+	// A failure below must not leave every later test refused as busy.
+	t.Cleanup(unlock)
 	res := doGitAction(t, `{"action":"stage","files":["a.txt"]}`)
 	if res.Outcome != outcomeRefused || res.Reason != reasonBusy || !strings.Contains(res.Error, "rebase") {
 		t.Fatalf("stage while busy: %+v", res)
@@ -279,6 +289,148 @@ func TestGitActionsRefusedWhileBusy(t *testing.T) {
 	}
 	if res := doGitAction(t, `{"action":"stage","files":["a.txt"]}`); res.Outcome != outcomeDone {
 		t.Fatalf("stage once free: %+v", res)
+	}
+}
+
+// gitActionAsync runs a git action in the background, for an action that
+// waits on the lock.
+func gitActionAsync(body string) <-chan *httptest.ResponseRecorder {
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		handleGitAction(rec, httptest.NewRequest(http.MethodPost, "/api/git/action", strings.NewReader(body)))
+		done <- rec
+	}()
+	return done
+}
+
+func decodeGitResult(t *testing.T, rec *httptest.ResponseRecorder) gitActionResult {
+	t.Helper()
+	var res gitActionResult
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decoding %s: %v", rec.Body, err)
+	}
+	return res
+}
+
+// Staging one file and then another before the first has finished queues
+// the second, rather than refusing it; nothing else queues.
+func TestQuickGitActionsWaitForEachOther(t *testing.T) {
+	repo := branchedRepo(t)
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait := gitLockWait
+	t.Cleanup(func() { gitLockWait = wait })
+
+	t.Run("a stage waits for a stage", func(t *testing.T) {
+		gitLockWait = 10 * time.Second
+		unlock, _ := lockGitWrites(context.Background(), "stage")
+		t.Cleanup(unlock)
+		done := gitActionAsync(`{"action":"stage","files":["b.txt"]}`)
+		select {
+		case rec := <-done:
+			t.Fatalf("didn't wait: %s", rec.Body)
+		case <-time.After(100 * time.Millisecond):
+		}
+		unlock()
+		if res := decodeGitResult(t, <-done); res.Outcome != outcomeDone {
+			t.Fatalf("stage after the wait: %+v", res)
+		}
+	})
+
+	t.Run("only for so long", func(t *testing.T) {
+		gitLockWait = 50 * time.Millisecond
+		unlock, _ := lockGitWrites(context.Background(), "commit")
+		t.Cleanup(unlock)
+		if res := doGitAction(t, `{"action":"unstage","files":["b.txt"]}`); res.Outcome != outcomeRefused || res.Reason != reasonBusy {
+			t.Fatalf("unstage behind a commit that doesn't end: %+v", res)
+		}
+	})
+
+	for _, tc := range []struct{ holder, body string }{
+		{"checkout", `{"action":"stage","files":["a.txt"]}`},
+		{"stage", `{"action":"rebase-abort"}`},
+		{"stage", `{"action":"checkout","branch":"main"}`},
+	} {
+		t.Run(tc.body+" never waits for "+tc.holder, func(t *testing.T) {
+			gitLockWait = 10 * time.Second
+			unlock, _ := lockGitWrites(context.Background(), tc.holder)
+			t.Cleanup(unlock)
+			start := time.Now()
+			res := doGitAction(t, tc.body)
+			if res.Outcome != outcomeRefused || res.Reason != reasonBusy || time.Since(start) > 5*time.Second {
+				t.Fatalf("after %v: %+v", time.Since(start), res)
+			}
+		})
+	}
+}
+
+// Unstage all once ran git reset with no paths, which ended a merge in
+// progress and turned each conflict into an ordinary change, markers and
+// all, for the next commit.
+func TestUnstageAllKeepsAMergeInProgress(t *testing.T) {
+	repo := conflictingRepo(t)
+	runGit(t, repo, "checkout", "-q", "main")
+	commitFile(t, repo, "c.txt", "c\n")
+	runGit(t, repo, "checkout", "-q", "feature")
+	if res := doGitAction(t, `{"action":"merge","branch":"main"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("merge: %+v", res)
+	}
+
+	if res := doGitAction(t, `{"action":"unstage"}`); res.Outcome != outcomeDone {
+		t.Fatalf("unstage all: %+v", res)
+	}
+	runGit(t, repo, "rev-parse", "--verify", "MERGE_HEAD")
+	if got := runGit(t, repo, "status", "--porcelain"); got != "UU a.txt\n?? c.txt" {
+		t.Fatalf("after unstage all:\n%s", got)
+	}
+
+	res := doGitAction(t, `{"action":"unstage","files":["a.txt"]}`)
+	if res.Outcome != outcomeRefused || res.Reason != reasonConflictsUnresolved || !reflect.DeepEqual(res.Paths, []string{"a.txt"}) {
+		t.Fatalf("unstage a conflicted file: %+v", res)
+	}
+	if got := runGit(t, repo, "status", "--porcelain", "--", "a.txt"); got != "UU a.txt" {
+		t.Fatalf("a.txt after the refusal: %s", got)
+	}
+}
+
+// Without -z, git status quotes a path with a space in it, which then
+// matched neither Stage all's exclude nor the file on disk, so Stage all
+// staged its conflict markers.
+func TestStageAllLeavesAConflictedFileWithASpace(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	commitFile(t, repo, "my file.txt", "base\n")
+	runGit(t, repo, "checkout", "-q", "-b", "feature")
+	commitFile(t, repo, "my file.txt", "feature\n")
+	runGit(t, repo, "checkout", "-q", "main")
+	commitFile(t, repo, "my file.txt", "main\n")
+	runGit(t, repo, "checkout", "-q", "feature")
+	withWorkspaceRoot(t, repo)
+	if res := doGitAction(t, `{"action":"merge","branch":"main"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("merge: %+v", res)
+	}
+
+	st := readGitStatus(t)
+	if want := (gitStatusEntry{Path: "my file.txt", StatusCode: "UU", Status: "conflicted"}); len(st.Files) != 1 || st.Files[0] != want {
+		t.Fatalf("status files: %+v", st.Files)
+	}
+	res := doGitAction(t, `{"action":"stage"}`)
+	if res.Outcome != outcomeDone || !reflect.DeepEqual(res.Paths, []string{"my file.txt"}) {
+		t.Fatalf("stage all: %+v", res)
+	}
+	if got := runGit(t, repo, "status", "--porcelain"); got != `UU "my file.txt"` {
+		t.Fatalf("after stage all: %s", got)
+	}
+	res = doGitAction(t, `{"action":"stage","files":["my file.txt"]}`)
+	if res.Outcome != outcomeRefused || res.Reason != reasonConflictMarkers {
+		t.Fatalf("stage with markers: %+v", res)
 	}
 }
 
@@ -402,26 +554,32 @@ func TestRepoCheckoutRefusedWhileTheRepoIsHeld(t *testing.T) {
 		called = true
 		w.WriteHeader(http.StatusOK)
 	})
-	post := func() int {
+	// post answers the route's status and, for a refusal, its reason, which
+	// tells the host whether it is worth trying again.
+	post := func() (int, string) {
 		rec := httptest.NewRecorder()
 		route(rec, httptest.NewRequest(http.MethodPost, "/api/repo/checkout?branch=main", nil))
-		return rec.Code
+		var refused struct{ Reason string }
+		_ = json.Unmarshal(rec.Body.Bytes(), &refused)
+		return rec.Code, refused.Reason
 	}
 
 	conflictingRepo(t)
 	doGitAction(t, `{"action":"merge","branch":"main"}`)
-	if code := post(); code != http.StatusConflict || called {
-		t.Fatalf("checkout during a merge: %d, called %v", code, called)
+	if code, reason := post(); code != http.StatusConflict || reason != reasonOperationInProgress || called {
+		t.Fatalf("checkout during a merge: %d %s, called %v", code, reason, called)
 	}
 	doGitAction(t, `{"action":"merge-abort"}`)
 
-	unlock, _ := lockGitWrites("commit")
-	if code := post(); code != http.StatusConflict || called {
-		t.Fatalf("checkout while busy: %d, called %v", code, called)
+	// A commit is quick, but a checkout never waits on one.
+	unlock, _ := lockGitWrites(context.Background(), "commit")
+	t.Cleanup(unlock)
+	if code, reason := post(); code != http.StatusConflict || reason != reasonBusy || called {
+		t.Fatalf("checkout while busy: %d %s, called %v", code, reason, called)
 	}
 	unlock()
 
-	if code := post(); code != http.StatusOK || !called {
+	if code, _ := post(); code != http.StatusOK || !called {
 		t.Fatalf("checkout: %d, called %v", code, called)
 	}
 }
@@ -517,7 +675,8 @@ func assertSamePaths(t *testing.T, what string, sent, passed []byte) {
 func TestHostTypesKeepEveryGitField(t *testing.T) {
 	conflictingRepo(t)
 	doGitAction(t, `{"action":"rebase","branch":"main"}`)
-	unlock, _ := lockGitWrites("rebase-continue")
+	unlock, _ := lockGitWrites(context.Background(), "rebase-continue")
+	t.Cleanup(unlock)
 	rec := httptest.NewRecorder()
 	handleGitStatus(rec, httptest.NewRequest(http.MethodGet, "/api/git/status", nil))
 	unlock()

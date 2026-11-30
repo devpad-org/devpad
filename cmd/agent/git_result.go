@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -50,7 +51,8 @@ type gitActionResult struct {
 	// Commit is the commit a commit action made.
 	Commit string `json:"commit,omitempty"`
 	// Paths are the files the outcome is about: those Stage all left out
-	// because they conflict, or those a conflict_markers refusal names.
+	// because they conflict, or those a conflict_markers refusal, or an
+	// unstage refused for conflicts_unresolved, names.
 	Paths      []string          `json:"paths,omitempty"`
 	SSHHostKey *sshHostKeyPrompt `json:"sshHostKey,omitempty"`
 }
@@ -86,8 +88,19 @@ type repoSnapshot struct {
 	op              *gitOperation
 }
 
-func readRepoSnapshot(ctx context.Context) repoSnapshot {
-	var s repoSnapshot
+// indexActions write only the index, or the files they name: none moves
+// HEAD or starts or ends a rebase or merge, so HEAD and the operation in
+// progress are not read again after one.
+var indexActions = map[string]bool{
+	"stage":   true,
+	"unstage": true,
+	"discard": true,
+}
+
+// readRepoSnapshot reads HEAD, with op the operation in progress, already
+// read.
+func readRepoSnapshot(ctx context.Context, op *gitOperation) repoSnapshot {
+	s := repoSnapshot{op: op}
 	if out, err := gitOutput(ctx, "symbolic-ref", "--quiet", "HEAD"); err == nil {
 		s.ref = strings.TrimSpace(out)
 	}
@@ -97,7 +110,6 @@ func readRepoSnapshot(ctx context.Context) repoSnapshot {
 	if out, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{tree}"); err == nil {
 		s.tree = strings.TrimSpace(out)
 	}
-	s.op = gitOperationInProgress(ctx)
 	return s
 }
 
@@ -127,7 +139,7 @@ func refusal(reason string, st gitRepoState, busy *gitBusy) *gitActionResult {
 // error, for a 400.
 func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (*gitActionResult, error) {
 	if gitWriteActions[req.Action] {
-		unlock, held := lockGitWrites(req.Action)
+		unlock, held := lockGitWrites(ctx, req.Action)
 		if held != nil {
 			return refusal(reasonBusy, gitRepoState{}, held), nil
 		}
@@ -137,14 +149,15 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 		}
 	}
 
-	st := readGitRepoState(ctx)
+	op := gitOperationInProgress(ctx)
+	st := repoStateOf(op, parseGitStatus(ctx))
 	if reason := blockedActions(st)[req.Action]; reason != "" {
 		return refusal(reason, st, nil), nil
 	}
 	if res := checkPreconditions(req, st); res != nil {
 		return res, nil
 	}
-	if req.Action == "stage" && len(req.Files) == 0 {
+	if len(req.Files) == 0 {
 		req.unmerged = st.Conflicted
 	}
 
@@ -153,7 +166,7 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 		return plainResult(ctx, req, out, err)
 	}
 
-	before := readRepoSnapshot(ctx)
+	before := readRepoSnapshot(ctx, op)
 	out, err := fn(ctx, req)
 	var actionErr *gitActionError
 	if errors.As(err, &actionErr) {
@@ -163,7 +176,10 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	// behind still has to be read.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
 	defer cancel()
-	after := readRepoSnapshot(ctx)
+	after := before
+	if !indexActions[req.Action] {
+		after = readRepoSnapshot(ctx, gitOperationInProgress(ctx))
+	}
 
 	res := &gitActionResult{
 		Success:    err == nil,
@@ -236,10 +252,19 @@ func failureReason(ctx context.Context, req gitActionRequest, out string, res *g
 // complaint.
 func checkPreconditions(req gitActionRequest, st gitRepoState) *gitActionResult {
 	switch req.Action {
-	case "rebase":
-		// Git refuses to rebase over tracked changes, staged or not.
-		if st.Dirty {
-			return refusal(reasonDirtyWorktree, st, nil)
+	case "unstage":
+		// A conflicted file isn't staged: resetting it to HEAD would throw
+		// its conflict away, leaving its markers as an ordinary change.
+		var conflicted []string
+		for _, p := range req.Files {
+			if slices.Contains(st.Conflicted, p) {
+				conflicted = append(conflicted, p)
+			}
+		}
+		if len(conflicted) > 0 {
+			res := refusal(reasonConflictsUnresolved, st, nil)
+			res.Paths = conflicted
+			return res
 		}
 	case "stage":
 		// Staging a conflicted file marks it resolved, so one still

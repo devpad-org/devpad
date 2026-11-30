@@ -24,35 +24,35 @@ func TestParseGitStatusOutput(t *testing.T) {
 		},
 		{
 			name:  "untracked file",
-			input: "?? newfile.txt\n",
+			input: "?? newfile.txt\x00",
 			expected: []gitStatusEntry{
 				{Path: "newfile.txt", StatusCode: "??", Status: "untracked", Staged: false},
 			},
 		},
 		{
 			name:  "staged new file",
-			input: "A  main.go\n",
+			input: "A  main.go\x00",
 			expected: []gitStatusEntry{
 				{Path: "main.go", StatusCode: "A ", Status: "added", Staged: true},
 			},
 		},
 		{
 			name:  "unstaged modification",
-			input: " M readme.md\n",
+			input: " M readme.md\x00",
 			expected: []gitStatusEntry{
 				{Path: "readme.md", StatusCode: " M", Status: "modified", Staged: false},
 			},
 		},
 		{
 			name:  "staged modification",
-			input: "M  readme.md\n",
+			input: "M  readme.md\x00",
 			expected: []gitStatusEntry{
 				{Path: "readme.md", StatusCode: "M ", Status: "modified", Staged: true},
 			},
 		},
 		{
 			name:  "dual-status MM emits two entries",
-			input: "MM readme.md\n",
+			input: "MM readme.md\x00",
 			expected: []gitStatusEntry{
 				{Path: "readme.md", StatusCode: "MM", Status: "modified", Staged: true},
 				{Path: "readme.md", StatusCode: "MM", Status: "modified", Staged: false},
@@ -60,7 +60,7 @@ func TestParseGitStatusOutput(t *testing.T) {
 		},
 		{
 			name:  "staged add then modified in worktree (AM)",
-			input: "AM newfile.go\n",
+			input: "AM newfile.go\x00",
 			expected: []gitStatusEntry{
 				{Path: "newfile.go", StatusCode: "AM", Status: "added", Staged: true},
 				{Path: "newfile.go", StatusCode: "AM", Status: "modified", Staged: false},
@@ -68,39 +68,39 @@ func TestParseGitStatusOutput(t *testing.T) {
 		},
 		{
 			name:  "staged deletion",
-			input: "D  old.go\n",
+			input: "D  old.go\x00",
 			expected: []gitStatusEntry{
 				{Path: "old.go", StatusCode: "D ", Status: "deleted", Staged: true},
 			},
 		},
 		{
 			name:  "unstaged deletion",
-			input: " D old.go\n",
+			input: " D old.go\x00",
 			expected: []gitStatusEntry{
 				{Path: "old.go", StatusCode: " D", Status: "deleted", Staged: false},
 			},
 		},
 		{
 			name:  "renamed file",
-			input: "R  old.go -> new.go\n",
+			input: "R  new.go\x00old.go\x00",
 			expected: []gitStatusEntry{
 				{Path: "new.go", StatusCode: "R ", Status: "renamed", Staged: true},
 			},
 		},
 		{
 			name:  "ignored file",
-			input: "!! vendor/lib.so\n",
+			input: "!! vendor/lib.so\x00",
 			expected: []gitStatusEntry{
 				{Path: "vendor/lib.so", StatusCode: "!!", Status: "ignored", Staged: false},
 			},
 		},
 		{
 			name: "multiple files mixed statuses",
-			input: "M  staged.go\n" +
-				" M unstaged.go\n" +
-				"MM both.go\n" +
-				"?? new.txt\n" +
-				"A  added.go\n",
+			input: "M  staged.go\x00" +
+				" M unstaged.go\x00" +
+				"MM both.go\x00" +
+				"?? new.txt\x00" +
+				"A  added.go\x00",
 			expected: []gitStatusEntry{
 				{Path: "staged.go", StatusCode: "M ", Status: "modified", Staged: true},
 				{Path: "unstaged.go", StatusCode: " M", Status: "modified", Staged: false},
@@ -112,7 +112,7 @@ func TestParseGitStatusOutput(t *testing.T) {
 		},
 		{
 			name:  "staged add then deleted in worktree (AD)",
-			input: "AD newfile.go\n",
+			input: "AD newfile.go\x00",
 			expected: []gitStatusEntry{
 				{Path: "newfile.go", StatusCode: "AD", Status: "added", Staged: true},
 				{Path: "newfile.go", StatusCode: "AD", Status: "deleted", Staged: false},
@@ -120,12 +120,39 @@ func TestParseGitStatusOutput(t *testing.T) {
 		},
 		{
 			name:  "conflicted paths are one unstaged entry each",
-			input: "UU both.go\nAA added.go\nDU gone.go\nUD kept.go\n",
+			input: "UU both.go\x00AA added.go\x00DU gone.go\x00UD kept.go\x00",
 			expected: []gitStatusEntry{
 				{Path: "both.go", StatusCode: "UU", Status: "conflicted", Staged: false},
 				{Path: "added.go", StatusCode: "AA", Status: "conflicted", Staged: false},
 				{Path: "gone.go", StatusCode: "DU", Status: "conflicted", Staged: false},
 				{Path: "kept.go", StatusCode: "UD", Status: "conflicted", Staged: false},
+			},
+		},
+		{
+			name:  "a rename keeps the new path and skips the old",
+			input: "R  new name.go\x00old name.go\x00 M after.go\x00",
+			expected: []gitStatusEntry{
+				{Path: "new name.go", StatusCode: "R ", Status: "renamed", Staged: true},
+				{Path: "after.go", StatusCode: " M", Status: "modified", Staged: false},
+			},
+		},
+		{
+			// Without -z, git quotes these: "my file.txt", "caf\303\251.md".
+			name:  "paths with spaces, quotes and accents come as they are",
+			input: "UU my file.txt\x00 M caf\u00e9.md\x00?? say \"hi\".txt\x00",
+			expected: []gitStatusEntry{
+				{Path: "my file.txt", StatusCode: "UU", Status: "conflicted", Staged: false},
+				{Path: "caf\u00e9.md", StatusCode: " M", Status: "modified", Staged: false},
+				{Path: `say "hi".txt`, StatusCode: "??", Status: "untracked", Staged: false},
+			},
+		},
+		{
+			// A rename's old path, as a field of its own, is never an entry
+			// however it reads.
+			name:  "a rename from a path that looks like a status line",
+			input: "R  b.go\x00?? a.go\x00",
+			expected: []gitStatusEntry{
+				{Path: "b.go", StatusCode: "R ", Status: "renamed", Staged: true},
 			},
 		},
 	}

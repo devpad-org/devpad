@@ -1016,6 +1016,20 @@ type AgentError struct {
 	// ConflictCount is how many paths conflict when the repo agent names
 	// only the first of them, and otherwise 0.
 	ConflictCount int
+	// Reason says why a workspace agent refused a repo route that writes
+	// its repo, such as ReasonBusy; empty for any other error.
+	Reason string
+}
+
+// ReasonBusy is the Reason of a refusal because other git work held the
+// workspace repo at the time: unlike the route's other 409s, it is worth
+// trying again.
+const ReasonBusy = "busy"
+
+// Busy reports whether the agent refused because other git work held the
+// workspace repo.
+func (e *AgentError) Busy() bool {
+	return e.Reason == ReasonBusy
 }
 
 // ConflictsLeftOut is how many of a refused merge's conflicting paths
@@ -1039,9 +1053,10 @@ func parseError(resp *http.Response) error {
 		SSHHostKey    *GitSSHHostKeyPrompt `json:"sshHostKey,omitempty"`
 		Conflicts     []string             `json:"conflicts,omitempty"`
 		ConflictCount int                  `json:"conflict_count,omitempty"`
+		Reason        string               `json:"reason,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxErrorResponse)).Decode(&errResp); err != nil {
 		return &AgentError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("unexpected status %d", resp.StatusCode)}
 	}
-	return &AgentError{StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts, ConflictCount: errResp.ConflictCount}
+	return &AgentError{StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts, ConflictCount: errResp.ConflictCount, Reason: errResp.Reason}
 }

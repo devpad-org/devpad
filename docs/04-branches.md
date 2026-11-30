@@ -39,11 +39,11 @@ When a branch with an open merge request is published, the merge request moves t
 
 ## Conflicts {#conflicts}
 
-When a merge stops on a conflict, whether you started it from **Update from &lt;base&gt;**, the branch picker or the terminal, each conflicted file is listed once under **Changes**, marked **!**. Resolve it in the editor, then stage it to mark it resolved. Devpad won't stage a file that still has conflict markers (lines starting `<<<<<<<` or `>>>>>>>`), and **Stage all** and **Commit all** leave conflicted files out, so nothing is committed until each one is resolved. Commit to finish the merge, or run `git merge --abort` to put your branch back.
+When a merge stops on a conflict, whether you started it from **Update from &lt;base&gt;**, the branch picker or the terminal, each conflicted file is listed once under **Changes**, marked **!**. Resolve it in the editor, then stage it to mark it resolved. Devpad won't stage a file that still has conflict markers (lines starting `<<<<<<<` or `>>>>>>>`), and **Stage all** and **Commit all** leave conflicted files out, so nothing is committed until each one is resolved. While the merge is under way, Source Control says so above the commit box. Commit to finish the merge, even when the files you kept leave nothing that differs from your branch, or **Abort merge** to put your branch back as it was before the merge. **Unstage all** leaves conflicted files as they are, and a conflicted file can't be unstaged on its own: resolve it and stage it instead.
 
 Until the merge is finished or aborted, devpad won't switch branches, start a new branch, merge, pull or push: each would leave the merge half done.
 
-Devpad also runs one git action at a time in your workspace, and waits on a rebase, merge, cherry-pick, revert, `am` or pull running in a terminal: until it finishes, an action that would change your files is refused, and you can try again.
+Devpad also runs one git action at a time in your workspace. Staging, unstaging, discarding and committing wait a few seconds for one another, so you can stage one file after another. Anything else that would change your files is refused while another action runs, or while a rebase, merge, cherry-pick, revert, `am` or pull runs in a terminal, and you can try again once it finishes.
 
 ## Deleting branches {#deleting-branches}
 

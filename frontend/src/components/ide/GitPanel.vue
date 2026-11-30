@@ -4,6 +4,7 @@ import { ref, computed, inject, onMounted, onUnmounted, watch } from 'vue'
 import {
   gitApi,
   type GitActionResult,
+  type GitReason,
   type GitStatus,
   type GitFileStatus,
   type GitCommit,
@@ -20,7 +21,7 @@ import { PIPELINE_STATUS, commitPipelineLabel } from '@/components/pipeline/pipe
 import GitBranchPicker from './GitBranchPicker.vue'
 import GitConfigModal from './GitConfigModal.vue'
 import GitSshHostKeyModal from './GitSshHostKeyModal.vue'
-import { ideShellKey, type BranchChange } from './ideShell'
+import { confirmDiscardKey, ideShellKey, type BranchChange } from './ideShell'
 import type { GitNotice } from './gitNotice'
 
 // The Source Control side bar: the current branch, how it stands against the
@@ -59,6 +60,8 @@ const emit = defineEmits<{
 const NOTICE_MS = 5000
 
 const shell = inject(ideShellKey, null)
+// Asks before reloading files loses unsaved editor changes.
+const confirmLoseEdits = inject(confirmDiscardKey, () => Promise.resolve(true))
 
 const loading = ref(false)
 const error = ref('')
@@ -72,6 +75,8 @@ const localRevision = ref(0)
 const collapsed = ref({ staged: false, changes: false })
 const busyPaths = ref(new Set<string>())
 const discardTarget = ref<GitFileStatus | null>(null)
+const confirmingAbort = ref(false)
+const aborting = ref(false)
 
 // Commit selection
 const commitFiles = ref<GitCommitFile[]>([])
@@ -124,11 +129,38 @@ const selectedCommitDate = computed(() => unixSecondsToIso(props.selectedCommit?
 const branch = computed(() => status.value?.branch ?? '')
 
 const hasChanges = computed(() => (status.value?.files?.length ?? 0) > 0)
+// A merge stopped part-way, which a commit finishes: even one whose
+// resolution leaves nothing that differs from HEAD, so no files are listed.
+const merging = computed(() => status.value?.operation?.kind === 'merge')
+const conflictedCount = computed(() => unstagedFiles.value.filter((f) => f.status === 'conflicted').length)
+const mergeText = computed(() => {
+  const n = conflictedCount.value
+  if (n === 0) return 'Every conflict is resolved. Commit to finish the merge.'
+  return n === 1
+    ? 'Resolve the conflicted file and stage it, then commit to finish.'
+    : `Resolve the ${n} conflicted files and stage each one, then commit to finish.`
+})
+// Why the agent would refuse a commit now, which status says.
+const COMMIT_BLOCKED: Partial<Record<GitReason, string>> = {
+  conflicts_unresolved: 'Resolve each conflicted file and stage it first',
+  operation_in_progress: 'Finish or abort the rebase in the terminal first',
+}
+const commitBlocked = computed(() => status.value?.blocked?.commit)
 const commitsAll = computed(() => stagedFiles.value.length === 0 && unstagedFiles.value.length > 0)
-const canCommit = computed(() => hasChanges.value && commitMsg.value.trim() !== '' && !committing.value)
+const canCommit = computed(() =>
+  (hasChanges.value || merging.value) && commitMsg.value.trim() !== '' && !committing.value && !commitBlocked.value
+)
 const commitLabel = computed(() => {
   if (committing.value) return 'Committing…'
-  return commitsAll.value ? 'Commit all' : 'Commit'
+  if (commitsAll.value) return 'Commit all'
+  return merging.value ? 'Commit merge' : 'Commit'
+})
+const commitTitle = computed(() => {
+  const blocked = commitBlocked.value
+  if (blocked) return COMMIT_BLOCKED[blocked] ?? "Git can't commit right now"
+  if (!commitMsg.value.trim()) return 'Write a commit message first'
+  if (commitsAll.value) return 'Stage every change and commit it'
+  return merging.value ? 'Commit the merge' : 'Commit the staged changes'
 })
 const commitCount = computed(() => (commitsAll.value ? unstagedFiles.value.length : stagedFiles.value.length))
 const commitPlaceholder = `Message (${isMac() ? '⌘' : 'Ctrl'}+Enter to commit)`
@@ -281,6 +313,28 @@ async function doCommit(stageAll: boolean) {
     notify({ tone: 'error', text: e instanceof Error ? e.message : 'Commit failed' })
   } finally {
     committing.value = false
+    await refresh(false)
+  }
+}
+
+const ABORT_WARNING = 'Aborting the merge reloads your open files from disk, so their unsaved changes will be lost.'
+
+async function abortMerge() {
+  confirmingAbort.value = false
+  if (!(await confirmLoseEdits(ABORT_WARNING))) return
+  aborting.value = true
+  try {
+    const result = await gitApi.action(props.workspaceId, 'merge-abort')
+    if (!result.success) {
+      failure(result, "Couldn't abort the merge")
+      return
+    }
+    notify({ tone: 'success', text: 'Merge aborted' })
+    branchChanged('checkout')
+  } catch (e) {
+    notify({ tone: 'error', text: e instanceof Error ? e.message : "Couldn't abort the merge" })
+  } finally {
+    aborting.value = false
     await refresh(false)
   }
 }
@@ -562,7 +616,26 @@ onUnmounted(() => {
 
         <!-- The working tree -->
         <template v-else>
-          <div v-if="hasChanges" class="git-composer">
+          <div v-if="merging" class="git-operation" role="status">
+            <div class="git-operation-body">
+              <span class="git-operation-title">
+                Merging
+                <DocLink topic="conflicts" label="Conflicts" />
+              </span>
+              <span class="git-operation-text">{{ mergeText }}</span>
+            </div>
+            <button
+              class="git-btn git-btn--small"
+              type="button"
+              :disabled="aborting"
+              title="Put the branch back as it was before the merge"
+              @click="confirmingAbort = true"
+            >
+              {{ aborting ? 'Aborting…' : 'Abort merge' }}
+            </button>
+          </div>
+
+          <div v-if="hasChanges || merging" class="git-composer">
             <textarea
               v-model="commitMsg"
               class="git-input git-composer-input"
@@ -575,7 +648,7 @@ onUnmounted(() => {
             <button
               class="git-btn git-btn--primary git-btn--commit"
               :disabled="!canCommit"
-              :title="!commitMsg.trim() ? 'Write a commit message first' : commitsAll ? 'Stage every change and commit it' : 'Commit the staged changes'"
+              :title="commitTitle"
               @click="commit"
             >
               <span v-if="committing" class="git-spinner" />
@@ -583,7 +656,7 @@ onUnmounted(() => {
                 <path d="M20 6 9 17l-5-5" />
               </svg>
               {{ commitLabel }}
-              <span class="git-btn-count">{{ commitCount }}</span>
+              <span v-if="commitCount > 0" class="git-btn-count">{{ commitCount }}</span>
             </button>
           </div>
 
@@ -672,7 +745,7 @@ onUnmounted(() => {
           </section>
 
           <!-- No changes -->
-          <div v-if="!hasChanges && !loading" class="git-clean">
+          <div v-if="!hasChanges && !merging && !loading" class="git-clean">
             <span class="git-clean-icon">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M20 6 9 17l-5-5" />
@@ -714,6 +787,15 @@ onUnmounted(() => {
       variant="danger"
       @confirm="confirmDiscard"
       @cancel="discardTarget = null"
+    />
+    <ConfirmModal
+      :show="confirmingAbort"
+      title="Abort the merge"
+      message="Your branch goes back to how it was before the merge, and the conflicts you've resolved so far are lost."
+      confirm-label="Abort merge"
+      variant="danger"
+      @confirm="abortMerge"
+      @cancel="confirmingAbort = false"
     />
   </div>
 </template>
@@ -900,6 +982,40 @@ onUnmounted(() => {
   min-height: 0;
   overflow-y: auto;
   padding-bottom: var(--space-3);
+}
+
+/* A merge stopped part-way */
+.git-operation {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: var(--space-3) var(--space-3) 0;
+  padding: 8px 8px 8px 10px;
+  border: 0.5px solid var(--warning-border);
+  border-radius: var(--radius-md);
+  background: var(--warning-bg);
+  font-size: 0.72rem;
+}
+
+.git-operation-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.git-operation-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.git-operation-text {
+  color: var(--text-primary);
+  line-height: 1.45;
 }
 
 /* Commit composer */

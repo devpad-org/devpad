@@ -457,6 +457,16 @@ func TestReconcileRetriesAnUndoThatCouldNotRun(t *testing.T) {
 			},
 			unblock: func(e *testEnv, _ *workspace.Workspace) { delete(e.workspaces.convertErr, "undo") },
 		},
+		// A 409 that says other git work held the repo isn't the repo
+		// having changed since: the undo is tried again.
+		"repo busy": {
+			block: func(e *testEnv, _ *workspace.Workspace) {
+				e.workspaces.convertErr["undo"] = &agent.AgentError{
+					StatusCode: http.StatusConflict, Message: "Git is busy with stage.", Reason: agent.ReasonBusy,
+				}
+			},
+			unblock: func(e *testEnv, _ *workspace.Workspace) { delete(e.workspaces.convertErr, "undo") },
+		},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

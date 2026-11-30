@@ -998,8 +998,8 @@ type gitActionRequest struct {
 	// once the user has confirmed it.
 	Force bool `json:"force"`
 
-	// unmerged are the conflicted paths Stage all leaves out, filled in
-	// from the repo's state, never from the request.
+	// unmerged are the conflicted paths Stage all and Unstage all leave
+	// out, filled in from the repo's state, never from the request.
 	unmerged []string
 }
 
@@ -1145,13 +1145,22 @@ func actionStage(ctx context.Context, req gitActionRequest) (string, error) {
 	return gitOutput(ctx, args...)
 }
 
+// actionUnstage resets the named files, or with none every staged change, to
+// HEAD. Unstage all names paths too, leaving out the conflicted ones: a
+// reset without paths would end a merge or cherry-pick in progress
+// (MERGE_HEAD goes) and throw every conflict away, leaving its markers as
+// an ordinary change for the next commit.
 func actionUnstage(ctx context.Context, req gitActionRequest) (string, error) {
 	// On an empty repo with no commits, HEAD doesn't exist so "git reset HEAD" fails.
 	// Use "git rm --cached" in that case.
 	hasHead := gitExec(ctx, "rev-parse", "HEAD") == nil
 	if hasHead {
 		if len(req.Files) == 0 {
-			return gitOutput(ctx, "reset", "HEAD")
+			args := []string{"reset", "HEAD", "--", "."}
+			for _, p := range req.unmerged {
+				args = append(args, ":(exclude,literal)"+p)
+			}
+			return gitOutput(ctx, args...)
 		}
 		args := append([]string{"reset", "HEAD", "--"}, req.Files...)
 		return gitOutput(ctx, args...)
@@ -1652,13 +1661,18 @@ func actionRemoteSetURL(ctx context.Context, req gitActionRequest) (string, erro
 	return gitOutput(ctx, "remote", "set-url", req.Remote, req.URL)
 }
 
-// parseGitStatus runs git status --porcelain=v1 and returns structured entries.
+// parseGitStatus runs git status and returns structured entries. Its
+// paths come NUL-terminated (-z), so a name with a space, a quote or a
+// character outside ASCII arrives as it is, not quoted. Status takes no
+// optional locks, so refreshing the index never holds .git/index.lock
+// while an action under the agent's lock needs it.
 func parseGitStatus(ctx context.Context) []gitStatusEntry {
-	out, err := gitOutput(ctx, "status", "--porcelain=v1")
+	cmd := gitCommand(ctx, "--no-optional-locks", "status", "--porcelain=v1", "-z")
+	out, err := cmd.Output()
 	if err != nil {
 		return []gitStatusEntry{}
 	}
-	return parseGitStatusOutput(out)
+	return parseGitStatusOutput(string(out))
 }
 
 // statusLabel maps a single porcelain status byte to a human-readable string.
@@ -1685,21 +1699,24 @@ var unmergedStatusCodes = map[string]bool{
 	"DD": true, "AU": true, "UD": true, "UA": true, "DU": true, "AA": true, "UU": true,
 }
 
-// parseGitStatusOutput parses the output of `git status --porcelain=v1` into
-// structured entries. When a file has changes in both the index and the
+// parseGitStatusOutput parses the output of `git status --porcelain=v1 -z`
+// into structured entries. When a file has changes in both the index and the
 // work-tree (e.g. "MM"), two entries are emitted: one staged and one unstaged.
 func parseGitStatusOutput(out string) []gitStatusEntry {
 	entries := []gitStatusEntry{}
-	for _, line := range strings.Split(out, "\n") {
-		if len(line) < 4 {
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); i++ {
+		field := fields[i]
+		if len(field) < 4 {
 			continue
 		}
-		xy := line[:2]
-		path := line[3:]
+		xy := field[:2]
+		path := field[3:]
 
-		// Handle renames: "R  old -> new"
-		if idx := strings.Index(path, " -> "); idx != -1 {
-			path = path[idx+4:]
+		// A rename or copy names the new path, then the one it came from
+		// as a field of its own.
+		if strings.ContainsAny(xy, "RC") {
+			i++
 		}
 
 		indexStatus := xy[0]
