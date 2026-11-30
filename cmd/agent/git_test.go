@@ -707,6 +707,25 @@ func TestDeleteBranchAsksBeforeLosingUnmergedCommits(t *testing.T) {
 	}
 }
 
+// Git compares a branch it deletes with the branch it tracks rather than
+// with HEAD, so one HEAD has but its upstream lacks is unmerged, and the IDE
+// asks before deleting it.
+func TestDeleteBranchComparesWithItsUpstream(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	commitFile(t, repo, "a.txt", "a")
+	runGit(t, repo, "branch", "old")
+	commitFile(t, repo, "c.txt", "c")
+	runGit(t, repo, "branch", "stale")
+	runGit(t, repo, "branch", "--set-upstream-to=old", "stale")
+	withWorkspaceRoot(t, repo)
+
+	if res := postGitAction(t, `{"action":"delete-branch","branch":"stale"}`); res["outcome"] != outcomeFailed || res["reason"] != reasonNotFullyMerged {
+		t.Fatalf("delete-branch of a branch its upstream lacks: %v", res)
+	}
+	runGit(t, repo, "rev-parse", "--verify", "refs/heads/stale")
+}
+
 // conflictingRepo makes a repo checked out on feature, whose two commits
 // change a.txt, which main's newer commit conflicts with, and add b.txt.
 func conflictingRepo(t *testing.T) string {

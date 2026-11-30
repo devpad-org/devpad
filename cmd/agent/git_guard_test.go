@@ -275,8 +275,21 @@ func TestGitActionsRefusedWhileBusy(t *testing.T) {
 	if res.Outcome != outcomeRefused || res.Reason != reasonBusy || !strings.Contains(res.Error, "rebase") {
 		t.Fatalf("stage while busy: %+v", res)
 	}
-	if st := readGitStatus(t); st.Busy == nil || st.Busy.Action != "rebase" || st.Busy.Since == nil || st.Busy.Terminal {
+	st := readGitStatus(t)
+	if st.Busy == nil || st.Busy.Action != "rebase" || st.Busy.Since == nil || st.Busy.Terminal {
 		t.Fatalf("status while busy: %+v", st.Busy)
+	}
+	// Status says which actions busy refuses, so the IDE greys out just
+	// those.
+	for a := range gitWriteActions {
+		if st.Blocked[a] != reasonBusy {
+			t.Errorf("status while busy blocks %s for %q", a, st.Blocked[a])
+		}
+	}
+	for _, a := range []string{"fetch", "push", "remote-add", "delete-branch"} {
+		if reason, ok := st.Blocked[a]; ok {
+			t.Errorf("status while busy blocks %s for %q", a, reason)
+		}
 	}
 	// What moves only refs or config doesn't wait on the work tree.
 	if res := doGitAction(t, `{"action":"remote-add","remote":"other","url":"https://example.com/repo.git"}`); res.Outcome != outcomeDone {
@@ -284,8 +297,8 @@ func TestGitActionsRefusedWhileBusy(t *testing.T) {
 	}
 	unlock()
 
-	if st := readGitStatus(t); st.Busy != nil {
-		t.Fatalf("status once free: %+v", st.Busy)
+	if st := readGitStatus(t); st.Busy != nil || st.Blocked["stage"] != "" {
+		t.Fatalf("status once free: %+v %v", st.Busy, st.Blocked)
 	}
 	if res := doGitAction(t, `{"action":"stage","files":["a.txt"]}`); res.Outcome != outcomeDone {
 		t.Fatalf("stage once free: %+v", res)
@@ -368,6 +381,33 @@ func TestQuickGitActionsWaitForEachOther(t *testing.T) {
 				t.Fatalf("after %v: %+v", time.Since(start), res)
 			}
 		})
+	}
+}
+
+// A quick action holding the repo blocks, in status, only what would be
+// refused behind it: another quick action waits its turn instead. Git in a
+// terminal blocks every action that writes the repo.
+func TestStatusBlockedWhileBusy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		busy *gitBusy
+		want map[string]bool
+	}{
+		{"a stage", &gitBusy{Action: "stage"}, map[string]bool{"checkout": true, "merge": true, "rebase-abort": true, "stage": false, "commit": false, "fetch": false}},
+		{"a checkout", &gitBusy{Action: "checkout"}, map[string]bool{"stage": true, "commit": true, "checkout": true, "push": false}},
+		{"a terminal", &gitBusy{Action: "rebase", Terminal: true}, map[string]bool{"stage": true, "commit": true, "pull": true, "fetch": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blocked := statusBlocked(gitRepoState{}, tc.busy)
+			for a, want := range tc.want {
+				if got := blocked[a] == reasonBusy; got != want {
+					t.Errorf("%s blocked as busy: %v, want %v", a, got, want)
+				}
+			}
+		})
+	}
+	if blocked := statusBlocked(gitRepoState{Conflicted: []string{"a.txt"}, Dirty: true}, nil); blocked["commit"] != reasonConflictsUnresolved {
+		t.Errorf("free: %v", blocked)
 	}
 }
 

@@ -161,6 +161,7 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	op := gitOperationInProgress(ctx)
+	busy := currentGitBusy()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"isRepo":    true,
 		"branch":    branch,
@@ -171,8 +172,8 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 		"userName":  userName,
 		"userEmail": userEmail,
 		"operation": op,
-		"blocked":   blockedActions(repoStateOf(op, files)),
-		"busy":      currentGitBusy(),
+		"blocked":   statusBlocked(repoStateOf(op, files), busy),
+		"busy":      busy,
 	})
 }
 

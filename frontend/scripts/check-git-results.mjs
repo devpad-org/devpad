@@ -1,0 +1,143 @@
+// Checks src/utils/gitResult.ts and src/utils/gitCopy.ts, which turn what a
+// git action did into what the IDE does and says about it:
+//  - the outcome, the reason and whether files reload come from the result's
+//    fields, never from git's output, which a notice only shows;
+//  - a result from an agent older than outcomes reads as done or failed, and
+//    reloads files after any action that can write them;
+//  - HEAD has moved only when an action that can move it did something;
+//  - each outcome's notice: done and unchanged say the caller's words, a
+//    stopped rebase or merge says what it waits for, a refusal says why, and
+//    a failure shows git's output beneath the caller's words;
+//  - every reason has its sentence, and one this IDE predates falls back to
+//    the agent's own.
+// Run with `npm run check-git-results` (`npm run build` runs it too); exits
+// non-zero on any problem.
+
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import ts from 'typescript'
+
+const dir = mkdtempSync(join(tmpdir(), 'devpad-git-results-'))
+const sources = {}
+for (const name of ['gitCopy', 'gitResult']) {
+  const source = readFileSync(fileURLToPath(new URL(`../src/utils/${name}.ts`, import.meta.url)), 'utf8')
+  sources[name] = source
+  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText
+  writeFileSync(join(dir, `${name}.mjs`), js.replace("from './gitCopy'", "from './gitCopy.mjs'"))
+}
+const { GIT_REASON_TEXT, gitReasonText, mergeStoppedText } = await import(pathToFileURL(join(dir, 'gitCopy.mjs')).href)
+const { readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, unreachedGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
+rmSync(dir, { recursive: true, force: true })
+
+let failures = 0
+function check(ok, message) {
+  if (!ok) {
+    failures++
+    console.log(`✗ ${message}`)
+  }
+}
+
+const words = { done: 'Merged x into y', unchanged: 'y already has x', failed: "Couldn't merge x into y" }
+const notice = (action, result, w = words) => gitNoticeFor(readGitResult(action, result), result, w)
+const HEAD = 'a'.repeat(40)
+const MOVED = 'b'.repeat(40)
+
+// Git's output decides nothing.
+{
+  const result = { success: true, outcome: 'done', output: 'Current branch main is up to date.\nCONFLICT (content): nothing', headBefore: HEAD, headAfter: MOVED, reloadFiles: true }
+  const read = readGitResult('rebase', result)
+  check(read.outcome === 'done' && read.reloadFiles && read.headMoved, 'a rebase whose hook prints "up to date" is done and reloads files')
+  check(notice('rebase', result)?.text === words.done && notice('rebase', result)?.tone === 'success', 'a done rebase says done whatever git printed')
+  const failed = { success: false, outcome: 'failed', output: 'Already up to date.', error: 'exit status 1', headBefore: HEAD, headAfter: HEAD }
+  check(readGitResult('merge', failed).outcome === 'failed' && notice('merge', failed)?.tone === 'error', 'a failure that prints "up to date" is a failure')
+  const reads = sources.gitResult.match(/\.output\b/g) ?? []
+  check(reads.length === 1 && /detail: result\.output \|\|/.test(sources.gitResult), 'gitResult.ts reads git\'s output only to show it')
+}
+
+// Results from an agent older than outcomes.
+{
+  const merged = readGitResult('merge', { success: true, output: 'Updating a..b\nFast-forward' })
+  check(merged.outcome === 'done' && merged.reloadFiles && merged.headMoved, 'a legacy merge that succeeded is done and reloads files')
+  const conflicted = readGitResult('merge', { success: false, output: 'CONFLICT (content): Merge conflict in a.txt' })
+  check(conflicted.outcome === 'failed' && conflicted.reloadFiles && !conflicted.headMoved, 'a legacy merge that failed is failed and still reloads files')
+  const staged = readGitResult('stage', { success: true, output: '' })
+  check(staged.outcome === 'done' && !staged.reloadFiles && !staged.headMoved, 'a legacy stage moves nothing')
+  const committed = readGitResult('commit', { success: true, output: '[main 1234567] subject' })
+  check(committed.headMoved && !committed.reloadFiles, 'a legacy commit moves HEAD but no files')
+  const fetched = readGitResult('fetch', { success: true, output: '' })
+  check(!fetched.headMoved && !fetched.reloadFiles, 'a legacy fetch moves neither')
+  check(notice('merge', { success: true, output: 'Already up to date.' })?.text === words.done, 'a legacy merge says done: its output is never read')
+}
+
+// Which results move HEAD and reload files.
+{
+  const unchanged = readGitResult('merge', { success: true, outcome: 'unchanged', output: '', headBefore: HEAD, headAfter: HEAD, reloadFiles: false })
+  check(!unchanged.headMoved && !unchanged.reloadFiles, 'an unchanged merge moves nothing')
+  const refused = readGitResult('checkout', { success: false, outcome: 'refused', reason: 'busy', output: '', reloadFiles: false })
+  check(!refused.headMoved && !refused.reloadFiles, 'a refusal moves nothing')
+  const failedMoved = readGitResult('pull', { success: false, outcome: 'failed', output: '', headBefore: HEAD, headAfter: MOVED, reloadFiles: true })
+  check(failedMoved.headMoved && failedMoved.reloadFiles, 'a failure that moved HEAD says so')
+  const created = readGitResult('checkout-new', { success: true, outcome: 'done', output: '', headBefore: HEAD, headAfter: HEAD, reloadFiles: false })
+  check(created.headMoved, 'a new branch changes the branch HEAD names')
+  const pushed = readGitResult('push', { success: true, outcome: 'done', output: '', reloadFiles: false })
+  check(!pushed.headMoved, 'a push leaves HEAD alone')
+  const discarded = readGitResult('discard', { success: true, outcome: 'done', output: '', reloadFiles: true })
+  check(discarded.reloadFiles && !discarded.headMoved, 'a discard reloads files')
+}
+
+// Notices for each outcome.
+{
+  const unchanged = notice('merge', { success: true, outcome: 'unchanged', output: 'Already up to date.' })
+  check(unchanged?.tone === 'info' && unchanged.text === words.unchanged, 'unchanged says the caller\'s unchanged words')
+  check(notice('merge', { success: true, outcome: 'unchanged', output: '' }, { done: 'Done', failed: 'No' })?.text === 'Done', 'unchanged falls back to done')
+  check(notice('stage', { success: true, outcome: 'done', output: '' }, { failed: 'No' }) === null, 'a done action without done words has no notice')
+
+  const committed = gitNoticeFor(readGitResult('commit', { success: true, outcome: 'done', output: '', commit: MOVED }), { success: true, outcome: 'done', output: '', commit: MOVED }, {
+    done: (r) => `Committed ${r.commit.slice(0, 7)}`,
+    failed: 'Commit failed',
+  })
+  check(committed?.text === 'Committed bbbbbbb', 'done words can read the result')
+
+  const stoppedMerge = { success: false, outcome: 'stopped', output: '', operation: { kind: 'merge' }, reloadFiles: true }
+  const stopped = notice('merge', stoppedMerge, { ...words, stopped: mergeStoppedText('Merging x into y') })
+  check(stopped?.tone === 'info' && stopped.text.startsWith('Merging x into y stopped on conflicts'), 'a stopped merge says the caller\'s stopped words')
+  check(notice('pull', stoppedMerge, { done: 'Pulled', failed: "Couldn't pull" })?.text.includes('merge stopped on conflicts'), 'a stopped merge without stopped words says what it waits for')
+  const stoppedRebase = { success: false, outcome: 'stopped', output: '', operation: { kind: 'rebase', branch: 'feature', step: 2, total: 3 }, reloadFiles: true }
+  const rebase = notice('rebase-continue', stoppedRebase, { done: 'Rebased feature', failed: "Couldn't continue" })
+  check(rebase?.tone === 'info' && rebase.text.includes('2 of 3') && !rebase.text.includes('Rebased'), 'a continue that stops again doesn\'t say the rebase finished')
+
+  const refused = notice('checkout', { success: false, outcome: 'refused', reason: 'operation_in_progress', output: '', error: 'agent text', operation: { kind: 'merge' } }, { done: 'Switched', failed: "Couldn't switch to x" })
+  check(refused?.tone === 'error' && refused.text === `Couldn't switch to x. ${GIT_REASON_TEXT.operation_in_progress({ operation: { kind: 'merge' } })}` && !refused.detail, 'a refusal says why, without detail')
+  check(refused?.text.includes('merge') && !refused.text.includes('agent text'), 'a refusal\'s sentence is the IDE\'s own')
+  const newer = notice('checkout', { success: false, outcome: 'refused', reason: 'some_new_reason', output: '', error: 'The agent explains.' }, { failed: "Couldn't switch" })
+  check(newer?.text === "Couldn't switch. The agent explains.", 'a reason this IDE predates falls back to the agent\'s sentence')
+
+  const failed = notice('delete-branch', { success: false, outcome: 'failed', reason: 'not_fully_merged', output: "error: the branch 'x' is not fully merged", error: 'exit status 1' }, { failed: "Couldn't delete x" })
+  check(failed?.tone === 'error' && failed.text === `Couldn't delete x. ${GIT_REASON_TEXT.not_fully_merged({})}` && failed.detail?.includes('not fully merged'), 'a failure says why and shows git\'s output beneath')
+  const plain = notice('push', { success: false, outcome: 'failed', output: '', error: 'exit status 128' }, { failed: "Couldn't push" })
+  check(plain?.text === "Couldn't push" && plain.detail === 'exit status 128', 'a failure without output shows the error')
+
+  check(gitRefusedNotice({ failed: "Couldn't stage a.txt." }, 'Git is busy.').text === "Couldn't stage a.txt. Git is busy.", 'a refusal joins its sentences once')
+  check(gitErrorNotice({ failed: 'Commit failed' }, new Error('network down')).detail === 'network down', 'a request that failed shows its error')
+  check(unreachedGitRead().outcome === 'failed', 'a request that failed is a failure')
+}
+
+// The sentences.
+{
+  for (const [reason, sentence] of Object.entries(GIT_REASON_TEXT)) {
+    const text = sentence({ operation: { kind: 'rebase' }, busy: { action: 'checkout' } })
+    check(typeof text === 'string' && /^[A-Z].*[.!]$/.test(text), `${reason}'s sentence is a sentence: ${JSON.stringify(text)}`)
+  }
+  check(gitReasonText('busy', { busy: { action: 'rebase', terminal: true } })?.includes('terminal'), 'busy names a terminal\'s git')
+  check(gitReasonText('busy', { busy: { action: 'checkout-new' } })?.includes('creating a branch'), 'busy names devpad\'s action')
+  check(gitReasonText('operation_in_progress', { operation: { kind: 'rebase' } })?.includes('rebase'), 'a stopped rebase is named')
+  check(gitReasonText('toString') === undefined && gitReasonText('nope') === undefined && gitReasonText(undefined) === undefined, 'an unknown reason has no sentence')
+}
+
+if (failures > 0) {
+  console.log(`${failures} git result check(s) failed`)
+  process.exit(1)
+}
+console.log('git results: ok')

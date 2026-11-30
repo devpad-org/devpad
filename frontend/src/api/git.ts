@@ -20,9 +20,55 @@ export interface GitStatus {
   operation?: GitOperation | null
   // Each action the repo's state blocks, with the reason, which the agent
   // also refuses it for. Absent from an agent older than the guard.
-  blocked?: Partial<Record<string, GitReason>>
+  blocked?: Partial<Record<GitAction, GitReason>>
   // Work holding the repo, which refuses every action that writes it.
   busy?: GitBusy | null
+}
+
+// The actions POST /git/action takes.
+export type GitAction =
+  | 'stage'
+  | 'unstage'
+  | 'discard'
+  | 'commit'
+  | 'checkout'
+  | 'checkout-new'
+  | 'merge'
+  | 'merge-abort'
+  | 'rebase'
+  | 'rebase-continue'
+  | 'rebase-skip'
+  | 'rebase-abort'
+  | 'pull'
+  | 'push'
+  | 'fetch'
+  | 'init'
+  | 'clone'
+  | 'delete-branch'
+  | 'force-delete-branch'
+  | 'remote-add'
+  | 'remote-remove'
+  | 'remote-rename'
+  | 'remote-set-url'
+  | 'set-config'
+  | 'accept-ssh-host-key'
+
+// What an action is sent besides its name; each action reads the fields it
+// needs.
+export interface GitActionOptions {
+  files?: string[]
+  message?: string
+  branch?: string
+  remote?: string
+  url?: string
+  newName?: string
+  userName?: string
+  userEmail?: string
+  host?: string
+  keyType?: string
+  fingerprint?: string
+  // Stage conflicted files that still hold conflict markers.
+  force?: boolean
 }
 
 // Why the agent refused or failed an action.
@@ -217,25 +263,9 @@ export const gitApi = {
       .then((r) => r.diff)
   },
 
-  action(
-    workspaceId: number,
-    action: string,
-    opts: {
-      files?: string[]
-      message?: string
-      branch?: string
-      remote?: string
-      url?: string
-      newName?: string
-      userName?: string
-      userEmail?: string
-      host?: string
-      keyType?: string
-      fingerprint?: string
-      // Stage conflicted files that still hold conflict markers.
-      force?: boolean
-    } = {}
-  ): Promise<GitActionResult> {
+  // Runs a git action. Only the workspace git store calls it, so that every
+  // action's result reaches the rest of the IDE.
+  action(workspaceId: number, action: GitAction, opts: GitActionOptions = {}): Promise<GitActionResult> {
     return apiClient.post<GitActionResult>(
       `/api/workspaces/${workspaceId}/git/action`,
       {

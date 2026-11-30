@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { gitApi } from '@/api/git'
 import { projectApi, type WorkspaceBranchStatus } from '@/api/projects'
 import { mergeRequestApi } from '@/api/mergeRequests'
 import SelectMenu from '@/components/SelectMenu.vue'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { mergeStoppedText } from '@/utils/gitCopy'
+import type { GitWords } from '@/utils/gitResult'
 import { branchActionError } from './branchErrors'
-import { confirmDiscardKey, type BranchChange } from '@/components/ide/ideShell'
-import { mergeStoppedNotice, type GitNotice } from '@/components/ide/gitNotice'
+import { confirmDiscardKey } from '@/components/ide/ideShell'
 
 const REFRESH_INTERVAL_MS = 10000
 const DEVPAD_REMOTE = 'devpad'
@@ -15,24 +16,22 @@ const DEVPAD_REMOTE = 'devpad'
 // How the project workspace's branch stands against the project's copy, and
 // the one thing to do about it: publish, pull, or start a branch. Below it,
 // the branch's merge request and a way to bring in the latest of the branch
-// it merges into.
+// it merges into. It compares again whenever the workspace git store says
+// HEAD may have moved, and its notices are the store's.
 const props = defineProps<{
   workspaceId: number
   // The checked-out branch; '' or 'HEAD' when detached.
   branch: string
   // The Source Control panel is showing, so keep the comparison fresh.
   active: boolean
-  // Bumped whenever the workspace's branch may have moved.
-  revision: number
 }>()
 
 const emit = defineEmits<{
-  changed: [kind: BranchChange]
-  notify: [notice: GitNotice]
   newBranch: []
 }>()
 
 const store = useActiveProjectStore()
+const git = useWorkspaceGitStore()
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 
 const status = ref<WorkspaceBranchStatus | null>(null)
@@ -58,6 +57,10 @@ const mrTargets = computed(() => store.protectedBranches.filter((b) => b !== pro
 const baseBranch = computed(() => openMr.value?.targetBranch ?? defaultBranch.value)
 const ahead = computed(() => status.value?.ahead ?? 0)
 const behind = computed(() => status.value?.behind ?? 0)
+// Why git can't merge the project's commits in now, such as during a
+// stopped merge: Pull and Update from wait for it.
+const mergeBlocked = computed(() => git.whyNot('merge'))
+const primaryBlocked = computed(() => (view.value.primary === 'pull' ? mergeBlocked.value : ''))
 
 type Tone = 'neutral' | 'pending' | 'synced' | 'attention'
 type Primary = 'publish' | 'pull' | 'branch' | null
@@ -144,17 +147,16 @@ function begin(action: typeof busy.value) {
 async function publishCurrent() {
   if (store.projectId === null) return
   const res = await projectApi.publishBranch(store.projectId, props.branch)
-  emit('notify', { tone: 'success', text: `Published ${res.branch} to the project (${res.sha.slice(0, 7)})` })
+  git.notify({ tone: 'success', text: `Published ${res.branch} to the project (${res.sha.slice(0, 7)})` })
 }
 
 async function publish() {
   begin('publish')
   try {
     await publishCurrent()
-    emit('changed', 'publish')
     void store.refresh()
   } catch (e) {
-    emit('notify', { tone: 'error', text: branchActionError(e, 'Failed to publish the branch') })
+    git.notify({ tone: 'error', text: branchActionError(e, 'Failed to publish the branch') })
   } finally {
     busy.value = ''
     void load()
@@ -164,36 +166,24 @@ async function publish() {
 // Merges devpad/<branch> into the local branch; on the default branch that
 // fast-forwards it. A merge that stops on conflicts hasn't failed: Source
 // Control shows it until the user commits or aborts it.
-async function mergeFromProject(branch: string): Promise<'merged' | 'current' | 'stopped' | 'failed'> {
-  const result = await gitApi.action(props.workspaceId, 'merge', { branch, remote: DEVPAD_REMOTE })
-  // An agent older than outcomes says only what git printed.
-  const current = result.outcome ? result.outcome === 'unchanged' : result.success && /up to date/i.test(result.output)
-  // A merge rewrites files, and a stopped one leaves markers in them.
-  if (!current) emit('changed', 'checkout')
-  if (result.outcome === 'stopped') {
-    emit('notify', mergeStoppedNotice(`Merging ${DEVPAD_REMOTE}/${branch}`))
-    return 'stopped'
-  }
-  if (!result.success) {
-    emit('notify', {
-      tone: 'error',
-      text: !result.outcome && /conflict/i.test(result.output) ? 'The merge has conflicts. Resolve them, then commit.' : `Couldn't merge ${DEVPAD_REMOTE}/${branch}`,
-      detail: result.output || result.error || undefined,
-    })
-    return 'failed'
-  }
-  return current ? 'current' : 'merged'
+function mergeFromProject(branch: string, words: Omit<GitWords, 'stopped' | 'failed'>) {
+  return git.run('merge', { branch, remote: DEVPAD_REMOTE }, {
+    ...words,
+    stopped: mergeStoppedText(`Merging ${DEVPAD_REMOTE}/${branch}`),
+    failed: `Couldn't merge ${DEVPAD_REMOTE}/${branch}`,
+  }, { key: 'project-merge' })
 }
 
+const MERGE_WARNING = 'Merging reloads your open files from disk, so their unsaved changes will be lost.'
+
 async function pull() {
-  if (!(await confirmDiscard('Pulling reloads your open files from disk, so their unsaved changes will be lost.'))) return
+  if (!mergeBlocked.value && !(await confirmDiscard('Pulling reloads your open files from disk, so their unsaved changes will be lost.'))) return
   begin('pull')
   try {
-    const outcome = await mergeFromProject(props.branch)
-    if (outcome === 'merged') emit('notify', { tone: 'success', text: `Pulled the project's ${props.branch}` })
-    if (outcome === 'current') emit('notify', { tone: 'info', text: `${props.branch} already has the project's commits` })
-  } catch (e) {
-    emit('notify', { tone: 'error', text: branchActionError(e, 'Failed to pull') })
+    await mergeFromProject(props.branch, {
+      done: `Pulled the project's ${props.branch}`,
+      unchanged: `${props.branch} already has the project's commits`,
+    })
   } finally {
     busy.value = ''
     void load()
@@ -204,17 +194,17 @@ async function pull() {
 // it into this one.
 async function updateFromBase() {
   if (store.projectId === null) return
-  if (!(await confirmDiscard('Merging reloads your open files from disk, so their unsaved changes will be lost.'))) return
+  if (!mergeBlocked.value && !(await confirmDiscard(MERGE_WARNING))) return
   const base = baseBranch.value
   begin('update')
   try {
     await projectApi.syncWorkspace(store.projectId, base)
-    emit('changed', 'sync')
-    const outcome = await mergeFromProject(base)
-    if (outcome === 'merged') emit('notify', { tone: 'success', text: `Merged the latest ${base} into ${props.branch}` })
-    if (outcome === 'current') emit('notify', { tone: 'info', text: `${props.branch} already has the latest ${base}` })
+    await mergeFromProject(base, {
+      done: `Merged the latest ${base} into ${props.branch}`,
+      unchanged: `${props.branch} already has the latest ${base}`,
+    })
   } catch (e) {
-    emit('notify', { tone: 'error', text: branchActionError(e, `Failed to update from ${base}`) })
+    git.notify({ tone: 'error', text: branchActionError(e, `Failed to update from ${base}`) })
   } finally {
     busy.value = ''
     void load()
@@ -260,7 +250,7 @@ async function createMr() {
     void store.refresh()
     store.selectedMergeRequestId = res.mergeRequest.id
   } catch (e) {
-    emit('notify', { tone: 'error', text: branchActionError(e, 'Failed to open the merge request') })
+    git.notify({ tone: 'error', text: branchActionError(e, 'Failed to open the merge request') })
   } finally {
     busy.value = ''
     void load()
@@ -304,7 +294,7 @@ watch(() => props.branch, () => {
 watch(() => props.active, (active) => {
   if (active) void load()
 })
-watch(() => props.revision, () => void load())
+watch(() => git.headRevision, () => void load())
 
 onMounted(() => {
   void load()
@@ -343,7 +333,8 @@ onUnmounted(stopTimer)
         type="button"
         class="project-primary"
         :class="{ quiet: view.primary === 'branch' }"
-        :disabled="!!busy"
+        :disabled="!!busy || !!primaryBlocked"
+        :title="primaryBlocked || undefined"
         @click="runPrimary"
       >
         <span v-if="busy === view.primary" class="spinner" />
@@ -402,8 +393,8 @@ onUnmounted(stopTimer)
         v-if="showUpdate"
         type="button"
         class="project-link"
-        :disabled="!!busy"
-        :title="`Fetch the project's ${baseBranch} and merge it into ${branch}`"
+        :disabled="!!busy || !!mergeBlocked"
+        :title="mergeBlocked || `Fetch the project's ${baseBranch} and merge it into ${branch}`"
         @click="updateFromBase"
       >
         <span v-if="busy === 'update'" class="spinner" />

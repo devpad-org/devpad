@@ -292,10 +292,12 @@ func checkPreconditions(req gitActionRequest, st gitRepoState) *gitActionResult 
 }
 
 // branchMerged reports whether git branch -d would delete branch: its
-// commits are all in the branch it tracks, or in HEAD when it tracks none.
+// commits are all in the branch it tracks, or in HEAD when it tracks none
+// or what it tracks is gone. Git reads @{upstream} only after a branch's
+// short name, never after refs/heads/.
 func branchMerged(ctx context.Context, branch string) bool {
 	into := "HEAD"
-	if out, err := gitOutput(ctx, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "refs/heads/"+branch+"@{upstream}"); err == nil && strings.TrimSpace(out) != "" {
+	if out, err := gitOutput(ctx, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", branch+"@{upstream}"); err == nil && strings.TrimSpace(out) != "" {
 		into = strings.TrimSpace(out)
 	}
 	return gitExec(ctx, "merge-base", "--is-ancestor", "refs/heads/"+branch, into) == nil

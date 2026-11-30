@@ -273,6 +273,25 @@ func blockedActions(st gitRepoState) map[string]string {
 	return blocked
 }
 
+// statusBlocked is blockedActions as status sends it, with every action
+// the work holding the repo would refuse as busy: each that writes the
+// repo, but for a quick action behind another of devpad's quick actions,
+// which waits its turn instead. The IDE greys out what this lists and
+// needs no rule of its own about busy.
+func statusBlocked(st gitRepoState, busy *gitBusy) map[string]string {
+	blocked := blockedActions(st)
+	if busy == nil {
+		return blocked
+	}
+	for a := range gitWriteActions {
+		if !busy.Terminal && quickGitActions[a] && quickGitActions[busy.Action] {
+			continue
+		}
+		blocked[a] = reasonBusy
+	}
+	return blocked
+}
+
 // refusalText is the sentence a refusal carries for clients that don't put
 // its reason into words themselves.
 func refusalText(reason string, st gitRepoState, busy *gitBusy) string {

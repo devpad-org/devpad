@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { gitApi, type GitStatus } from '@/api/git'
-import { useFileWatcher } from '@/composables/useFileWatcher'
+import { computed, ref } from 'vue'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import GitRemotesModal from './GitRemotesModal.vue'
 
-const props = defineProps<{
+// The bar along the IDE's foot: the branch, its changes and how it stands
+// against its upstream, as the workspace git store last read them.
+defineProps<{
   workspaceId: number
 }>()
 
@@ -12,15 +13,11 @@ const emit = defineEmits<{
   (e: 'open-git'): void
 }>()
 
-const status = ref<GitStatus | null>(null)
-const loading = ref(false)
-const error = ref('')
+const git = useWorkspaceGitStore()
+const status = computed(() => git.status)
+const loading = computed(() => git.loading)
+const error = computed(() => git.error)
 const showRemotes = ref(false)
-
-const { connect: connectWatcher, disconnect: disconnectWatcher, onEvent, onResync } = useFileWatcher(
-  () => props.workspaceId
-)
-let refreshTimer: ReturnType<typeof setTimeout> | null = null
 
 const stagedCount = computed(() => (status.value?.files ?? []).filter((file) => file.staged).length)
 const unstagedCount = computed(() => (status.value?.files ?? []).filter((file) => !file.staged).length)
@@ -60,72 +57,9 @@ const statusTone = computed(() => {
   return changeCount.value > 0 ? 'warning' : 'success'
 })
 
-function getErrorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : 'Failed to load git status'
-}
-
-async function refresh(showLoading = false) {
-  if (!props.workspaceId) return
-
-  const currentWorkspaceId = props.workspaceId
-  if (showLoading) loading.value = true
-  error.value = ''
-
-  try {
-    const nextStatus = await gitApi.status(currentWorkspaceId)
-    if (props.workspaceId === currentWorkspaceId) {
-      status.value = nextStatus
-    }
-  } catch (err) {
-    if (props.workspaceId === currentWorkspaceId) {
-      error.value = getErrorMessage(err)
-    }
-  } finally {
-    if (props.workspaceId === currentWorkspaceId) {
-      loading.value = false
-    }
-  }
-}
-
-function debouncedRefresh() {
-  if (refreshTimer) clearTimeout(refreshTimer)
-  refreshTimer = setTimeout(() => {
-    void refresh()
-  }, 1000)
-}
-
 function openGitPanel() {
   emit('open-git')
 }
-
-onEvent(() => {
-  debouncedRefresh()
-})
-onResync(debouncedRefresh)
-
-watch(
-  () => props.workspaceId,
-  (workspaceId) => {
-    status.value = null
-    error.value = ''
-    if (workspaceId) {
-      connectWatcher()
-      void refresh(true)
-    } else {
-      disconnectWatcher()
-    }
-  }
-)
-
-onMounted(() => {
-  if (!props.workspaceId) return
-  connectWatcher()
-  void refresh(true)
-})
-
-onUnmounted(() => {
-  if (refreshTimer) clearTimeout(refreshTimer)
-})
 </script>
 
 <template>
@@ -191,7 +125,6 @@ onUnmounted(() => {
     :show="showRemotes"
     :workspace-id="workspaceId"
     @close="showRemotes = false"
-    @updated="refresh()"
   />
 </template>
 
