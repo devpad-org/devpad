@@ -96,8 +96,9 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   const notice = ref<GitNotice | null>(null)
   // Bumped when an action rewrote files on disk, so open editors reload.
   const filesRevision = ref(0)
-  // The files a per-file action rewrote, such as those discarded, so open
-  // editors reload them and no others; a new list each time.
+  // The files a per-file action rewrote, such as those discarded, as git
+  // names them (from the repo's root), so open editors reload them and no
+  // others; a new list each time.
   const rewrittenFiles = shallowRef<readonly string[]>([])
   // Bumped when HEAD, or the branch it names, may have moved.
   const headRevision = ref(0)

@@ -122,11 +122,26 @@ async function saveAllFiles() {
   }
 }
 
+// Git runs in the repo at /workspace and names files from there. A tab is
+// keyed by the path it was opened with: the full path from the explorer, or
+// the repo's own path from Source Control.
+const REPO_ROOT = '/workspace/'
+
+function repoPath(id: string): string {
+  return id.startsWith(REPO_ROOT) ? id.slice(REPO_ROOT.length) : id
+}
+
 // Re-reads every open file from disk, dropping unsaved edits, such as after
-// the workspace switched branches, or with paths only those files and the
-// files beneath them. Files that no longer exist are closed.
+// the workspace switched branches, or with paths (as git names them) only
+// those files and the files beneath them. Files that no longer exist are
+// closed.
 async function reloadFiles(paths?: readonly string[]) {
-  const within = (id: string) => !paths || paths.some((p) => id === p || id.startsWith(`${p.replace(/\/$/, '')}/`))
+  const dirs = paths?.map((p) => p.replace(/\/$/, ''))
+  const within = (id: string) => {
+    if (!dirs) return true
+    const path = repoPath(id)
+    return dirs.some((dir) => path === dir || path.startsWith(`${dir}/`))
+  }
   const files = openTabs.map((t) => t.id).filter(within)
   await Promise.all(files.map(async (path) => {
     try {
