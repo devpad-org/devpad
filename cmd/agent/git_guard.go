@@ -150,11 +150,12 @@ var longGitSubcommands = map[string]bool{
 	"pull":        true,
 }
 
-// terminalGitOperation finds git running one of longGitSubcommands on the
+// terminalGitOperation finds git running one of longGitSubcommands in the
 // workspace repo outside devpad's actions, or returns nil. Terminals and
 // the assistant's commands run in the agent's container as its user, so
-// procRoot shows their command lines, environments and working
-// directories.
+// procRoot shows their command lines and working directories. Git told to
+// work elsewhere, with -C or a work tree, moves there before it runs, so
+// its working directory is the repo it works on.
 func terminalGitOperation() *gitBusy {
 	root, err := filepath.EvalSymlinks(workspaceRoot)
 	if err != nil {
@@ -170,136 +171,39 @@ func terminalGitOperation() *gitBusy {
 		if err != nil || pid == self {
 			continue
 		}
-		proc := filepath.Join(procRoot, e.Name())
-		cmdline, err := os.ReadFile(filepath.Join(proc, "cmdline"))
+		cmdline, err := os.ReadFile(filepath.Join(procRoot, e.Name(), "cmdline"))
 		if err != nil || len(cmdline) == 0 {
 			continue
 		}
-		cmd := parseGitCommandLine(nulFields(cmdline))
-		if !longGitSubcommands[cmd.sub] {
+		sub := gitSubcommand(strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00"))
+		if !longGitSubcommands[sub] {
 			continue
 		}
-		cwd, err := os.Readlink(filepath.Join(proc, "cwd"))
-		if err != nil {
+		cwd, err := os.Readlink(filepath.Join(procRoot, e.Name(), "cwd"))
+		if err != nil || (cwd != root && !strings.HasPrefix(cwd, root+"/")) {
 			continue
 		}
-		// Git reads its repo from these when the command line doesn't
-		// name one.
-		if environ, err := os.ReadFile(filepath.Join(proc, "environ")); err == nil {
-			for _, v := range nulFields(environ) {
-				if dir, ok := strings.CutPrefix(v, "GIT_DIR="); ok && cmd.gitDir == "" {
-					cmd.gitDir = dir
-				} else if tree, ok := strings.CutPrefix(v, "GIT_WORK_TREE="); ok && cmd.workTree == "" {
-					cmd.workTree = tree
-				}
-			}
-		}
-		if !withinDir(cmd.target(cwd), root) {
-			continue
-		}
-		return &gitBusy{Action: cmd.sub, Terminal: true}
+		return &gitBusy{Action: sub, Terminal: true}
 	}
 	return nil
 }
 
-// nulFields splits a /proc file of NUL-terminated strings.
-func nulFields(b []byte) []string {
-	return strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
-}
-
-// gitCommandLine is what a git command line runs, and the options that
-// say where.
-type gitCommandLine struct {
-	// sub is the subcommand, "" when the command isn't git.
-	sub string
-	// dirs are the -C directories, in order: git moves into each, relative
-	// to the last, before it looks for a repo.
-	dirs []string
-	// gitDir and workTree are --git-dir and --work-tree, when given.
-	gitDir, workTree string
-}
-
-// gitOptionsWithValue are git's own options that take their value as the
-// next argument, which isn't the subcommand.
-var gitOptionsWithValue = map[string]bool{
-	"-C":            true,
-	"-c":            true,
-	"--git-dir":     true,
-	"--work-tree":   true,
-	"--namespace":   true,
-	"--config-env":  true,
-	"--attr-source": true,
-}
-
-// parseGitCommandLine reads a git command line's subcommand and the
-// options before it that move git to another repo.
-func parseGitCommandLine(args []string) gitCommandLine {
-	var c gitCommandLine
+// gitSubcommand returns the subcommand of a git command line, skipping
+// git's own options, or "" when args isn't git.
+func gitSubcommand(args []string) string {
 	if len(args) == 0 || filepath.Base(args[0]) != "git" {
-		return c
+		return ""
 	}
 	for i := 1; i < len(args); i++ {
-		a := args[i]
-		if gitOptionsWithValue[a] {
-			if i+1 == len(args) {
-				break
-			}
+		switch a := args[i]; {
+		case a == "-C" || a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
 			i++
-			switch a {
-			case "-C":
-				c.dirs = append(c.dirs, args[i])
-			case "--git-dir":
-				c.gitDir = args[i]
-			case "--work-tree":
-				c.workTree = args[i]
-			}
-			continue
-		}
-		if v, ok := strings.CutPrefix(a, "--git-dir="); ok {
-			c.gitDir = v
-		} else if v, ok := strings.CutPrefix(a, "--work-tree="); ok {
-			c.workTree = v
-		} else if !strings.HasPrefix(a, "-") {
-			c.sub = a
-			break
+		case strings.HasPrefix(a, "-"):
+		default:
+			return a
 		}
 	}
-	return c
-}
-
-// target is the directory git works on when run from cwd: the work tree it
-// names, else the git dir, else the directory each -C took it to. Git
-// resolves a relative --git-dir or --work-tree once it has followed every
-// -C, so they are read from there too.
-func (c gitCommandLine) target(cwd string) string {
-	dir := cwd
-	for _, d := range c.dirs {
-		dir = resolveDir(dir, d)
-	}
-	switch {
-	case c.workTree != "":
-		return resolveDir(dir, c.workTree)
-	case c.gitDir != "":
-		return resolveDir(dir, c.gitDir)
-	}
-	return dir
-}
-
-// resolveDir is path read from dir, with symlinks resolved where it exists.
-func resolveDir(dir, path string) string {
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(dir, path)
-	}
-	path = filepath.Clean(path)
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		return real
-	}
-	return path
-}
-
-// withinDir reports whether path is dir or inside it.
-func withinDir(path, dir string) bool {
-	return path == dir || strings.HasPrefix(path, dir+"/")
+	return ""
 }
 
 // gitRepoState is what the guard reads of the workspace repo.

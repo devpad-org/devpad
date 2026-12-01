@@ -91,29 +91,22 @@ func TestBlockedActions(t *testing.T) {
 	}
 }
 
-func TestParseGitCommandLine(t *testing.T) {
-	const cwd = "/home/devpad"
+func TestGitSubcommand(t *testing.T) {
 	tests := []struct {
-		args       []string
-		sub, where string
+		args []string
+		want string
 	}{
-		{[]string{"git", "rebase", "-i", "main"}, "rebase", cwd},
-		{[]string{"/usr/bin/git", "-C", "/workspace", "-c", "core.editor=vi", "merge", "main"}, "merge", "/workspace"},
-		{[]string{"git", "-C", "/", "-C", "workspace/src", "pull"}, "pull", "/workspace/src"},
-		{[]string{"git", "--git-dir", "/w/.git", "--no-pager", "pull"}, "pull", "/w/.git"},
-		{[]string{"git", "--git-dir=/w/.git", "--work-tree=/w", "rebase"}, "rebase", "/w"},
-		{[]string{"git", "-C", "/w", "--work-tree", "tree", "am"}, "am", "/w/tree"},
-		{[]string{"git", "--namespace", "rebase", "merge"}, "merge", cwd},
-		{[]string{"git", "--no-pager", "log"}, "log", cwd},
-		{[]string{"git", "-C"}, "", cwd},
-		{[]string{"git"}, "", cwd},
-		{[]string{"gitk", "rebase"}, "", cwd},
-		{[]string{"bash", "-c", "git rebase main"}, "", cwd},
+		{[]string{"git", "rebase", "-i", "main"}, "rebase"},
+		{[]string{"/usr/bin/git", "-C", "/workspace", "-c", "core.editor=vi", "merge", "main"}, "merge"},
+		{[]string{"git", "--git-dir", "/w/.git", "--no-pager", "pull"}, "pull"},
+		{[]string{"git", "--no-pager", "log"}, "log"},
+		{[]string{"git"}, ""},
+		{[]string{"gitk", "rebase"}, ""},
+		{[]string{"bash", "-c", "git rebase main"}, ""},
 	}
 	for _, tt := range tests {
-		c := parseGitCommandLine(tt.args)
-		if c.sub != tt.sub || c.target(cwd) != tt.where {
-			t.Errorf("parseGitCommandLine(%q): %q in %q, want %q in %q", tt.args, c.sub, c.target(cwd), tt.sub, tt.where)
+		if got := gitSubcommand(tt.args); got != tt.want {
+			t.Errorf("gitSubcommand(%q) = %q, want %q", tt.args, got, tt.want)
 		}
 	}
 }
@@ -523,7 +516,8 @@ func TestTerminalRebaseCountsAsBusy(t *testing.T) {
 }
 
 // Git run from elsewhere on the workspace repo holds it as git run in it
-// does, and git run in it on another repo doesn't.
+// does, and git run in it on another repo doesn't: git moves into the repo
+// it is told to work on before it runs.
 func TestTerminalGitOnTheRepoFromElsewhere(t *testing.T) {
 	tests := []struct {
 		name string
