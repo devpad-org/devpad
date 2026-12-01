@@ -1,12 +1,12 @@
 import type { GitBusy, GitOperation, GitReason } from '@/api/git'
 
 // The IDE's sentences about the workspace repo's state: why devpad refused
-// or git failed an action, and what a rebase or merge stopped part-way waits
+// or git failed an action, and what an operation stopped part-way waits
 // for. The agent sends reasons, never sentences the IDE shows.
 
 // What a sentence can name, as status or the action's result last said.
 export interface GitReasonContext {
-  // The rebase or merge stopped part-way.
+  // The rebase, merge, cherry-pick or revert stopped part-way.
   operation?: GitOperation | null
   // The work holding the repo.
   busy?: GitBusy | null
@@ -29,6 +29,15 @@ const ACTION_WORK: Record<string, string> = {
   pull: 'a pull',
   init: 'creating the repository',
   clone: 'a clone',
+  push: 'a push',
+  fetch: 'a fetch',
+  'delete-branch': 'deleting a branch',
+  'force-delete-branch': 'deleting a branch',
+  'remote-add': 'changing remotes',
+  'remote-remove': 'changing remotes',
+  'remote-rename': 'changing remotes',
+  'remote-set-url': 'changing remotes',
+  'set-config': 'saving your git identity',
   seed: 'setting up the repository',
   'init-contents': 'setting up the repository',
   'init-contents-undo': 'setting up the repository',
@@ -42,10 +51,17 @@ export const GIT_REASON_TEXT: Record<GitReason, (c: GitReasonContext) => string>
     if (busy) return `Git is busy with ${ACTION_WORK[busy.action] ?? busy.action}. Try again once it finishes.`
     return 'Git is busy. Try again once it finishes.'
   },
-  operation_in_progress: ({ operation }) =>
-    operation?.kind === 'rebase'
-      ? 'A rebase is stopped part-way. Continue or abort it in a terminal first.'
-      : 'A merge is stopped part-way. Commit or abort it first.',
+  operation_in_progress: ({ operation }) => {
+    switch (operation?.kind) {
+      case 'rebase':
+        return 'A rebase is stopped part-way. Continue or abort it in a terminal first.'
+      case 'cherry-pick':
+      case 'revert':
+        return `A ${operation.kind} is stopped part-way. Finish or abort it in a terminal first.`
+      default:
+        return 'A merge is stopped part-way. Commit or abort it first.'
+    }
+  },
   no_operation: () => "There's no rebase or merge in progress.",
   conflicts_unresolved: () => 'Some files still conflict. Resolve each one and stage it first.',
   conflict_markers: () => 'It still has conflict markers.',
@@ -67,12 +83,18 @@ export function mergeStoppedText(what: string): string {
   return `${what} stopped on conflicts. Resolve each conflicted file and stage it, then commit to finish.`
 }
 
-// What a rebase or merge stopped part-way waits for, when nothing more is
-// known of what stopped.
+// What a rebase, merge, cherry-pick or revert stopped part-way waits for,
+// when nothing more is known of what stopped.
 export function operationStoppedText(operation: GitOperation | null | undefined): string {
-  if (operation?.kind === 'rebase') {
-    const at = operation.step && operation.total ? ` at commit ${operation.step} of ${operation.total}` : ''
-    return `The rebase stopped${at}. Resolve its conflicts and stage them, then continue it in a terminal.`
+  switch (operation?.kind) {
+    case 'rebase': {
+      const at = operation.step && operation.total ? ` at commit ${operation.step} of ${operation.total}` : ''
+      return `The rebase stopped${at}. Resolve its conflicts and stage them, then continue it in a terminal.`
+    }
+    case 'cherry-pick':
+    case 'revert':
+      return `The ${operation.kind} stopped. Resolve its conflicts and stage them, then finish it in a terminal.`
+    default:
+      return mergeStoppedText('The merge')
   }
-  return mergeStoppedText('The merge')
 }

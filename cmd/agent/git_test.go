@@ -726,6 +726,47 @@ func TestDeleteBranchComparesWithItsUpstream(t *testing.T) {
 	runGit(t, repo, "rev-parse", "--verify", "refs/heads/stale")
 }
 
+// The IDE offers to delete a branch anyway only when git refused it for its
+// unmerged commits alone: deleting it anyway couldn't fix anything else.
+func TestDeleteBranchSaysUnmergedOnlyWhenForcingWouldWork(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	commitFile(t, repo, "a.txt", "a")
+	runGit(t, repo, "checkout", "-q", "-b", "elsewhere")
+	commitFile(t, repo, "b.txt", "b")
+	// An unmerged branch whose name starts with the deleted one's and a
+	// slash, which a ref pattern matches too.
+	runGit(t, repo, "branch", "gone/child")
+	runGit(t, repo, "checkout", "-q", "main")
+	runGit(t, repo, "worktree", "add", "-q", filepath.Join(t.TempDir(), "wt"), "elsewhere")
+	withWorkspaceRoot(t, repo)
+
+	for _, tt := range []struct{ name, branch string }{
+		{"a branch already deleted, from a stale list", "gone"},
+		{"an unmerged branch another worktree has checked out", "elsewhere"},
+	} {
+		res := postGitAction(t, `{"action":"delete-branch","branch":"`+tt.branch+`"}`)
+		if res["outcome"] != outcomeFailed || res["reason"] != nil {
+			t.Errorf("%s: %v", tt.name, res)
+		}
+	}
+	if res := postGitAction(t, `{"action":"delete-branch","branch":"gone/child"}`); res["reason"] != reasonNotFullyMerged {
+		t.Fatalf("delete-branch of an unmerged branch: %v", res)
+	}
+}
+
+// A rebase that has stopped holds the branch it rebases, which git won't
+// delete merged or not.
+func TestDeleteBranchBeingRebasedIsNotUnmerged(t *testing.T) {
+	conflictingRepo(t)
+	if res := doGitAction(t, `{"action":"rebase","branch":"main"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("rebase: %+v", res)
+	}
+	if res := doGitAction(t, `{"action":"delete-branch","branch":"feature"}`); res.Outcome != outcomeFailed || res.Reason != "" {
+		t.Fatalf("delete-branch of the branch being rebased: %+v", res)
+	}
+}
+
 // conflictingRepo makes a repo checked out on feature, whose two commits
 // change a.txt, which main's newer commit conflicts with, and add b.txt.
 func conflictingRepo(t *testing.T) string {

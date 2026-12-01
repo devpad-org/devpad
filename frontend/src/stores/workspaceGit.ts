@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import {
+  REPO_WRITE_ACTIONS,
   gitApi,
   gitSshHostKeyFromError,
   type GitAction,
@@ -33,6 +34,8 @@ export interface GitRun {
   action: GitAction
   // The control that started it, such as a branch's row, for its spinner.
   key: string
+  // The file a per-file action acts on.
+  path?: string
 }
 
 export interface GitRunOptions {
@@ -55,6 +58,25 @@ export interface GitRunResult {
   notice: GitNotice | null
 }
 
+// What a run comes to for its caller once the store is bound to another
+// workspace before it ends: the run was the last workspace's, so there is
+// nothing to act on or say in this one.
+function unboundResult(): GitRunResult {
+  return { read: { outcome: 'refused', reloadFiles: false, headMoved: false }, result: null, notice: null }
+}
+
+// Whether run, running here, holds up action. Actions that write the repo
+// run one at a time, as the agent runs them, but per-file actions on
+// different files, which it runs one after another; a file's own actions
+// wait for one another; and no action runs twice at once. Anything else,
+// such as a push or a fetch, only moves refs or config, so it runs beside
+// whatever else is running, as the agent lets it.
+function holds(run: GitRun, action: GitAction, path?: string): boolean {
+  if (run.path !== undefined && path !== undefined) return run.path === path
+  if (run.action === action) return true
+  return REPO_WRITE_ACTIONS.has(run.action) && REPO_WRITE_ACTIONS.has(action)
+}
+
 // The IDE's git for the workspace it shows: the only caller of git status
 // and git actions. Components read status from it and run actions through
 // it, so an action's result is handled, and the rest of the IDE told, even
@@ -67,13 +89,16 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   const loading = ref(false)
   // Why status couldn't be read.
   const error = ref('')
-  // The action running, other than per-file ones.
-  const inFlight = ref<GitRun | null>(null)
+  // The actions running, each list replaced rather than changed.
+  const runs = shallowRef<readonly GitRun[]>([])
   // The files per-file actions are running on.
-  const busyPaths = ref<ReadonlySet<string>>(new Set())
+  const busyPaths = computed<ReadonlySet<string>>(() => new Set(runs.value.flatMap((r) => (r.path === undefined ? [] : [r.path]))))
   const notice = ref<GitNotice | null>(null)
   // Bumped when an action rewrote files on disk, so open editors reload.
   const filesRevision = ref(0)
+  // The files a per-file action rewrote, such as those discarded, so open
+  // editors reload them and no others; a new list each time.
+  const rewrittenFiles = shallowRef<readonly string[]>([])
   // Bumped when HEAD, or the branch it names, may have moved.
   const headRevision = ref(0)
   // An SSH host key the user is asked to trust before an action goes on.
@@ -106,8 +131,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     status.value = null
     error.value = ''
     loading.value = false
-    inFlight.value = null
-    busyPaths.value = new Set()
+    runs.value = []
     clearRefreshTimer()
     dismissNotice()
     answerHostKey(false)
@@ -149,15 +173,12 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     refreshTimer = null
   }
 
-  // Why action can't run now, or '' when it can: another action is running
-  // here, or the agent's status says the repo's state or the work holding
-  // it blocks the action. A per-file action names its file.
+  // Why action can't run now, or '' when it can: an action running here
+  // holds it up, or the agent's status says the repo's state or the work
+  // holding it blocks the action. A per-file action names its file.
   function whyNot(action: GitAction, path?: string): string {
-    const running = inFlight.value
-    if (running) return GIT_REASON_TEXT.busy({ busy: { action: running.action } })
-    if (path === undefined ? busyPaths.value.size > 0 : busyPaths.value.has(path)) {
-      return GIT_REASON_TEXT.busy({ busy: { action } })
-    }
+    const holder = runs.value.find((r) => holds(r, action, path))
+    if (holder) return GIT_REASON_TEXT.busy({ busy: { action: holder.action } })
     const s = status.value
     if (!s) return ''
     const reason = s.blocked?.[action]
@@ -174,7 +195,17 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
 
   // Whether the action started by key is running.
   function running(key: string): boolean {
-    return inFlight.value?.key === key
+    return runs.value.some((r) => r.key === key)
+  }
+
+  // Marks an action running until the returned release is called, which
+  // does nothing once the store is bound elsewhere.
+  function begin(run: GitRun): () => void {
+    const gen = generation
+    runs.value = [...runs.value, run]
+    return () => {
+      if (gen === generation) runs.value = runs.value.filter((r) => r !== run)
+    }
   }
 
   // Runs a git action in the bound workspace, says what it came to in the
@@ -182,6 +213,8 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   // rewrote them, and views of history when HEAD moved. Status is read
   // again before it resolves, so a next action sees the state this one
   // left. An action status says can't run is refused here, with the reason.
+  // One that ends after the store is bound to another workspace tells its
+  // caller nothing (unboundResult).
   async function run(action: GitAction, opts: GitActionOptions, words: GitWords, ro: GitRunOptions = {}): Promise<GitRunResult> {
     const id = workspaceId.value
     const gen = generation
@@ -193,18 +226,11 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     }
 
     // The action holds its controls until status shows what it left.
-    if (ro.path !== undefined) busyPaths.value = new Set(busyPaths.value).add(ro.path)
-    else inFlight.value = { action, key: ro.key ?? action }
-    const release = () => {
-      if (gen !== generation) return
-      if (ro.path !== undefined) {
-        const next = new Set(busyPaths.value)
-        next.delete(ro.path)
-        busyPaths.value = next
-      } else {
-        inFlight.value = null
-      }
-    }
+    const release = begin({
+      action,
+      key: ro.key ?? (ro.path === undefined ? action : `${action}:${ro.path}`),
+      path: ro.path,
+    })
 
     let result: GitActionResult | null = null
     let read: GitRead
@@ -221,20 +247,25 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
         note = gitErrorNotice(words, e)
         prompt = gitSshHostKeyFromError(e)
       }
-      if (gen !== generation) return { read, result, notice: note }
-      if (read.reloadFiles) filesRevision.value++
+      if (gen !== generation) return unboundResult()
+      if (read.reloadFiles) {
+        // A discard rewrites only the files it names, and an editor open
+        // on any other file keeps its unsaved changes.
+        if (action === 'discard' && opts.files?.length) rewrittenFiles.value = [...opts.files]
+        else filesRevision.value++
+      }
       if (read.headMoved) headRevision.value++
       await refresh()
     } finally {
       release()
     }
-    if (gen !== generation) return { read, result, notice: note }
+    if (gen !== generation) return unboundResult()
 
     // Git couldn't reach a server whose key it doesn't know yet: once the
     // user trusts it, the action runs again.
     if (prompt) {
       if (await askHostKey(prompt)) return run(action, opts, words, ro)
-      return { read, result, notice: null }
+      return gen === generation ? { read, result, notice: null } : unboundResult()
     }
     if (note && !ro.quiet) notify(note)
     return { read, result, notice: note }
@@ -247,7 +278,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     const why = whyNot('checkout')
     if (why) throw new Error(why)
     const gen = generation
-    inFlight.value = { action: 'checkout', key }
+    const release = begin({ action: 'checkout', key })
     try {
       const res = await projectApi.checkoutBranch(projectId, branch)
       if (gen === generation) {
@@ -256,10 +287,8 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
       }
       return res
     } finally {
-      if (gen === generation) {
-        await refresh()
-        if (gen === generation) inFlight.value = null
-      }
+      if (gen === generation) await refresh()
+      release()
     }
   }
 
@@ -326,10 +355,11 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     status,
     loading,
     error,
-    inFlight,
+    runs,
     busyPaths,
     notice,
     filesRevision,
+    rewrittenFiles,
     headRevision,
     hostKey,
     acceptingHostKey,

@@ -123,9 +123,11 @@ async function saveAllFiles() {
 }
 
 // Re-reads every open file from disk, dropping unsaved edits, such as after
-// the workspace switched branches. Files that no longer exist are closed.
-async function reloadFiles() {
-  const files = openTabs.map((t) => t.id)
+// the workspace switched branches, or with paths only those files and the
+// files beneath them. Files that no longer exist are closed.
+async function reloadFiles(paths?: readonly string[]) {
+  const within = (id: string) => !paths || paths.some((p) => id === p || id.startsWith(`${p.replace(/\/$/, '')}/`))
+  const files = openTabs.map((t) => t.id).filter(within)
   await Promise.all(files.map(async (path) => {
     try {
       const content = await workspaceApi.readFile(props.workspaceId, path)

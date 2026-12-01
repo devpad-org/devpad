@@ -6,8 +6,9 @@
 //    reloads files after any action that can write them;
 //  - HEAD has moved only when an action that can move it did something;
 //  - each outcome's notice: done and unchanged say the caller's words, a
-//    stopped rebase or merge says what it waits for, a refusal says why, and
-//    a failure shows git's output beneath the caller's words;
+//    stopped rebase, merge, cherry-pick or revert says what it waits for, a
+//    refusal says why, and a failure shows git's output beneath the
+//    caller's words;
 //  - every reason has its sentence, and one this IDE predates falls back to
 //    the agent's own.
 // Run with `npm run check-git-results` (`npm run build` runs it too); exits
@@ -132,7 +133,11 @@ const MOVED = 'b'.repeat(40)
   }
   check(gitReasonText('busy', { busy: { action: 'rebase', terminal: true } })?.includes('terminal'), 'busy names a terminal\'s git')
   check(gitReasonText('busy', { busy: { action: 'checkout-new' } })?.includes('creating a branch'), 'busy names devpad\'s action')
-  check(gitReasonText('operation_in_progress', { operation: { kind: 'rebase' } })?.includes('rebase'), 'a stopped rebase is named')
+  for (const kind of ['rebase', 'cherry-pick', 'revert']) {
+    check(gitReasonText('operation_in_progress', { operation: { kind } })?.includes(kind), `a stopped ${kind} is named`)
+    const stopped = notice('pull', { success: false, outcome: 'stopped', output: '', operation: { kind } }, { failed: "Couldn't pull" })
+    check(stopped?.tone === 'info' && stopped.text.includes(kind), `a ${kind} that stopped says what it waits for`)
+  }
   check(gitReasonText('toString') === undefined && gitReasonText('nope') === undefined && gitReasonText(undefined) === undefined, 'an unknown reason has no sentence')
 }
 

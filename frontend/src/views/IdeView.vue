@@ -752,6 +752,7 @@ function taskDeleted(id: number) {
 // git action rewrote files on disk, so open files reload from them.
 watch(() => (workspaceLive.value ? workspace.value?.id ?? 0 : 0), (id) => git.bind(id), { immediate: true })
 watch(() => git.filesRevision, () => void editorPanel.value?.reloadFiles())
+watch(() => git.rewrittenFiles, (paths) => void editorPanel.value?.reloadFiles(paths))
 
 // A task's or an agent's branch was checked out, through the git store.
 function checkedOut() {

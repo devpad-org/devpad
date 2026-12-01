@@ -245,7 +245,8 @@ async function choose(item: Item) {
     close()
     return
   }
-  if (git.inFlight) return
+  // A second click on a row whose action is running does nothing.
+  if (git.running(item.key)) return
   if (item.kind === 'create') return createBranch(item.name)
   if (item.kind === 'project') return checkoutProjectBranch(item)
   return checkoutBranch(item.branch, item.key)
@@ -275,12 +276,15 @@ async function checkoutProjectBranch(item: Extract<Item, { kind: 'project' }>) {
     return
   }
   if (!(await confirmDiscard(SWITCH_WARNING))) return
+  // Nothing is said in another workspace the store is bound to meanwhile.
+  const workspace = git.workspaceId
   try {
     const res = await git.checkoutProjectBranch(projectId, item.name, item.key)
+    if (git.workspaceId !== workspace) return
     git.notify({ tone: 'success', text: `Switched to ${res.branch}` })
     close()
   } catch (e) {
-    git.notify({ tone: 'error', text: branchActionError(e, 'Failed to switch branches') })
+    if (git.workspaceId === workspace) git.notify({ tone: 'error', text: branchActionError(e, 'Failed to switch branches') })
   }
 }
 
@@ -392,7 +396,7 @@ defineExpose({ show })
           class="branch-item branch-item--create"
           :data-active="activeKey === createItem.key"
           :aria-selected="activeKey === createItem.key"
-          :disabled="git.inFlight !== null || !!createBlocked"
+          :disabled="!!createBlocked"
           :title="createBlocked || undefined"
           @mouseenter="activeIndex = 0"
           @click="choose(createItem)"
@@ -454,7 +458,7 @@ defineExpose({ show })
               <button
                 type="button"
                 class="branch-action"
-                :disabled="git.inFlight !== null || !!mergeBlocked"
+                :disabled="!!mergeBlocked"
                 :title="mergeBlocked || `Merge into ${current}`"
                 :aria-label="`Merge ${item.branch.name} into ${current}`"
                 @click.stop="mergeBranch(item.branch, item.key)"

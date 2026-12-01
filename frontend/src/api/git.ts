@@ -16,7 +16,8 @@ export interface GitStatus {
   remotes: string[]
   userName: string
   userEmail: string
-  // A rebase or merge stopped part-way, absent when there is none.
+  // A rebase, merge, cherry-pick or revert stopped part-way, absent when
+  // there is none.
   operation?: GitOperation | null
   // Each action the repo's state blocks, with the reason, which the agent
   // also refuses it for. Absent from an agent older than the guard.
@@ -52,6 +53,28 @@ export type GitAction =
   | 'remote-set-url'
   | 'set-config'
   | 'accept-ssh-host-key'
+
+// The actions that write the workspace repo's index, HEAD or work tree,
+// which the agent runs one at a time (its gitWriteActions, which a Go test
+// holds this to). The rest only move refs or config, so they run beside
+// anything.
+export const REPO_WRITE_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
+  'stage',
+  'unstage',
+  'commit',
+  'checkout',
+  'checkout-new',
+  'merge',
+  'merge-abort',
+  'rebase',
+  'rebase-continue',
+  'rebase-skip',
+  'rebase-abort',
+  'pull',
+  'discard',
+  'init',
+  'clone',
+])
 
 // What an action is sent besides its name; each action reads the fields it
 // needs.
@@ -92,11 +115,12 @@ export interface GitBusy {
   since?: string
 }
 
-// A rebase or merge that has stopped part-way, usually on a conflict, for
-// the user to finish or abort. Its conflicted files have the status
-// 'conflicted' until they are staged.
+// A rebase, merge, cherry-pick or revert that has stopped part-way,
+// usually on a conflict, for the user to finish or abort. Its conflicted
+// files have the status 'conflicted' until they are staged. Devpad starts
+// only rebases and merges; the others come from a terminal.
 export interface GitOperation {
-  kind: 'rebase' | 'merge'
+  kind: 'rebase' | 'merge' | 'cherry-pick' | 'revert'
   // The branch being rebased, since HEAD is detached meanwhile.
   branch?: string
   // The commit a rebase stopped at, counting from 1, of total.

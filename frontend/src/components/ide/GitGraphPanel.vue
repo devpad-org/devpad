@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, toRef, watch } from 'vue'
+import { computed, inject, onMounted, ref, toRef, watch } from 'vue'
 import {
   gitApi,
   gitSshHostKeyFromError,
@@ -15,6 +15,7 @@ import { fullTime, timeAgo, unixSecondsToIso } from '@/utils/time'
 import PipelineStatusIcon from '@/components/pipeline/PipelineStatusIcon.vue'
 import { PIPELINE_STATUS, commitPipelineLabel } from '@/components/pipeline/pipelineFormat'
 import MonacoDiffViewer from './MonacoDiffViewer.vue'
+import { confirmDiscardKey } from './ideShell'
 
 // The Git Graph: the workspace's history across branches, Push, Pull and
 // Fetch, and the diff of a file picked in Source Control. It reads history
@@ -52,6 +53,8 @@ interface GitWorkingDiffRequest {
 type GitDiffRequest = GitCommitDiffRequest | GitWorkingDiffRequest
 
 const git = useWorkspaceGitStore()
+// Asks before reloading files loses unsaved editor changes.
+const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 const status = computed(() => git.status)
 const commits = ref<GitCommit[]>([])
 const branches = ref<GitBranch[]>([])
@@ -161,8 +164,12 @@ function syncBlocked(action: SyncAction): string {
   return syncing.value ? '' : git.whyNot(action)
 }
 
+const PULL_WARNING = 'Pulling reloads your open files from disk, so their unsaved changes will be lost.'
+
+// A pull the repo's state blocks is refused before anything is asked.
 async function doAction(action: SyncAction) {
   showPullMenu.value = false
+  if (action === 'pull' && !git.whyNot('pull') && !(await confirmDiscard(PULL_WARNING))) return
   await git.run(action, {}, SYNC_WORDS[action], { key: action })
 }
 

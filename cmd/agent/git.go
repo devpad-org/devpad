@@ -177,10 +177,10 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// gitOperation is a rebase or merge that has stopped part-way, usually on a
-// conflict, for the user to finish or abort.
+// gitOperation is a rebase, merge, cherry-pick or revert that has stopped
+// part-way, usually on a conflict, for the user to finish or abort.
 type gitOperation struct {
-	// Kind is "rebase" or "merge".
+	// Kind is "rebase", "merge", "cherry-pick" or "revert".
 	Kind string `json:"kind"`
 	// Branch is the branch being rebased, since HEAD is detached meanwhile.
 	Branch string `json:"branch,omitempty"`
@@ -189,10 +189,12 @@ type gitOperation struct {
 	Total int `json:"total,omitempty"`
 }
 
-// gitOperationInProgress reads the state git keeps while a rebase or merge
-// is under way, or returns nil when there is none. A rebase started in the
-// terminal counts too, interactive or not; git am, which shares the apply
-// backend's directory, does not.
+// gitOperationInProgress reads the state git keeps while a rebase, merge,
+// cherry-pick or revert is under way, or returns nil when there is none.
+// Devpad starts only rebases and merges, but any of them can be started in
+// a terminal, and a rebase counts interactive or not; git am, which shares
+// the apply backend's directory, does not. A rebase is read first: an
+// interactive one can leave CHERRY_PICK_HEAD behind as it picks.
 func gitOperationInProgress(ctx context.Context) *gitOperation {
 	out, err := gitOutput(ctx, "rev-parse", "--absolute-git-dir")
 	if err != nil {
@@ -223,10 +225,40 @@ func gitOperationInProgress(ctx context.Context) *gitOperation {
 		}
 		return op
 	}
-	if gitExec(ctx, "rev-parse", "--quiet", "--verify", "MERGE_HEAD") == nil {
-		return &gitOperation{Kind: "merge"}
+	for _, stopped := range []struct{ ref, kind string }{
+		{"MERGE_HEAD", "merge"},
+		{"CHERRY_PICK_HEAD", "cherry-pick"},
+		{"REVERT_HEAD", "revert"},
+	} {
+		if gitExec(ctx, "rev-parse", "--quiet", "--verify", stopped.ref) == nil {
+			return &gitOperation{Kind: stopped.kind}
+		}
+	}
+	if kind := sequencerKind(filepath.Join(gitDir, "sequencer", "todo")); kind != "" {
+		return &gitOperation{Kind: kind}
 	}
 	return nil
+}
+
+// sequencerKind reads what a cherry-pick or revert of several commits still
+// has to do, which outlasts CHERRY_PICK_HEAD or REVERT_HEAD: once the
+// commit it stopped at is committed, git cherry-pick --continue goes on to
+// the rest. It returns "" when there is no such list, as git status does
+// for one whose first line is neither a pick nor a revert.
+func sequencerKind(todo string) string {
+	b, err := os.ReadFile(todo)
+	if err != nil {
+		return ""
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	command, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+	switch command {
+	case "pick", "p":
+		return "cherry-pick"
+	case "revert":
+		return "revert"
+	}
+	return ""
 }
 
 func readGitStateInt(path string) int {
