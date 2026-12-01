@@ -31,9 +31,11 @@ import ProjectTaskTable from '@/components/project/ProjectTaskTable.vue'
 import TaskModal from '@/components/project/TaskModal.vue'
 import MergeRequestModal from '@/components/mergerequest/MergeRequestModal.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
-import { confirmDiscardKey, ideShellKey, type BranchChange } from '@/components/ide/ideShell'
+import GitSshHostKeyModal from '@/components/ide/GitSshHostKeyModal.vue'
+import { confirmDiscardKey, ideShellKey } from '@/components/ide/ideShell'
 import { useServiceStore } from '@/stores/services'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import { useAttentionStore } from '@/stores/attention'
 import { useResizable } from '@/composables/useResizable'
 import { useIsMobile } from '@/composables/useMediaQuery'
@@ -47,6 +49,7 @@ const route = useRoute()
 const router = useRouter()
 const serviceStore = useServiceStore()
 const projectStore = useActiveProjectStore()
+const git = useWorkspaceGitStore()
 const attention = useAttentionStore()
 
 // The shell runs in one of two modes. At /projects/:id it is the project's
@@ -61,8 +64,6 @@ const loading = ref(true)
 const error = ref<string | null>(null)
 const workspaceAction = ref<'' | 'creating' | 'starting' | 'stopping' | 'restarting'>('')
 const workspaceError = ref('')
-// Bumped when the workspace's branch moves, to reload the git panels.
-const gitRevision = ref(0)
 let workspacePollTimer: ReturnType<typeof setInterval> | null = null
 
 // Workspace panels need a running container. Outside project mode the
@@ -450,7 +451,6 @@ function resetShell() {
   setWorkspace(null)
   workspaceAction.value = ''
   workspaceError.value = ''
-  gitRevision.value = 0
   activeActivity.value = 'ai'
   activeFile.value = null
   selectedGitCommit.value = null
@@ -748,18 +748,14 @@ function taskDeleted(id: number) {
   void projectStore.refresh()
 }
 
-// A checkout moves HEAD to other files: the git panels start over and open
-// files reload from the new branch. A commit or a new branch moves HEAD
-// without touching the files, so only the git panels start over. Publish
-// and sync move only refs, which the panels pick up on their own refresh.
-function branchChanged(kind: BranchChange) {
-  if (kind === 'publish' || kind === 'sync') return
-  gitRevision.value++
-  if (kind === 'checkout') void editorPanel.value?.reloadFiles()
-}
+// The git store works for the workspace while it runs, and says when a
+// git action rewrote files on disk, so open files reload from them.
+watch(() => (workspaceLive.value ? workspace.value?.id ?? 0 : 0), (id) => git.bind(id), { immediate: true })
+watch(() => git.filesRevision, () => void editorPanel.value?.reloadFiles())
+watch(() => git.rewrittenFiles, (paths) => void editorPanel.value?.reloadFiles(paths))
 
+// A task's or an agent's branch was checked out, through the git store.
 function checkedOut() {
-  branchChanged('checkout')
   openGitPanel()
 }
 
@@ -880,6 +876,7 @@ onUnmounted(() => {
   answerDiscard(false)
   stopWorkspacePolling()
   projectStore.close()
+  git.bind(0)
 })
 
 function handleFileSelect(path: string) {
@@ -1564,12 +1561,10 @@ const backLabel = computed(() => {
             :project-mode="isProjectMode"
             :project-id="workspace?.projectId ?? null"
             :active="activeActivity === 'git'"
-            :revision="gitRevision"
             @open-pipeline="openPipeline"
             @commit-file-select="handleGitCommitFileSelect"
             @working-file-select="handleGitWorkingFileSelect"
             @clear-commit="clearSelectedGitCommit"
-            @changed="branchChanged"
           />
           <WorkspaceInfoPanel
             v-show="activeActivity === 'info'"
@@ -1636,7 +1631,6 @@ const backLabel = computed(() => {
             <AiAgentPanel
               :workspace-id="workspace?.id ?? 0"
               :project-id="isProjectMode ? projectId : null"
-              @branch-changed="branchChanged"
               :selected-agent-id="selectedAgentId"
               :focused-run-id="focusedAgentRunId"
               @clear-focused-run="focusedAgentRunId = null"
@@ -1678,7 +1672,6 @@ const backLabel = computed(() => {
             </div>
             <div v-show="activeActivity === 'git'" class="ide-surface-pane">
               <GitGraphPanel
-                :key="`graph-${gitRevision}`"
                 :workspace-id="workspace?.id ?? 0"
                 :project-id="workspace?.projectId ?? null"
                 :active="activeActivity === 'git'"
@@ -1739,7 +1732,6 @@ const backLabel = computed(() => {
     </div>
     <GitStatusBar
       v-if="workspaceLive && !mobileProject"
-      :key="`status-${gitRevision}`"
       :workspace-id="workspace?.id ?? 0"
       @open-git="openGitPanel"
     />
@@ -1767,6 +1759,14 @@ const backLabel = computed(() => {
       @deleted="taskDeleted"
     />
     <GitPushToasts v-if="isProjectMode" />
+    <GitSshHostKeyModal
+      :show="git.hostKey !== null"
+      :host-key="git.hostKey"
+      :loading="git.acceptingHostKey"
+      :error="git.hostKeyError"
+      @accept="git.acceptHostKey"
+      @cancel="git.declineHostKey"
+    />
     <ConfirmModal
       :show="!!discardPrompt"
       :title="discardPrompt?.title ?? ''"

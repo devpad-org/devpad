@@ -2,6 +2,7 @@
 import { inject, ref, watch } from 'vue'
 import { projectApi, type Sandbox } from '@/api/projects'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import StatusBadge from './StatusBadge.vue'
 import { branchActionError } from './branchErrors'
 import { confirmDiscardKey } from '@/components/ide/ideShell'
@@ -18,6 +19,7 @@ const props = defineProps<{
 const emit = defineEmits<{ 'checked-out': [branch: string] }>()
 
 const store = useActiveProjectStore()
+const git = useWorkspaceGitStore()
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 const busy = ref<number | null>(null)
 const error = ref('')
@@ -68,7 +70,7 @@ async function checkout(sandbox: Sandbox) {
   error.value = ''
   notice.value = ''
   try {
-    const res = await projectApi.checkoutBranch(store.projectId, sandbox.branch)
+    const res = await git.checkoutProjectBranch(store.projectId, sandbox.branch, 'agent-checkout')
     notice.value = res.created
       ? `Checked out ${res.branch}.`
       : res.sha === res.upstreamSha

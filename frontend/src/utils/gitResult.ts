@@ -1,0 +1,143 @@
+import type { GitAction, GitActionResult, GitOutcome, GitReason } from '@/api/git'
+import { gitReasonText, operationStoppedText } from './gitCopy'
+
+// Reads what a git action did, from the result the agent worked out of the
+// repo before and after it, and says it as a notice. Nothing here reads
+// git's output, which a notice only shows. The workspace git store is its
+// one caller; `npm run check-git-results` checks it.
+
+// A message the Source Control panel shows after a git action: what
+// happened, and for a failure the output git printed.
+export interface GitNotice {
+  tone: 'success' | 'error' | 'info'
+  text: string
+  detail?: string
+}
+
+// What a git action did, as the rest of the IDE acts on it.
+export interface GitRead {
+  outcome: GitOutcome
+  reason?: GitReason
+  // Files on disk changed, so open editors are stale.
+  reloadFiles: boolean
+  // HEAD, or the branch it names, may have moved, so history and how the
+  // branch stands against the project are stale.
+  headMoved: boolean
+}
+
+// What a caller says about its action, for its notice.
+export interface GitWords {
+  // What a done action did, or how to say it from the result, such as the
+  // commit a commit made; no notice when absent.
+  done?: string | ((result: GitActionResult) => string)
+  // What an action that had nothing to do found; done's words when absent.
+  unchanged?: string
+  // What stopped part-way; a sentence about the stopped rebase or merge
+  // when absent.
+  stopped?: string
+  // What couldn't be done, such as "Couldn't merge x into y".
+  failed: string
+}
+
+// Actions that can move HEAD or change the branch it names.
+const HEAD_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
+  'commit',
+  'checkout',
+  'checkout-new',
+  'merge',
+  'merge-abort',
+  'rebase',
+  'rebase-continue',
+  'rebase-skip',
+  'rebase-abort',
+  'pull',
+  'init',
+  'clone',
+])
+
+// Actions that can rewrite files on disk, which an agent older than
+// outcomes doesn't say it did: their result always reloads open files.
+const FILE_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
+  'checkout',
+  'merge',
+  'merge-abort',
+  'rebase',
+  'rebase-continue',
+  'rebase-skip',
+  'rebase-abort',
+  'pull',
+  'discard',
+  'clone',
+])
+
+// Reads a result. One from an agent older than outcomes, which sends only
+// success and git's text, is done when it succeeded and failed otherwise,
+// and reloads files after any action that can write them.
+export function readGitResult(action: GitAction, result: GitActionResult): GitRead {
+  if (!result.outcome) {
+    return {
+      outcome: result.success ? 'done' : 'failed',
+      reloadFiles: FILE_ACTIONS.has(action),
+      headMoved: result.success && HEAD_ACTIONS.has(action),
+    }
+  }
+  const ran = result.outcome === 'done' || result.outcome === 'stopped'
+  return {
+    outcome: result.outcome,
+    reason: result.reason,
+    reloadFiles: !!result.reloadFiles,
+    headMoved: HEAD_ACTIONS.has(action) && (ran || (result.headBefore ?? '') !== (result.headAfter ?? '')),
+  }
+}
+
+// The read of an action that never reached the agent, or that the agent
+// turned down as a bad request.
+export function unreachedGitRead(): GitRead {
+  return { outcome: 'failed', reloadFiles: false, headMoved: false }
+}
+
+// The notice for a result, or null when there is nothing to say.
+export function gitNoticeFor(read: GitRead, result: GitActionResult, words: GitWords): GitNotice | null {
+  switch (read.outcome) {
+    case 'done': {
+      const text = typeof words.done === 'function' ? words.done(result) : words.done
+      return text ? { tone: 'success', text } : null
+    }
+    case 'unchanged': {
+      const text = words.unchanged ?? (typeof words.done === 'function' ? words.done(result) : words.done)
+      return text ? { tone: 'info', text } : null
+    }
+    case 'stopped':
+      return { tone: 'info', text: words.stopped ?? operationStoppedText(result.operation) }
+    case 'refused':
+      // The agent's own sentence stands in for a reason this IDE predates.
+      return {
+        tone: 'error',
+        text: sentences(words.failed, gitReasonText(read.reason, { operation: result.operation }) ?? result.error),
+      }
+    default:
+      return {
+        tone: 'error',
+        text: sentences(words.failed, gitReasonText(read.reason, { operation: result.operation })),
+        detail: result.output || result.error || undefined,
+      }
+  }
+}
+
+// The notice for an action refused before it was sent, for why.
+export function gitRefusedNotice(words: GitWords, why: string): GitNotice {
+  return { tone: 'error', text: sentences(words.failed, why) }
+}
+
+// The notice for an action whose request failed before any result, such as
+// a network error.
+export function gitErrorNotice(words: GitWords, err: unknown): GitNotice {
+  const message = err instanceof Error ? err.message : ''
+  return { tone: 'error', text: words.failed, detail: message || undefined }
+}
+
+// Joins a headline and the sentence that explains it.
+function sentences(headline: string, why: string | undefined): string {
+  if (!why) return headline
+  return `${headline.replace(/[.!]$/, '')}. ${why}`
+}

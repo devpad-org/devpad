@@ -14,7 +14,6 @@ import AiMessageCopyButton from '@/components/ide/AiMessageCopyButton.vue'
 import AiQuestionCard from '@/components/ide/AiQuestionCard.vue'
 import AiImageAttachments, { storedImageItems, type ImageAttachmentItem } from '@/components/ide/AiImageAttachments.vue'
 import ApprovalDetails from '@/components/ide/ApprovalDetails.vue'
-import type { BranchChange } from '@/components/ide/ideShell'
 import HandoffModal from '@/components/project/HandoffModal.vue'
 import type { Task } from '@/api/tasks'
 import { useActiveProjectStore } from '@/stores/activeProject'
@@ -40,7 +39,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'clear-focused-run'): void
   (e: 'select-agent', agentId: string): void
-  (e: 'branch-changed', kind: BranchChange): void
 }>()
 
 interface TextSegment {
@@ -1937,7 +1935,6 @@ function scrollToBottom(options: { force?: boolean } = {}) {
       :default-effort="thinkingEffort"
       @close="showHandoff = false"
       @created="handedOffTask"
-      @branch-changed="(kind) => emit('branch-changed', kind)"
     />
   </div>
 </template>

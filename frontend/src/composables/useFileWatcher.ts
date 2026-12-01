@@ -1,4 +1,4 @@
-import { ref, onBeforeUnmount } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 
 export interface FsEvent {
   type: 'create' | 'write' | 'remove' | 'rename'
@@ -7,7 +7,11 @@ export interface FsEvent {
   isDir: boolean
 }
 
-export function useFileWatcher(workspaceId: () => number) {
+// Watches a workspace's files over a WebSocket, reconnecting when it drops.
+// A component's watcher closes when it unmounts; one that outlives
+// components, such as the workspace git store's, passes closeOnUnmount
+// false and disconnects itself.
+export function useFileWatcher(workspaceId: () => number, { closeOnUnmount = true } = {}) {
   const connected = ref(false)
   let ws: WebSocket | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -92,9 +96,11 @@ export function useFileWatcher(workspaceId: () => number) {
     resyncListeners.push(listener)
   }
 
-  onBeforeUnmount(() => {
-    disconnect()
-  })
+  if (closeOnUnmount) {
+    onBeforeUnmount(() => {
+      disconnect()
+    })
+  }
 
   return { connected, connect, disconnect, onEvent, onResync }
 }

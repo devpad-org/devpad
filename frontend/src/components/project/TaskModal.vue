@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { taskApi, type Task } from '@/api/tasks'
-import { projectApi } from '@/api/projects'
 import type { MergeRequest } from '@/api/mergeRequests'
 import DocLink from '@/components/DocLink.vue'
 import MarkdownMessage from '@/components/ide/MarkdownMessage.vue'
 import { confirmDiscardKey } from '@/components/ide/ideShell'
 import { pipelineRoundsText } from '@/components/pipeline/pipelineCopy'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import { branchActionError } from './branchErrors'
 import AgentModelPicker from './AgentModelPicker.vue'
 import BudgetReached, { type SpentBudget } from './BudgetReached.vue'
@@ -59,6 +59,7 @@ const error = ref('')
 const titleInput = ref<HTMLInputElement | null>(null)
 
 const projectStore = useActiveProjectStore()
+const git = useWorkspaceGitStore()
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 const checkingOut = ref(false)
 const checkoutNotice = ref('')
@@ -84,7 +85,7 @@ async function checkoutBranch() {
   error.value = ''
   checkoutNotice.value = ''
   try {
-    const res = await projectApi.checkoutBranch(props.projectId, branch)
+    const res = await git.checkoutProjectBranch(props.projectId, branch, 'task-checkout')
     checkoutNotice.value = res.created
       ? `Checked out ${res.branch} in your workspace.`
       : res.sha === res.upstreamSha

@@ -16,13 +16,82 @@ export interface GitStatus {
   remotes: string[]
   userName: string
   userEmail: string
-  // A rebase or merge stopped part-way, absent when there is none.
+  // A rebase, merge, cherry-pick or revert stopped part-way, absent when
+  // there is none.
   operation?: GitOperation | null
   // Each action the repo's state blocks, with the reason, which the agent
   // also refuses it for. Absent from an agent older than the guard.
-  blocked?: Partial<Record<string, GitReason>>
+  blocked?: Partial<Record<GitAction, GitReason>>
   // Work holding the repo, which refuses every action that writes it.
   busy?: GitBusy | null
+}
+
+// The actions POST /git/action takes.
+export type GitAction =
+  | 'stage'
+  | 'unstage'
+  | 'discard'
+  | 'commit'
+  | 'checkout'
+  | 'checkout-new'
+  | 'merge'
+  | 'merge-abort'
+  | 'rebase'
+  | 'rebase-continue'
+  | 'rebase-skip'
+  | 'rebase-abort'
+  | 'pull'
+  | 'push'
+  | 'fetch'
+  | 'init'
+  | 'clone'
+  | 'delete-branch'
+  | 'force-delete-branch'
+  | 'remote-add'
+  | 'remote-remove'
+  | 'remote-rename'
+  | 'remote-set-url'
+  | 'set-config'
+  | 'accept-ssh-host-key'
+
+// The actions that write the workspace repo's index, HEAD or work tree,
+// which the agent runs one at a time (its gitWriteActions, which a Go test
+// holds this to). The rest only move refs or config, so they run beside
+// anything.
+export const REPO_WRITE_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
+  'stage',
+  'unstage',
+  'commit',
+  'checkout',
+  'checkout-new',
+  'merge',
+  'merge-abort',
+  'rebase',
+  'rebase-continue',
+  'rebase-skip',
+  'rebase-abort',
+  'pull',
+  'discard',
+  'init',
+  'clone',
+])
+
+// What an action is sent besides its name; each action reads the fields it
+// needs.
+export interface GitActionOptions {
+  files?: string[]
+  message?: string
+  branch?: string
+  remote?: string
+  url?: string
+  newName?: string
+  userName?: string
+  userEmail?: string
+  host?: string
+  keyType?: string
+  fingerprint?: string
+  // Stage conflicted files that still hold conflict markers.
+  force?: boolean
 }
 
 // Why the agent refused or failed an action.
@@ -46,11 +115,12 @@ export interface GitBusy {
   since?: string
 }
 
-// A rebase or merge that has stopped part-way, usually on a conflict, for
-// the user to finish or abort. Its conflicted files have the status
-// 'conflicted' until they are staged.
+// A rebase, merge, cherry-pick or revert that has stopped part-way,
+// usually on a conflict, for the user to finish or abort. Its conflicted
+// files have the status 'conflicted' until they are staged. Devpad starts
+// only rebases and merges; the others come from a terminal.
 export interface GitOperation {
-  kind: 'rebase' | 'merge'
+  kind: 'rebase' | 'merge' | 'cherry-pick' | 'revert'
   // The branch being rebased, since HEAD is detached meanwhile.
   branch?: string
   // The commit a rebase stopped at, counting from 1, of total.
@@ -217,25 +287,9 @@ export const gitApi = {
       .then((r) => r.diff)
   },
 
-  action(
-    workspaceId: number,
-    action: string,
-    opts: {
-      files?: string[]
-      message?: string
-      branch?: string
-      remote?: string
-      url?: string
-      newName?: string
-      userName?: string
-      userEmail?: string
-      host?: string
-      keyType?: string
-      fingerprint?: string
-      // Stage conflicted files that still hold conflict markers.
-      force?: boolean
-    } = {}
-  ): Promise<GitActionResult> {
+  // Runs a git action. Only the workspace git store calls it, so that every
+  // action's result reaches the rest of the IDE.
+  action(workspaceId: number, action: GitAction, opts: GitActionOptions = {}): Promise<GitActionResult> {
     return apiClient.post<GitActionResult>(
       `/api/workspaces/${workspaceId}/git/action`,
       {

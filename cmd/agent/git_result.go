@@ -241,10 +241,42 @@ func failureReason(ctx context.Context, req gitActionRequest, out string, res *g
 		res.SSHHostKey = prompt
 		return reasonSSHHostKey
 	}
-	if req.Action == "delete-branch" && req.Remote == "" && !branchMerged(ctx, req.Branch) {
+	if req.Action == "delete-branch" && req.Remote == "" && onlyUnmerged(ctx, req.Branch) {
 		return reasonNotFullyMerged
 	}
 	return ""
+}
+
+// onlyUnmerged reports whether git branch -d can have refused branch only
+// for commits that aren't merged, so that deleting it anyway would work:
+// it exists, no worktree has it checked out or is rebasing it, and it isn't
+// merged. Git refuses the others whether or not the branch is merged.
+func onlyUnmerged(ctx context.Context, branch string) bool {
+	ref := "refs/heads/" + branch
+	// A pattern also matches the refs beneath it, so the ref is picked out
+	// by name.
+	out, err := gitOutput(ctx, "for-each-ref", "--format=%(refname)%00%(worktreepath)", ref)
+	if err != nil {
+		return false
+	}
+	found := false
+	for _, line := range strings.Split(out, "\n") {
+		name, worktree, _ := strings.Cut(line, "\x00")
+		if name != ref {
+			continue
+		}
+		if worktree != "" {
+			return false
+		}
+		found = true
+	}
+	if !found {
+		return false
+	}
+	if op := gitOperationInProgress(ctx); op != nil && op.Kind == "rebase" && op.Branch == branch {
+		return false
+	}
+	return !branchMerged(ctx, branch)
 }
 
 // checkPreconditions refuses an action whose outcome is already known to
@@ -292,10 +324,12 @@ func checkPreconditions(req gitActionRequest, st gitRepoState) *gitActionResult 
 }
 
 // branchMerged reports whether git branch -d would delete branch: its
-// commits are all in the branch it tracks, or in HEAD when it tracks none.
+// commits are all in the branch it tracks, or in HEAD when it tracks none
+// or what it tracks is gone. Git reads @{upstream} only after a branch's
+// short name, never after refs/heads/.
 func branchMerged(ctx context.Context, branch string) bool {
 	into := "HEAD"
-	if out, err := gitOutput(ctx, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "refs/heads/"+branch+"@{upstream}"); err == nil && strings.TrimSpace(out) != "" {
+	if out, err := gitOutput(ctx, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", branch+"@{upstream}"); err == nil && strings.TrimSpace(out) != "" {
 		into = strings.TrimSpace(out)
 	}
 	return gitExec(ctx, "merge-base", "--is-ancestor", "refs/heads/"+branch, into) == nil

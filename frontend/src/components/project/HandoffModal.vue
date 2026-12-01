@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
-import { gitApi, type GitActionResult } from '@/api/git'
+import type { GitAction, GitActionOptions } from '@/api/git'
 import { projectApi, type WorkspaceBranchStatus } from '@/api/projects'
 import { taskApi, type Task } from '@/api/tasks'
 import { useActiveProjectStore } from '@/stores/activeProject'
-import { ideShellKey, type BranchChange } from '@/components/ide/ideShell'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { GIT_REASON_TEXT } from '@/utils/gitCopy'
+import { ideShellKey } from '@/components/ide/ideShell'
 import AgentModelPicker from './AgentModelPicker.vue'
 import { branchActionError } from './branchErrors'
 
 // Hands the assistant conversation off to a background task. The agent's
 // sandbox starts from a project branch, so work that only exists in the
-// project workspace is committed and published first, with the user's say.
+// project workspace is committed and published first, with the user's say,
+// through the workspace git store.
 const props = defineProps<{
   show: boolean
   projectId: number
@@ -24,12 +27,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   created: [task: Task]
-  // The workspace's git state moved: a new branch or a commit ("head"),
-  // or only a publish.
-  'branch-changed': [kind: BranchChange]
 }>()
 
 const store = useActiveProjectStore()
+const git = useWorkspaceGitStore()
 const shell = inject(ideShellKey, null)
 
 const title = ref('')
@@ -46,8 +47,12 @@ const saving = ref(false)
 const step = ref('')
 const error = ref('')
 
-const currentBranch = ref('')
-const changedFiles = ref(0)
+// git reports HEAD when no branch is checked out.
+const currentBranch = computed(() => {
+  const branch = git.status?.branch ?? ''
+  return branch === 'HEAD' ? '' : branch
+})
+const changedFiles = computed(() => git.status?.files.length ?? 0)
 const status = ref<WorkspaceBranchStatus | null>(null)
 
 const defaultBranch = computed(() => store.project?.defaultBranch ?? 'main')
@@ -117,7 +122,31 @@ const notes = computed(() => {
   return out
 })
 
+// The git actions the plan runs in the workspace.
+const gitSteps = computed<GitAction[]>(() => [
+  ...(needsNewBranch.value ? ['checkout-new' as const] : []),
+  ...(needsCommit.value ? ['stage' as const, 'commit' as const] : []),
+])
+
+// Why git won't do the plan's steps now, which the dialog says. Its own
+// steps hold git while they run.
+const gitBlocked = computed(() => {
+  if (busy.value) return ''
+  // A commit would finish a stopped merge with whatever is staged, or
+  // commit over a stopped rebase.
+  const operation = git.status?.operation
+  if (base.value === 'current' && operation) {
+    return `${GIT_REASON_TEXT.operation_in_progress({ operation })} Or start from the project's ${defaultBranch.value}.`
+  }
+  for (const action of gitSteps.value) {
+    const why = git.whyNot(action)
+    if (why) return why
+  }
+  return ''
+})
+
 const blocked = computed(() => {
+  if (gitBlocked.value) return gitBlocked.value
   if (base.value === 'current' && detached.value && !localWork.value) return "Your workspace isn't on a branch. Start from the project's branch instead."
   if (needsNewBranch.value && !newBranch.value.trim()) return 'Name the branch for your work'
   if (!handoffBranch.value) return 'Pick the branch to start from'
@@ -133,10 +162,8 @@ async function load() {
   error.value = ''
   status.value = null
   try {
-    const [git] = await Promise.all([gitApi.status(props.workspaceId), store.refreshBranches()])
-    // git reports HEAD when no branch is checked out.
-    currentBranch.value = git.branch === 'HEAD' ? '' : git.branch
-    changedFiles.value = git.files.length
+    await Promise.all([git.refresh(), store.refreshBranches()])
+    if (!git.status) throw new Error(git.error || 'Failed to read your workspace')
     if (currentBranch.value) {
       status.value = await projectApi.workspaceBranchStatus(props.projectId, currentBranch.value)
     }
@@ -180,8 +207,10 @@ watch(
   { immediate: true },
 )
 
-function checkGit(result: GitActionResult, what: string) {
-  if (!result.success) throw new Error(`${what}: ${result.output || result.error || 'git failed'}`)
+// Runs one of the plan's git steps, throwing what stopped it.
+async function gitStep(action: GitAction, opts: GitActionOptions, failed: string) {
+  const { read, notice } = await git.run(action, opts, { failed }, { quiet: true, key: 'handoff' })
+  if (read.outcome !== 'done') throw new Error(notice ? (notice.detail ? `${notice.text}: ${notice.detail}` : notice.text) : failed)
 }
 
 async function handoff() {
@@ -205,20 +234,19 @@ async function handoff() {
   busy.value = true
   error.value = ''
   const branch = handoffBranch.value
-  // Neither a new branch nor a commit changes the files on disk, so open
-  // editors stay as they are; only the git panels need to catch up.
-  let moved: BranchChange | null = null
+  // Whatever finishes stays done; going again picks up from there.
+  let moved = false
   try {
     if (needsNewBranch.value) {
       step.value = `Creating ${branch}…`
-      checkGit(await gitApi.action(props.workspaceId, 'checkout-new', { branch }), 'Creating the branch')
-      moved = 'head'
+      await gitStep('checkout-new', { branch }, "Couldn't create the branch")
+      moved = true
     }
     if (needsCommit.value) {
       step.value = 'Committing your changes…'
-      checkGit(await gitApi.action(props.workspaceId, 'stage'), 'Staging your changes')
-      checkGit(await gitApi.action(props.workspaceId, 'commit', { message: commitMessage.value.trim() }), 'Committing')
-      moved = 'head'
+      await gitStep('stage', {}, "Couldn't stage your changes")
+      moved = true
+      await gitStep('commit', { message: commitMessage.value.trim() }, "Couldn't commit your changes")
     }
     if (needsPublish.value) {
       step.value = `Publishing ${branch}…`
@@ -227,7 +255,6 @@ async function handoff() {
       } catch (e) {
         throw new Error(branchActionError(e, `Failed to publish ${branch}`))
       }
-      moved ??= 'publish'
     }
     step.value = 'Starting the agent…'
     const res = await taskApi.handoff(props.projectId, {
@@ -242,10 +269,8 @@ async function handoff() {
     emit('created', res.task)
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to hand off'
-    // Whatever finished stays done; going again picks up from there.
     if (moved) void load()
   } finally {
-    if (moved) emit('branch-changed', moved)
     busy.value = false
     step.value = ''
   }
@@ -320,13 +345,14 @@ async function handoff() {
               <li v-for="item in plan" :key="item">{{ item }}</li>
             </ol>
             <p v-for="note in notes" :key="note" class="form-hint">{{ note }}</p>
+            <p v-if="gitBlocked" class="form-error">{{ gitBlocked }}</p>
           </div>
 
           <p v-if="error" class="form-error">{{ error }}</p>
           <div class="modal-actions">
             <span v-if="step" class="step">{{ step }}</span>
             <button type="button" class="btn btn-secondary" :disabled="busy" @click="emit('close')">Cancel</button>
-            <button type="submit" class="btn btn-primary" :disabled="busy || !ready || saving || !!blocked">
+            <button type="submit" class="btn btn-primary" :disabled="busy || !ready || saving || !!blocked" :title="blocked || undefined">
               {{ busy ? 'Working…' : needsCommit ? 'Commit and hand off' : 'Hand off' }}
             </button>
           </div>

@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -275,8 +278,21 @@ func TestGitActionsRefusedWhileBusy(t *testing.T) {
 	if res.Outcome != outcomeRefused || res.Reason != reasonBusy || !strings.Contains(res.Error, "rebase") {
 		t.Fatalf("stage while busy: %+v", res)
 	}
-	if st := readGitStatus(t); st.Busy == nil || st.Busy.Action != "rebase" || st.Busy.Since == nil || st.Busy.Terminal {
+	st := readGitStatus(t)
+	if st.Busy == nil || st.Busy.Action != "rebase" || st.Busy.Since == nil || st.Busy.Terminal {
 		t.Fatalf("status while busy: %+v", st.Busy)
+	}
+	// Status says which actions busy refuses, so the IDE greys out just
+	// those.
+	for a := range gitWriteActions {
+		if st.Blocked[a] != reasonBusy {
+			t.Errorf("status while busy blocks %s for %q", a, st.Blocked[a])
+		}
+	}
+	for _, a := range []string{"fetch", "push", "remote-add", "delete-branch"} {
+		if reason, ok := st.Blocked[a]; ok {
+			t.Errorf("status while busy blocks %s for %q", a, reason)
+		}
 	}
 	// What moves only refs or config doesn't wait on the work tree.
 	if res := doGitAction(t, `{"action":"remote-add","remote":"other","url":"https://example.com/repo.git"}`); res.Outcome != outcomeDone {
@@ -284,8 +300,8 @@ func TestGitActionsRefusedWhileBusy(t *testing.T) {
 	}
 	unlock()
 
-	if st := readGitStatus(t); st.Busy != nil {
-		t.Fatalf("status once free: %+v", st.Busy)
+	if st := readGitStatus(t); st.Busy != nil || st.Blocked["stage"] != "" {
+		t.Fatalf("status once free: %+v %v", st.Busy, st.Blocked)
 	}
 	if res := doGitAction(t, `{"action":"stage","files":["a.txt"]}`); res.Outcome != outcomeDone {
 		t.Fatalf("stage once free: %+v", res)
@@ -368,6 +384,33 @@ func TestQuickGitActionsWaitForEachOther(t *testing.T) {
 				t.Fatalf("after %v: %+v", time.Since(start), res)
 			}
 		})
+	}
+}
+
+// A quick action holding the repo blocks, in status, only what would be
+// refused behind it: another quick action waits its turn instead. Git in a
+// terminal blocks every action that writes the repo.
+func TestStatusBlockedWhileBusy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		busy *gitBusy
+		want map[string]bool
+	}{
+		{"a stage", &gitBusy{Action: "stage"}, map[string]bool{"checkout": true, "merge": true, "rebase-abort": true, "stage": false, "commit": false, "fetch": false}},
+		{"a checkout", &gitBusy{Action: "checkout"}, map[string]bool{"stage": true, "commit": true, "checkout": true, "push": false}},
+		{"a terminal", &gitBusy{Action: "rebase", Terminal: true}, map[string]bool{"stage": true, "commit": true, "pull": true, "fetch": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blocked := statusBlocked(gitRepoState{}, tc.busy)
+			for a, want := range tc.want {
+				if got := blocked[a] == reasonBusy; got != want {
+					t.Errorf("%s blocked as busy: %v, want %v", a, got, want)
+				}
+			}
+		})
+	}
+	if blocked := statusBlocked(gitRepoState{Conflicted: []string{"a.txt"}, Dirty: true}, nil); blocked["commit"] != reasonConflictsUnresolved {
+		t.Errorf("free: %v", blocked)
 	}
 }
 
@@ -469,6 +512,128 @@ func TestTerminalRebaseCountsAsBusy(t *testing.T) {
 	stop()
 	if busy := terminalGitOperation(); busy != nil {
 		t.Fatalf("after the rebase ended: %+v", busy)
+	}
+}
+
+// Git run from elsewhere on the workspace repo holds it as git run in it
+// does, and git run in it on another repo doesn't: git moves into the repo
+// it is told to work on before it runs.
+func TestTerminalGitOnTheRepoFromElsewhere(t *testing.T) {
+	tests := []struct {
+		name string
+		// run gives the rebase's directory, arguments and environment,
+		// from the workspace repo and another.
+		run func(repo, other string) (dir string, args, env []string)
+		// onRepo is set when the rebase is of the workspace repo.
+		onRepo bool
+	}{
+		{"-C the repo", func(repo, other string) (string, []string, []string) {
+			return other, []string{"-C", repo, "rebase", "-i", "HEAD~1"}, nil
+		}, true},
+		{"GIT_DIR the repo", func(repo, other string) (string, []string, []string) {
+			return other, []string{"rebase", "-i", "HEAD~1"}, []string{"GIT_DIR=" + filepath.Join(repo, ".git"), "GIT_WORK_TREE=" + repo}
+		}, true},
+		{"-C another repo from the repo", func(repo, other string) (string, []string, []string) {
+			return repo, []string{"-C", other, "rebase", "-i", "HEAD~1"}, nil
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := branchedRepo(t)
+			other := t.TempDir()
+			runGit(t, other, "init", "-q", "-b", "main")
+			commitFile(t, other, "a.txt", "a\n")
+			commitFile(t, other, "b.txt", "b\n")
+
+			dir, args, env := tt.run(repo, other)
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			cmd.Env = append(append(os.Environ(), "GIT_SEQUENCE_EDITOR=sleep 60 #"), env...)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				_ = cmd.Wait()
+			})
+			// The rebase's todo list is open once its state is written.
+			rebased := other
+			if tt.onRepo {
+				rebased = repo
+			}
+			state := filepath.Join(rebased, ".git", "rebase-merge", "git-rebase-todo")
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				if _, err := os.Stat(state); err == nil {
+					break
+				}
+			}
+			if _, err := os.Stat(state); err != nil {
+				t.Fatalf("the rebase never opened its todo list: %v", err)
+			}
+			busy := terminalGitOperation()
+			if got := busy != nil && busy.Action == "rebase" && busy.Terminal; got != tt.onRepo {
+				t.Fatalf("busy = %+v, want busy %v", busy, tt.onRepo)
+			}
+		})
+	}
+}
+
+// A cherry-pick or revert stopped in a terminal holds back what a stopped
+// merge does, until it is finished: committing the commit it stopped at
+// leaves the rest of a cherry-pick of several to go on with.
+func TestTerminalCherryPickAndRevertAreOperations(t *testing.T) {
+	repo := conflictingRepo(t)
+	mainHead := runGit(t, repo, "rev-parse", "main")
+
+	cmd := exec.Command("git", "cherry-pick", mainHead)
+	cmd.Dir = repo
+	if err := cmd.Run(); err == nil {
+		t.Fatal("the cherry-pick didn't stop on its conflict")
+	}
+	st := readGitStatus(t)
+	if st.Operation == nil || st.Operation.Kind != "cherry-pick" || st.Blocked["checkout"] != reasonOperationInProgress || st.Blocked["commit"] != reasonConflictsUnresolved {
+		t.Fatalf("during the cherry-pick: %+v", st)
+	}
+	res := doGitAction(t, `{"action":"checkout","branch":"main"}`)
+	if res.Outcome != outcomeRefused || res.Reason != reasonOperationInProgress || !strings.Contains(res.Error, "cherry-pick") {
+		t.Fatalf("checkout during the cherry-pick: %+v", res)
+	}
+	runGit(t, repo, "cherry-pick", "--abort")
+
+	runGit(t, repo, "checkout", "-q", "main")
+	runGit(t, repo, "revert", "--no-edit", "HEAD")
+	commitFile(t, repo, "a.txt", "main again\n")
+	cmd = exec.Command("git", "revert", "--no-edit", "HEAD~1")
+	cmd.Dir = repo
+	if err := cmd.Run(); err == nil {
+		t.Fatal("the revert didn't stop on its conflict")
+	}
+	if st := readGitStatus(t); st.Operation == nil || st.Operation.Kind != "revert" {
+		t.Fatalf("during the revert: %+v", st.Operation)
+	}
+	runGit(t, repo, "revert", "--abort")
+
+	// Two commits picked onto main, the first of which conflicts.
+	runGit(t, repo, "checkout", "-q", "-B", "main", mainHead)
+	cmd = exec.Command("git", "cherry-pick", "main..feature")
+	cmd.Dir = repo
+	if err := cmd.Run(); err == nil {
+		t.Fatal("the cherry-pick of two didn't stop on its conflict")
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("resolved\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "a.txt")
+	if res := doGitAction(t, `{"action":"commit","message":"pick the first"}`); res.Outcome != outcomeDone {
+		t.Fatalf("committing the first: %+v", res)
+	}
+	if st := readGitStatus(t); st.Operation == nil || st.Operation.Kind != "cherry-pick" || st.Blocked["checkout"] != reasonOperationInProgress {
+		t.Fatalf("with the second still to pick: %+v", st)
+	}
+	runGit(t, repo, "-c", "core.editor=true", "cherry-pick", "--continue")
+	if st := readGitStatus(t); st.Operation != nil {
+		t.Fatalf("after the cherry-pick finished: %+v", st.Operation)
 	}
 }
 
@@ -672,6 +837,27 @@ func assertSamePaths(t *testing.T, what string, sent, passed []byte) {
 
 // The host passes git status and action results on by decoding them into
 // its own types, so a field those lack never reaches the IDE.
+// The IDE holds back what an action it is running would make the agent
+// refuse, so its list of the actions that write the repo is the agent's.
+func TestFrontendKnowsWhichActionsWriteTheRepo(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "frontend", "src", "api", "git.ts"))
+	if err != nil {
+		t.Fatalf("reading the frontend's git API: %v", err)
+	}
+	block := regexp.MustCompile(`(?s)export const REPO_WRITE_ACTIONS\b.*?\(\[(.*?)\]\)`).FindSubmatch(source)
+	if block == nil {
+		t.Fatal("cannot find REPO_WRITE_ACTIONS in frontend/src/api/git.ts")
+	}
+	var frontend []string
+	for _, m := range regexp.MustCompile(`'([\w-]+)'`).FindAllSubmatch(block[1], -1) {
+		frontend = append(frontend, string(m[1]))
+	}
+	slices.Sort(frontend)
+	if agent := slices.Sorted(maps.Keys(gitWriteActions)); !slices.Equal(frontend, agent) {
+		t.Errorf("the frontend's REPO_WRITE_ACTIONS are %v, but gitWriteActions are %v", frontend, agent)
+	}
+}
+
 func TestHostTypesKeepEveryGitField(t *testing.T) {
 	conflictingRepo(t)
 	doGitAction(t, `{"action":"rebase","branch":"main"}`)

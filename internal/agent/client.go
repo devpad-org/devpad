@@ -633,10 +633,11 @@ type GitBusy struct {
 	Since    *time.Time `json:"since,omitempty"`
 }
 
-// GitOperation is a rebase or merge that has stopped part-way, usually on a
-// conflict. The workspace reports it, so it is fit only for showing.
+// GitOperation is a rebase, merge, cherry-pick or revert that has stopped
+// part-way, usually on a conflict. The workspace reports it, so it is fit
+// only for showing.
 type GitOperation struct {
-	// Kind is "rebase" or "merge".
+	// Kind is "rebase", "merge", "cherry-pick" or "revert".
 	Kind string `json:"kind"`
 	// Branch is the branch being rebased, since HEAD is detached meanwhile.
 	Branch string `json:"branch,omitempty"`

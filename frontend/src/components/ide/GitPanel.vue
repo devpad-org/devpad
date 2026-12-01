@@ -1,18 +1,14 @@
 <script setup lang="ts">
 import DocLink from '@/components/DocLink.vue'
-import { ref, computed, inject, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, inject, watch } from 'vue'
 import {
   gitApi,
-  type GitActionResult,
-  type GitReason,
-  type GitStatus,
   type GitFileStatus,
   type GitCommit,
   type GitCommitFile,
 } from '@/api/git'
 import { useCommitPipelines } from '@/composables/useCommitPipelines'
-import { useFileWatcher } from '@/composables/useFileWatcher'
-import { useGitSshHostKey } from '@/composables/useGitSshHostKey'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import { fullTime, timeAgo, unixSecondsToIso } from '@/utils/time'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import ProjectBranchActions from '@/components/project/ProjectBranchActions.vue'
@@ -20,13 +16,12 @@ import PipelineStatusIcon from '@/components/pipeline/PipelineStatusIcon.vue'
 import { PIPELINE_STATUS, commitPipelineLabel } from '@/components/pipeline/pipelineFormat'
 import GitBranchPicker from './GitBranchPicker.vue'
 import GitConfigModal from './GitConfigModal.vue'
-import GitSshHostKeyModal from './GitSshHostKeyModal.vue'
-import { confirmDiscardKey, ideShellKey, type BranchChange } from './ideShell'
-import type { GitNotice } from './gitNotice'
+import { confirmDiscardKey, ideShellKey } from './ideShell'
 
 // The Source Control side bar: the current branch, how it stands against the
 // project in a project workspace, and the working tree's changes with the
 // box to commit them. A commit picked in the Git Graph shows its files here.
+// Its git status, actions and notices are the workspace git store's.
 const props = withDefaults(defineProps<{
   workspaceId: number
   selectedCommit: GitCommit | null
@@ -38,45 +33,39 @@ const props = withDefaults(defineProps<{
   projectId?: number | null
   // The panel is showing.
   active?: boolean
-  // Bumped by the shell whenever the workspace's branch may have moved.
-  revision?: number
 }>(), {
   activeDiff: null,
   projectMode: false,
   projectId: null,
   active: true,
-  revision: 0,
 })
 
 const emit = defineEmits<{
   (e: 'commitFileSelect', payload: { commit: GitCommit; file: GitCommitFile }): void
   (e: 'workingFileSelect', payload: { path: string; staged: boolean }): void
   (e: 'clearCommit'): void
-  (e: 'changed', kind: BranchChange): void
   // Show a pipeline of the picked commit on the Pipelines surface.
   (e: 'openPipeline', pipelineId: number): void
 }>()
-
-const NOTICE_MS = 5000
 
 const shell = inject(ideShellKey, null)
 // Asks before reloading files loses unsaved editor changes.
 const confirmLoseEdits = inject(confirmDiscardKey, () => Promise.resolve(true))
 
-const loading = ref(false)
-const error = ref('')
-const status = ref<GitStatus | null>(null)
+const git = useWorkspaceGitStore()
+const status = computed(() => git.status)
+const loading = computed(() => git.loading)
+const error = computed(() => git.error)
+const notice = computed(() => git.notice)
+
 const commitMsg = ref('')
-const committing = ref(false)
-const notice = ref<GitNotice | null>(null)
 const picker = ref<InstanceType<typeof GitBranchPicker> | null>(null)
-// Bumped after this panel moves HEAD, so the project card compares again.
-const localRevision = ref(0)
 const collapsed = ref({ staged: false, changes: false })
-const busyPaths = ref(new Set<string>())
 const discardTarget = ref<GitFileStatus | null>(null)
+// A conflicted file the agent wouldn't stage because it still has conflict
+// markers, which the user is asked about.
+const markedTarget = ref<string | null>(null)
 const confirmingAbort = ref(false)
-const aborting = ref(false)
 
 // Commit selection
 const commitFiles = ref<GitCommitFile[]>([])
@@ -89,30 +78,6 @@ const pendingCommitAll = ref(false)
 const needsGitConfig = computed(() =>
   status.value?.isRepo && (!status.value.userName || !status.value.userEmail)
 )
-
-// File watcher for event-driven refresh
-const { connect: connectWatcher, onEvent, onResync } = useFileWatcher(() => props.workspaceId)
-const {
-  hostKey: sshHostKey,
-  accepting: acceptingSshHostKey,
-  error: sshHostKeyError,
-  promptFromActionResult,
-  promptFromError,
-  accept: acceptSshHostKey,
-  cancel: cancelSshHostKey,
-} = useGitSshHostKey(() => props.workspaceId)
-let refreshTimer: ReturnType<typeof setTimeout> | null = null
-let noticeTimer: ReturnType<typeof setTimeout> | null = null
-
-function debouncedRefresh() {
-  if (refreshTimer) clearTimeout(refreshTimer)
-  refreshTimer = setTimeout(() => refresh(false), 1000)
-}
-
-onEvent(() => {
-  debouncedRefresh()
-})
-onResync(debouncedRefresh)
 
 // --- Computed ---
 const stagedFiles = computed(() => (status.value?.files ?? []).filter((f) => f.staged))
@@ -140,15 +105,13 @@ const mergeText = computed(() => {
     ? 'Resolve the conflicted file and stage it, then commit to finish.'
     : `Resolve the ${n} conflicted files and stage each one, then commit to finish.`
 })
-// Why the agent would refuse a commit now, which status says.
-const COMMIT_BLOCKED: Partial<Record<GitReason, string>> = {
-  conflicts_unresolved: 'Resolve each conflicted file and stage it first',
-  operation_in_progress: 'Finish or abort the rebase in the terminal first',
-}
-const commitBlocked = computed(() => status.value?.blocked?.commit)
+const committing = computed(() => git.running('commit'))
+const aborting = computed(() => git.running('merge-abort'))
 const commitsAll = computed(() => stagedFiles.value.length === 0 && unstagedFiles.value.length > 0)
+// Why git can't commit now, as the agent's status says.
+const commitBlocked = computed(() => git.whyNot('commit') || (commitsAll.value ? git.whyNot('stage') : ''))
 const canCommit = computed(() =>
-  (hasChanges.value || merging.value) && commitMsg.value.trim() !== '' && !committing.value && !commitBlocked.value
+  (hasChanges.value || merging.value) && commitMsg.value.trim() !== '' && !commitBlocked.value
 )
 const commitLabel = computed(() => {
   if (committing.value) return 'Committing…'
@@ -156,8 +119,7 @@ const commitLabel = computed(() => {
   return merging.value ? 'Commit merge' : 'Commit'
 })
 const commitTitle = computed(() => {
-  const blocked = commitBlocked.value
-  if (blocked) return COMMIT_BLOCKED[blocked] ?? "Git can't commit right now"
+  if (commitBlocked.value && !committing.value) return commitBlocked.value
   if (!commitMsg.value.trim()) return 'Write a commit message first'
   if (commitsAll.value) return 'Stage every change and commit it'
   return merging.value ? 'Commit the merge' : 'Commit the staged changes'
@@ -167,45 +129,23 @@ const commitPlaceholder = `Message (${isMac() ? '⌘' : 'Ctrl'}+Enter to commit)
 const discardMessage = computed(() =>
   discardTarget.value ? `Discard your changes to ${discardTarget.value.path}? This can't be undone.` : ''
 )
+const markedMessage = computed(() =>
+  markedTarget.value
+    ? `${markedTarget.value} still has conflict markers (lines starting <<<<<<< or >>>>>>>). Staging it marks the conflict resolved with them in it.`
+    : ''
+)
 
 function isMac(): boolean {
   return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 }
 
-// --- Notices ---
-function notify(next: GitNotice) {
-  if (noticeTimer) clearTimeout(noticeTimer)
-  notice.value = next
-  noticeTimer = next.tone === 'error' ? null : setTimeout(() => (notice.value = null), NOTICE_MS)
-}
-
-function dismissNotice() {
-  if (noticeTimer) clearTimeout(noticeTimer)
-  notice.value = null
-}
-
-function failure(result: GitActionResult, text: string) {
-  notify({ tone: 'error', text, detail: result.output || result.error || undefined })
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`
 }
 
 // --- Actions ---
-async function refresh(showLoading = true) {
-  if (!props.workspaceId) return
-  if (showLoading) loading.value = true
-  error.value = ''
-  try {
-    status.value = await gitApi.status(props.workspaceId)
-  } catch (e: any) {
-    error.value = e.message || 'Failed to load git status'
-  } finally {
-    loading.value = false
-  }
-}
-
-function branchChanged(kind: BranchChange) {
-  localRevision.value++
-  emit('changed', kind)
-  void refresh(false)
+function refresh() {
+  return git.refresh(true)
 }
 
 async function loadCommitFiles(commit: GitCommit) {
@@ -234,46 +174,47 @@ function selectCommitFile(file: GitCommitFile) {
   emit('commitFileSelect', { commit: props.selectedCommit, file })
 }
 
-// Runs a per-file action, marking the file busy so a double click can't
-// send it twice.
-async function fileAction(path: string, action: string, failText: string) {
-  if (busyPaths.value.has(path)) return
-  busyPaths.value = new Set(busyPaths.value).add(path)
-  try {
-    const result = await gitApi.action(props.workspaceId, action, { files: [path] })
-    if (!result.success) failure(result, failText)
-  } catch (e) {
-    notify({ tone: 'error', text: e instanceof Error ? e.message : failText })
-  } finally {
-    const next = new Set(busyPaths.value)
-    next.delete(path)
-    busyPaths.value = next
-    await refresh(false)
+async function stageFile(path: string, force = false) {
+  const { read, notice } = await git.run('stage', { files: [path], force }, { failed: `Couldn't stage ${path}` }, { path, quiet: true })
+  // A conflicted file still holding conflict markers is staged only once
+  // the user says so.
+  if (read.reason === 'conflict_markers' && !force) {
+    markedTarget.value = path
+    return
   }
+  if (notice) git.notify(notice)
 }
 
-function stageFile(path: string) {
-  return fileAction(path, 'stage', `Couldn't stage ${path}`)
+function confirmStageMarked() {
+  const path = markedTarget.value
+  markedTarget.value = null
+  if (path) void stageFile(path, true)
 }
 
 function unstageFile(path: string) {
-  return fileAction(path, 'unstage', `Couldn't unstage ${path}`)
+  return git.run('unstage', { files: [path] }, { failed: `Couldn't unstage ${path}` }, { path })
 }
 
 async function confirmDiscard() {
   const file = discardTarget.value
   discardTarget.value = null
-  if (file) await fileAction(file.path, 'discard', `Couldn't discard ${file.path}`)
+  if (file) await git.run('discard', { files: [file.path] }, { failed: `Couldn't discard ${file.path}` }, { path: file.path })
 }
 
-async function bulkAction(action: 'stage' | 'unstage') {
-  try {
-    const result = await gitApi.action(props.workspaceId, action)
-    if (!result.success) failure(result, action === 'stage' ? "Couldn't stage the changes" : "Couldn't unstage the changes")
-  } catch (e) {
-    notify({ tone: 'error', text: e instanceof Error ? e.message : 'Git action failed' })
+// Stages every change but conflicted files, saying which it left out. Its
+// key is the control that started it, for the spinner.
+async function stageAll(key = 'stage'): Promise<boolean> {
+  const { read, result } = await git.run('stage', {}, { failed: "Couldn't stage the changes" }, { key })
+  if (read.outcome !== 'done') return false
+  const skipped = result?.paths ?? []
+  if (skipped.length > 0) {
+    git.notify({ tone: 'info', text: `Left ${plural(skipped.length, 'conflicted file')} unstaged. Resolve each one and stage it.` })
   }
-  await refresh(false)
+  return true
+}
+
+function unstageAll() {
+  return git.run('unstage', {}, { failed: "Couldn't unstage the changes" })
 }
 
 async function commit() {
@@ -287,34 +228,16 @@ async function commit() {
   await doCommit(commitsAll.value)
 }
 
-async function doCommit(stageAll: boolean) {
+async function doCommit(stageFirst: boolean) {
   const message = commitMsg.value.trim()
   if (!message) return
-  committing.value = true
-  try {
-    if (stageAll) {
-      const staged = await gitApi.action(props.workspaceId, 'stage')
-      if (!staged.success) {
-        failure(staged, "Couldn't stage the changes")
-        return
-      }
-    }
-    const result = await gitApi.action(props.workspaceId, 'commit', { message })
-    if (!result.success) {
-      failure(result, 'Commit failed')
-      return
-    }
-    commitMsg.value = ''
-    const hash = /\[[^\]]*?\s([0-9a-f]{7,})\]/.exec(result.output)?.[1]
-    const subject = message.split('\n')[0]
-    notify({ tone: 'success', text: hash ? `Committed ${hash.slice(0, 7)} · ${subject}` : `Committed · ${subject}` })
-    branchChanged('head')
-  } catch (e) {
-    notify({ tone: 'error', text: e instanceof Error ? e.message : 'Commit failed' })
-  } finally {
-    committing.value = false
-    await refresh(false)
-  }
+  if (stageFirst && !(await stageAll('commit'))) return
+  const subject = message.split('\n')[0]
+  const { read } = await git.run('commit', { message }, {
+    done: (result) => (result.commit ? `Committed ${result.commit.slice(0, 7)} · ${subject}` : `Committed · ${subject}`),
+    failed: 'Commit failed',
+  })
+  if (read.outcome === 'done') commitMsg.value = ''
 }
 
 const ABORT_WARNING = 'Aborting the merge reloads your open files from disk, so their unsaved changes will be lost.'
@@ -322,60 +245,27 @@ const ABORT_WARNING = 'Aborting the merge reloads your open files from disk, so 
 async function abortMerge() {
   confirmingAbort.value = false
   if (!(await confirmLoseEdits(ABORT_WARNING))) return
-  aborting.value = true
-  try {
-    const result = await gitApi.action(props.workspaceId, 'merge-abort')
-    if (!result.success) {
-      failure(result, "Couldn't abort the merge")
-      return
-    }
-    notify({ tone: 'success', text: 'Merge aborted' })
-    branchChanged('checkout')
-  } catch (e) {
-    notify({ tone: 'error', text: e instanceof Error ? e.message : "Couldn't abort the merge" })
-  } finally {
-    aborting.value = false
-    await refresh(false)
-  }
+  await git.run('merge-abort', {}, { done: 'Merge aborted', failed: "Couldn't abort the merge" })
 }
 
 async function handleGitConfigSubmit(name: string, email: string) {
   showGitConfig.value = false
-  await gitApi.action(props.workspaceId, 'set-config', { userName: name, userEmail: email })
-  await refresh(false)
-  await doCommit(pendingCommitAll.value)
+  const { read } = await git.run('set-config', { userName: name, userEmail: email }, { failed: "Couldn't save your git identity" })
+  if (read.outcome === 'done') await doCommit(pendingCommitAll.value)
 }
 
-async function initRepo() {
-  const result = await gitApi.action(props.workspaceId, 'init')
-  if (result.success) notify({ tone: 'success', text: 'Repository initialized' })
-  else failure(result, "Couldn't initialize the repository")
-  await refresh()
+function initRepo() {
+  return git.run('init', {}, { done: 'Repository initialized', failed: "Couldn't initialize the repository" })
 }
 
 const cloneUrl = ref('')
-const cloning = ref(false)
+const cloning = computed(() => git.running('clone'))
 
 async function cloneRepo() {
   const url = cloneUrl.value.trim()
   if (!url) return
-  cloning.value = true
-  try {
-    const result = await gitApi.action(props.workspaceId, 'clone', { url })
-    if (promptFromActionResult(result, cloneRepo)) return
-    if (result.success) {
-      cloneUrl.value = ''
-      notify({ tone: 'success', text: 'Repository cloned' })
-    } else {
-      failure(result, "Couldn't clone the repository")
-    }
-    await refresh()
-  } catch (e) {
-    if (promptFromError(e, cloneRepo)) return
-    notify({ tone: 'error', text: e instanceof Error ? e.message : 'Failed to clone repository' })
-  } finally {
-    cloning.value = false
-  }
+  const { read } = await git.run('clone', { url }, { done: 'Repository cloned', failed: "Couldn't clone the repository" })
+  if (read.outcome === 'done') cloneUrl.value = ''
 }
 
 function viewDiff(path: string, staged: boolean) {
@@ -426,10 +316,8 @@ function dirName(path: string): string {
   return parts.length > 1 ? parts.slice(0, -1).join('/') : ''
 }
 
-// Auto-refresh
-watch(() => props.revision, () => void refresh(false))
 watch(() => props.active, (active) => {
-  if (active) void refresh(false)
+  if (active) void git.refresh()
 })
 watch(
   selectedCommitHash,
@@ -443,16 +331,6 @@ watch(
   },
   { immediate: true }
 )
-
-onMounted(() => {
-  refresh()
-  connectWatcher()
-})
-
-onUnmounted(() => {
-  if (refreshTimer) clearTimeout(refreshTimer)
-  if (noticeTimer) clearTimeout(noticeTimer)
-})
 </script>
 
 <template>
@@ -488,7 +366,9 @@ onUnmounted(() => {
       </span>
       <p class="git-empty-title">No repository here yet</p>
       <p class="git-empty-text">Start one in this workspace, or clone an existing one.</p>
-      <button class="git-btn git-btn--primary git-btn--wide" @click="initRepo">Initialize repository</button>
+      <button class="git-btn git-btn--primary git-btn--wide" :disabled="!git.can('init')" :title="git.whyNot('init') || undefined" @click="initRepo">
+        {{ git.running('init') ? 'Initializing…' : 'Initialize repository' }}
+      </button>
       <div class="git-clone-divider"><span>or clone</span></div>
       <form class="git-clone-form" @submit.prevent="cloneRepo">
         <input
@@ -518,17 +398,12 @@ onUnmounted(() => {
           :ahead="status.ahead"
           :behind="status.behind"
           :project-mode="projectMode"
-          @changed="branchChanged"
-          @notify="notify"
         />
         <ProjectBranchActions
           v-if="projectMode"
           :workspace-id="workspaceId"
           :branch="branch"
           :active="active"
-          :revision="revision + localRevision"
-          @changed="branchChanged"
-          @notify="notify"
           @new-branch="picker?.show('create')"
         />
         <Transition name="notice">
@@ -546,7 +421,7 @@ onUnmounted(() => {
               <span class="git-notice-text">{{ notice.text }}</span>
               <pre v-if="notice.detail" class="git-notice-detail">{{ notice.detail }}</pre>
             </div>
-            <button class="git-notice-close" type="button" aria-label="Dismiss" @click="dismissNotice">
+            <button class="git-notice-close" type="button" aria-label="Dismiss" @click="git.dismissNotice()">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
             </button>
           </div>
@@ -627,8 +502,8 @@ onUnmounted(() => {
             <button
               class="git-btn git-btn--small"
               type="button"
-              :disabled="aborting"
-              title="Put the branch back as it was before the merge"
+              :disabled="!git.can('merge-abort')"
+              :title="git.whyNot('merge-abort') || 'Put the branch back as it was before the merge'"
               @click="confirmingAbort = true"
             >
               {{ aborting ? 'Aborting…' : 'Abort merge' }}
@@ -669,7 +544,7 @@ onUnmounted(() => {
               <span class="git-section-title">Staged</span>
               <span class="git-count git-count--staged">{{ stagedFiles.length }}</span>
               <div class="git-section-actions">
-                <button class="git-icon-btn" title="Unstage all" @click.stop="bulkAction('unstage')">
+                <button class="git-icon-btn" :title="git.whyNot('unstage') || 'Unstage all'" :disabled="!git.can('unstage')" @click.stop="unstageAll">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /></svg>
                 </button>
               </div>
@@ -679,7 +554,7 @@ onUnmounted(() => {
                 v-for="file in stagedFiles"
                 :key="file.path + '-staged'"
                 class="git-file"
-                :class="{ active: isActiveWorking(file), busy: busyPaths.has(file.path) }"
+                :class="{ active: isActiveWorking(file), busy: git.busyPaths.has(file.path) }"
                 :title="file.path"
                 @click="viewDiff(file.path, true)"
               >
@@ -690,7 +565,7 @@ onUnmounted(() => {
                   <button v-if="shell && file.status !== 'deleted'" class="git-icon-btn" title="Open file" @click.stop="shell.openFile(file.path)">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
                   </button>
-                  <button class="git-icon-btn" title="Unstage" @click.stop="unstageFile(file.path)">
+                  <button class="git-icon-btn" :title="git.whyNot('unstage', file.path) || 'Unstage'" :disabled="!git.can('unstage', file.path)" @click.stop="unstageFile(file.path)">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /></svg>
                   </button>
                 </div>
@@ -707,7 +582,7 @@ onUnmounted(() => {
               <span class="git-section-title">Changes</span>
               <span class="git-count">{{ unstagedFiles.length }}</span>
               <div class="git-section-actions">
-                <button class="git-icon-btn" title="Stage all" @click.stop="bulkAction('stage')">
+                <button class="git-icon-btn" :title="git.whyNot('stage') || 'Stage all'" :disabled="!git.can('stage')" @click.stop="stageAll()">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14" /><path d="M5 12h14" /></svg>
                 </button>
               </div>
@@ -717,7 +592,7 @@ onUnmounted(() => {
                 v-for="file in unstagedFiles"
                 :key="file.path + '-unstaged'"
                 class="git-file"
-                :class="{ active: isActiveWorking(file), busy: busyPaths.has(file.path) }"
+                :class="{ active: isActiveWorking(file), busy: git.busyPaths.has(file.path) }"
                 :title="file.path"
                 @click="viewDiff(file.path, false)"
               >
@@ -731,12 +606,18 @@ onUnmounted(() => {
                   <button
                     v-if="file.status !== 'untracked' && file.status !== 'conflicted'"
                     class="git-icon-btn git-icon-btn--danger"
-                    title="Discard changes"
+                    :title="git.whyNot('discard', file.path) || 'Discard changes'"
+                    :disabled="!git.can('discard', file.path)"
                     @click.stop="discardTarget = file"
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6" /><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" /></svg>
                   </button>
-                  <button class="git-icon-btn" :title="file.status === 'conflicted' ? 'Stage to mark resolved' : 'Stage'" @click.stop="stageFile(file.path)">
+                  <button
+                    class="git-icon-btn"
+                    :title="git.whyNot('stage', file.path) || (file.status === 'conflicted' ? 'Stage to mark resolved' : 'Stage')"
+                    :disabled="!git.can('stage', file.path)"
+                    @click.stop="stageFile(file.path)"
+                  >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14" /><path d="M5 12h14" /></svg>
                   </button>
                 </div>
@@ -771,13 +652,14 @@ onUnmounted(() => {
       @submit="handleGitConfigSubmit"
       @cancel="showGitConfig = false"
     />
-    <GitSshHostKeyModal
-      :show="sshHostKey !== null"
-      :host-key="sshHostKey"
-      :loading="acceptingSshHostKey"
-      :error="sshHostKeyError"
-      @accept="acceptSshHostKey"
-      @cancel="cancelSshHostKey"
+    <ConfirmModal
+      :show="markedTarget !== null"
+      title="Stage with conflict markers"
+      :message="markedMessage"
+      confirm-label="Stage anyway"
+      variant="danger"
+      @confirm="confirmStageMarked"
+      @cancel="markedTarget = null"
     />
     <ConfirmModal
       :show="discardTarget !== null"

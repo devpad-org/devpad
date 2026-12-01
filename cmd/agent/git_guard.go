@@ -153,7 +153,9 @@ var longGitSubcommands = map[string]bool{
 // terminalGitOperation finds git running one of longGitSubcommands in the
 // workspace repo outside devpad's actions, or returns nil. Terminals and
 // the assistant's commands run in the agent's container as its user, so
-// procRoot shows their command lines and working directories.
+// procRoot shows their command lines and working directories. Git told to
+// work elsewhere, with -C or a work tree, moves there before it runs, so
+// its working directory is the repo it works on.
 func terminalGitOperation() *gitBusy {
 	root, err := filepath.EvalSymlinks(workspaceRoot)
 	if err != nil {
@@ -269,6 +271,25 @@ func blockedActions(st gitRepoState) map[string]string {
 		if op.Kind == "rebase" {
 			blocked["commit"] = reasonOperationInProgress
 		}
+	}
+	return blocked
+}
+
+// statusBlocked is blockedActions as status sends it, with every action
+// the work holding the repo would refuse as busy: each that writes the
+// repo, but for a quick action behind another of devpad's quick actions,
+// which waits its turn instead. The IDE greys out what this lists and
+// needs no rule of its own about busy.
+func statusBlocked(st gitRepoState, busy *gitBusy) map[string]string {
+	blocked := blockedActions(st)
+	if busy == nil {
+		return blocked
+	}
+	for a := range gitWriteActions {
+		if !busy.Terminal && quickGitActions[a] && quickGitActions[busy.Action] {
+			continue
+		}
+		blocked[a] = reasonBusy
 	}
 	return blocked
 }
