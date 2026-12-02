@@ -1,4 +1,4 @@
-import type { GitBusy, GitOperation, GitReason } from '@/api/git'
+import type { GitBusy, GitOperation, GitReason, GitStatus } from '@/api/git'
 
 // The IDE's sentences about the workspace repo's state: why devpad refused
 // or git failed an action, and what an operation stopped part-way waits
@@ -54,7 +54,7 @@ export const GIT_REASON_TEXT: Record<GitReason, (c: GitReasonContext) => string>
   operation_in_progress: ({ operation }) => {
     switch (operation?.kind) {
       case 'rebase':
-        return 'A rebase is stopped part-way. Continue or abort it in a terminal first.'
+        return 'A rebase is stopped part-way. Continue or abort it first.'
       case 'cherry-pick':
       case 'revert':
         return `A ${operation.kind} is stopped part-way. Finish or abort it in a terminal first.`
@@ -65,6 +65,7 @@ export const GIT_REASON_TEXT: Record<GitReason, (c: GitReasonContext) => string>
   no_operation: () => "There's no rebase or merge in progress.",
   conflicts_unresolved: () => 'Some files still conflict. Resolve each one and stage it first.',
   conflict_markers: () => 'It still has conflict markers.',
+  unstaged_changes: () => "Some changes aren't staged. Stage or discard them first.",
   dirty_worktree: () => 'You have uncommitted changes. Commit them first.',
   not_fully_merged: () => "It has commits that aren't merged.",
   ssh_host_key: () => "The server's SSH host key isn't trusted yet.",
@@ -87,14 +88,71 @@ export function mergeStoppedText(what: string): string {
 // when nothing more is known of what stopped.
 export function operationStoppedText(operation: GitOperation | null | undefined): string {
   switch (operation?.kind) {
-    case 'rebase': {
-      const at = operation.step && operation.total ? ` at commit ${operation.step} of ${operation.total}` : ''
-      return `The rebase stopped${at}. Resolve its conflicts and stage them, then continue it in a terminal.`
-    }
+    case 'rebase':
+      return operation.paused
+        ? `The rebase paused${at('step', operation)}, with no conflicts to resolve. Continue or abort it.`
+        : `The rebase stopped${at('commit', operation)}. Resolve each conflicted file and stage it, then Continue.`
     case 'cherry-pick':
     case 'revert':
       return `The ${operation.kind} stopped. Resolve its conflicts and stage them, then finish it in a terminal.`
     default:
       return mergeStoppedText('The merge')
   }
+}
+
+// " at commit 2 of 3", or '' when the operation doesn't say.
+function at(what: string, { step, total }: GitOperation): string {
+  return step && total ? ` at ${what} ${step} of ${total}` : ''
+}
+
+// The commit a rebase stopped at, as a sentence names it.
+export function rebaseCommit({ step, total }: GitOperation): string {
+  return step && total ? `commit ${step} of ${total}` : 'this commit'
+}
+
+// What an operation stopped part-way is, as a title. branch is the one
+// checked out, which a merge is into.
+export function operationTitle(operation: GitOperation, branch: string): string {
+  const into = branch && branch !== 'HEAD' ? ` into ${branch}` : ''
+  switch (operation.kind) {
+    case 'rebase':
+      return operation.branch ? `Rebasing ${operation.branch}` : 'Rebasing'
+    case 'merge':
+      return `Merging${into}`
+    case 'cherry-pick':
+      return `Cherry-picking${into}`
+    case 'revert':
+      return 'Reverting'
+  }
+}
+
+// What an operation stopped part-way waits for, with conflicts files still
+// conflicting.
+export function operationWaitsText(operation: GitOperation, conflicts: number): string {
+  const files = conflicts === 1 ? '1 file' : `${conflicts} files`
+  const resolve = conflicts === 1 ? 'Resolve it and stage it' : 'Resolve them and stage each one'
+  switch (operation.kind) {
+    case 'rebase': {
+      if (conflicts > 0) {
+        const commit = rebaseCommit(operation)
+        return `${commit.charAt(0).toUpperCase()}${commit.slice(1)} conflicts in ${files}. ${resolve}, then Continue.`
+      }
+      if (operation.paused) return `Paused${at('step', operation)}, with no conflicts to resolve. Continue to go on.`
+      return `Nothing in ${rebaseCommit(operation)} conflicts now. Continue to commit it and go on.`
+    }
+    case 'merge':
+      if (conflicts > 0) return `${files} ${conflicts === 1 ? 'conflicts' : 'conflict'}. ${resolve}, then commit to finish the merge.`
+      return 'Nothing conflicts now. Commit to finish the merge.'
+    default: {
+      const finish = `finish or abort it in a terminal (git ${operation.kind} --continue or --abort).`
+      return conflicts > 0 ? `${files} ${conflicts === 1 ? 'conflicts' : 'conflict'}. ${resolve}, then ${finish}` : `Nothing conflicts now: ${finish}`
+    }
+  }
+}
+
+// The checked-out branch as a label. HEAD is detached while a rebase is
+// under way, so its branch is the one being rebased.
+export function headLabel(status: Pick<GitStatus, 'branch' | 'operation'>): string {
+  if (status.operation?.kind === 'rebase') return operationTitle(status.operation, status.branch)
+  return !status.branch || status.branch === 'HEAD' ? 'Detached HEAD' : status.branch
 }

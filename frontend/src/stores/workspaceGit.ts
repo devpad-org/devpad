@@ -14,6 +14,7 @@ import { projectApi, type CheckoutResult } from '@/api/projects'
 import { useFileWatcher } from '@/composables/useFileWatcher'
 import { GIT_REASON_TEXT, gitReasonText } from '@/utils/gitCopy'
 import {
+  HEAD_ACTIONS,
   gitErrorNotice,
   gitNoticeFor,
   gitRefusedNotice,
@@ -144,8 +145,17 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     }
   }
 
-  // Reads status again, keeping only the latest read's answer.
+  // Reads status again. While an action that moves HEAD runs here, status
+  // stays as it was until the action reads what it left: half-way through a
+  // rebase HEAD is detached and its files come and go, and nothing would be
+  // right for long.
   async function refresh(showLoading = false) {
+    if (status.value && runs.value.some((r) => HEAD_ACTIONS.has(r.action))) return
+    await readStatus(showLoading)
+  }
+
+  // Reads status, keeping only the latest read's answer.
+  async function readStatus(showLoading = false) {
     const id = workspaceId.value
     if (!id) return
     clearRefreshTimer()
@@ -204,6 +214,8 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   function begin(run: GitRun): () => void {
     const gen = generation
     runs.value = [...runs.value, run]
+    // A read already under way could answer half-way through the action.
+    if (status.value && HEAD_ACTIONS.has(run.action)) statusSeq++
     return () => {
       if (gen === generation) runs.value = runs.value.filter((r) => r !== run)
     }
@@ -256,7 +268,8 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
         else filesRevision.value++
       }
       if (read.headMoved) headRevision.value++
-      await refresh()
+      // A fetch or push that ends while a rebase runs leaves status to it.
+      await (HEAD_ACTIONS.has(action) ? readStatus() : refresh())
     } finally {
       release()
     }
@@ -288,7 +301,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
       }
       return res
     } finally {
-      if (gen === generation) await refresh()
+      if (gen === generation) await readStatus()
       release()
     }
   }

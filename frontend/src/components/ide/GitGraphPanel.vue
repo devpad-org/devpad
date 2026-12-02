@@ -11,6 +11,7 @@ import {
 import { useCommitPipelines } from '@/composables/useCommitPipelines'
 import { useUserPreferences } from '@/composables/useUserPreferences'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { headLabel } from '@/utils/gitCopy'
 import { fullTime, timeAgo, unixSecondsToIso } from '@/utils/time'
 import PipelineStatusIcon from '@/components/pipeline/PipelineStatusIcon.vue'
 import { PIPELINE_STATUS, commitPipelineLabel } from '@/components/pipeline/pipelineFormat'
@@ -113,8 +114,7 @@ let loadVersion = 0
 
 const currentBranch = computed(() => {
   if (!status.value?.isRepo) return 'No repository'
-  if (!status.value.branch || status.value.branch === 'HEAD') return 'Detached HEAD'
-  return status.value.branch
+  return headLabel(status.value)
 })
 
 const hasWorkingChanges = computed(() => (status.value?.files.length ?? 0) > 0)

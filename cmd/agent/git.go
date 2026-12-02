@@ -187,6 +187,11 @@ type gitOperation struct {
 	// Step is the commit a rebase stopped at, counting from 1, of Total.
 	Step  int `json:"step,omitempty"`
 	Total int `json:"total,omitempty"`
+	// Paused is set when a rebase waits with no commit half-applied: at an
+	// edit or break step of an interactive one, after an exec that failed,
+	// or before a commit it couldn't start on. Nothing conflicts, and git's
+	// skip would leave no commit out.
+	Paused bool `json:"paused,omitempty"`
 }
 
 // gitOperationInProgress reads the state git keeps while a rebase, merge,
@@ -216,6 +221,8 @@ func gitOperationInProgress(ctx context.Context) *gitOperation {
 			Kind:  "rebase",
 			Step:  readGitStateInt(filepath.Join(dir, backend.step)),
 			Total: readGitStateInt(filepath.Join(dir, backend.total)),
+			// Only the merge backend runs interactive rebases.
+			Paused: backend.dir == "rebase-merge" && rebasePaused(dir),
 		}
 		if head, err := os.ReadFile(filepath.Join(dir, "head-name")); err == nil {
 			op.Branch = strings.TrimPrefix(strings.TrimSpace(string(head)), "refs/heads/")
@@ -238,6 +245,44 @@ func gitOperationInProgress(ctx context.Context) *gitOperation {
 		return &gitOperation{Kind: kind}
 	}
 	return nil
+}
+
+// rebasePaused reports whether the rebase whose state dir holds waits with
+// no commit half-applied. Git names the commit it stopped at in stopped-sha,
+// which a break or a failed exec has none of. A commit it couldn't start on,
+// such as one an untracked file is in the way of, goes back to the head of
+// the list of those to do. At an edit the commit is already made, and amend
+// says Continue adds to it; a fixup that conflicts leaves amend too, with
+// the fixups it was part of.
+func rebasePaused(dir string) bool {
+	b, _ := os.ReadFile(filepath.Join(dir, "stopped-sha"))
+	stopped := strings.TrimSpace(string(b))
+	if stopped == "" {
+		return true
+	}
+	if _, next, _ := strings.Cut(nextRebaseCommand(dir), " "); strings.HasPrefix(next, stopped) {
+		return true
+	}
+	exists := func(name string) bool {
+		_, err := os.Stat(filepath.Join(dir, name))
+		return err == nil
+	}
+	return exists("amend") && !exists("current-fixups")
+}
+
+// nextRebaseCommand returns the first command a rebase still has to do, such
+// as "pick <commit> <subject>", or "".
+func nextRebaseCommand(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, "git-rebase-todo"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			return line
+		}
+	}
+	return ""
 }
 
 // sequencerKind reads what a cherry-pick or revert of several commits still
@@ -448,6 +493,16 @@ func parseGitCommitFilesOutput(out string) []gitCommitFileEntry {
 }
 
 func gitWorkingFileDiff(ctx context.Context, path string, staged bool) (*gitFileDiffEntry, error) {
+	if !staged {
+		stages, err := gitConflictStages(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		if len(stages) > 0 {
+			return gitConflictedFileDiff(ctx, path, stages)
+		}
+	}
+
 	info, err := gitWorkingFileDiffInfo(ctx, path, staged)
 	if err != nil {
 		return nil, err
@@ -505,6 +560,68 @@ func gitWorkingFileDiff(ctx context.Context, path string, staged bool) (*gitFile
 		diff.NewContent = newContent
 	}
 
+	return diff, nil
+}
+
+// The versions of a conflicted file the index keeps until it is resolved:
+// the one both sides started from, HEAD's, and the one being merged in or
+// replayed. A side that lacks the file has none.
+const (
+	conflictStageBase = "1"
+	conflictStageOurs = "2"
+)
+
+// gitConflictStages returns the blob of each of path's conflict stages,
+// none when it isn't conflicted.
+func gitConflictStages(ctx context.Context, path string) (map[string]string, error) {
+	out, err := gitCommand(ctx, "--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", path).Output()
+	if err != nil {
+		return nil, fmt.Errorf("reading conflict stages: %w", err)
+	}
+	stages := map[string]string{}
+	for _, entry := range strings.Split(string(out), "\x00") {
+		// Each entry is "<mode> <blob> <stage>\t<path>".
+		meta, name, ok := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		// A directory's path lists the files beneath it too.
+		if !ok || name != path || len(fields) != 3 {
+			continue
+		}
+		stages[fields[2]] = fields[1]
+	}
+	return stages, nil
+}
+
+// gitConflictedFileDiff compares HEAD's version of a conflicted file with
+// the work tree's, markers and all. Either may be missing, when a side
+// deleted or renamed the file; with neither, the version both sides started
+// from shows what was removed.
+func gitConflictedFileDiff(ctx context.Context, path string, stages map[string]string) (*gitFileDiffEntry, error) {
+	diff := &gitFileDiffEntry{
+		Path:        path,
+		Status:      "conflicted",
+		OldFileName: path,
+		NewFileName: path,
+	}
+
+	newContent, err := readWorkspaceFile(path)
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		return nil, fmt.Errorf("reading working file content: %w", err)
+	}
+	diff.NewContent = newContent
+
+	old := stages[conflictStageOurs]
+	if old == "" && missing {
+		old = stages[conflictStageBase]
+	}
+	if old != "" {
+		content, err := gitCommand(ctx, "cat-file", "blob", old).Output()
+		if err != nil {
+			return nil, fmt.Errorf("reading conflicted file content: %w", err)
+		}
+		diff.OldContent = string(content)
+	}
 	return diff, nil
 }
 

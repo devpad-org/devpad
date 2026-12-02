@@ -16,7 +16,8 @@ import PipelineStatusIcon from '@/components/pipeline/PipelineStatusIcon.vue'
 import { PIPELINE_STATUS, commitPipelineLabel } from '@/components/pipeline/pipelineFormat'
 import GitBranchPicker from './GitBranchPicker.vue'
 import GitConfigModal from './GitConfigModal.vue'
-import { confirmDiscardKey, ideShellKey } from './ideShell'
+import GitOperationCard from './GitOperationCard.vue'
+import { ideShellKey } from './ideShell'
 
 // The Source Control side bar: the current branch, how it stands against the
 // project in a project workspace, and the working tree's changes with the
@@ -49,8 +50,6 @@ const emit = defineEmits<{
 }>()
 
 const shell = inject(ideShellKey, null)
-// Asks before reloading files loses unsaved editor changes.
-const confirmLoseEdits = inject(confirmDiscardKey, () => Promise.resolve(true))
 
 const git = useWorkspaceGitStore()
 const status = computed(() => git.status)
@@ -65,7 +64,6 @@ const discardTarget = ref<GitFileStatus | null>(null)
 // A conflicted file the agent wouldn't stage because it still has conflict
 // markers, which the user is asked about.
 const markedTarget = ref<string | null>(null)
-const confirmingAbort = ref(false)
 
 // Commit selection
 const commitFiles = ref<GitCommitFile[]>([])
@@ -94,19 +92,16 @@ const selectedCommitDate = computed(() => unixSecondsToIso(props.selectedCommit?
 const branch = computed(() => status.value?.branch ?? '')
 
 const hasChanges = computed(() => (status.value?.files?.length ?? 0) > 0)
+// What stopped part-way, whose card takes the branch card's place.
+const operation = computed(() => status.value?.operation ?? null)
 // A merge stopped part-way, which a commit finishes: even one whose
 // resolution leaves nothing that differs from HEAD, so no files are listed.
-const merging = computed(() => status.value?.operation?.kind === 'merge')
+const merging = computed(() => operation.value?.kind === 'merge')
+// A rebase stopped part-way, with HEAD detached: its commits are made by
+// Continue, so the branch picker and the commit box step aside.
+const rebasing = computed(() => operation.value?.kind === 'rebase')
 const conflictedCount = computed(() => unstagedFiles.value.filter((f) => f.status === 'conflicted').length)
-const mergeText = computed(() => {
-  const n = conflictedCount.value
-  if (n === 0) return 'Every conflict is resolved. Commit to finish the merge.'
-  return n === 1
-    ? 'Resolve the conflicted file and stage it, then commit to finish.'
-    : `Resolve the ${n} conflicted files and stage each one, then commit to finish.`
-})
 const committing = computed(() => git.running('commit'))
-const aborting = computed(() => git.running('merge-abort'))
 const commitsAll = computed(() => stagedFiles.value.length === 0 && unstagedFiles.value.length > 0)
 // Why git can't commit now, as the agent's status says.
 const commitBlocked = computed(() => git.whyNot('commit') || (commitsAll.value ? git.whyNot('stage') : ''))
@@ -238,14 +233,6 @@ async function doCommit(stageFirst: boolean) {
     failed: 'Commit failed',
   })
   if (read.outcome === 'done') commitMsg.value = ''
-}
-
-const ABORT_WARNING = 'Aborting the merge reloads your open files from disk, so their unsaved changes will be lost.'
-
-async function abortMerge() {
-  confirmingAbort.value = false
-  if (!(await confirmLoseEdits(ABORT_WARNING))) return
-  await git.run('merge-abort', {}, { done: 'Merge aborted', failed: "Couldn't abort the merge" })
 }
 
 async function handleGitConfigSubmit(name: string, email: string) {
@@ -392,6 +379,7 @@ watch(
     <template v-else-if="status?.isRepo">
       <div class="git-top">
         <GitBranchPicker
+          v-if="!rebasing"
           ref="picker"
           :workspace-id="workspaceId"
           :current="branch"
@@ -399,8 +387,14 @@ watch(
           :behind="status.behind"
           :project-mode="projectMode"
         />
+        <GitOperationCard
+          v-if="operation"
+          :operation="operation"
+          :branch="branch"
+          :conflicts="conflictedCount"
+        />
         <ProjectBranchActions
-          v-if="projectMode"
+          v-else-if="projectMode"
           :workspace-id="workspaceId"
           :branch="branch"
           :active="active"
@@ -491,26 +485,7 @@ watch(
 
         <!-- The working tree -->
         <template v-else>
-          <div v-if="merging" class="git-operation" role="status">
-            <div class="git-operation-body">
-              <span class="git-operation-title">
-                Merging
-                <DocLink topic="conflicts" label="Conflicts" />
-              </span>
-              <span class="git-operation-text">{{ mergeText }}</span>
-            </div>
-            <button
-              class="git-btn git-btn--small"
-              type="button"
-              :disabled="!git.can('merge-abort')"
-              :title="git.whyNot('merge-abort') || 'Put the branch back as it was before the merge'"
-              @click="confirmingAbort = true"
-            >
-              {{ aborting ? 'Aborting…' : 'Abort merge' }}
-            </button>
-          </div>
-
-          <div v-if="hasChanges || merging" class="git-composer">
+          <div v-if="(hasChanges || merging) && !rebasing" class="git-composer">
             <textarea
               v-model="commitMsg"
               class="git-input git-composer-input"
@@ -626,7 +601,7 @@ watch(
           </section>
 
           <!-- No changes -->
-          <div v-if="!hasChanges && !merging && !loading" class="git-clean">
+          <div v-if="!hasChanges && !operation && !loading" class="git-clean">
             <span class="git-clean-icon">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M20 6 9 17l-5-5" />
@@ -669,15 +644,6 @@ watch(
       variant="danger"
       @confirm="confirmDiscard"
       @cancel="discardTarget = null"
-    />
-    <ConfirmModal
-      :show="confirmingAbort"
-      title="Abort the merge"
-      message="Your branch goes back to how it was before the merge, and the conflicts you've resolved so far are lost."
-      confirm-label="Abort merge"
-      variant="danger"
-      @confirm="abortMerge"
-      @cancel="confirmingAbort = false"
     />
   </div>
 </template>
@@ -864,40 +830,6 @@ watch(
   min-height: 0;
   overflow-y: auto;
   padding-bottom: var(--space-3);
-}
-
-/* A merge stopped part-way */
-.git-operation {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  margin: var(--space-3) var(--space-3) 0;
-  padding: 8px 8px 8px 10px;
-  border: 0.5px solid var(--warning-border);
-  border-radius: var(--radius-md);
-  background: var(--warning-bg);
-  font-size: 0.72rem;
-}
-
-.git-operation-body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.git-operation-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--warning);
-  font-weight: 600;
-}
-
-.git-operation-text {
-  color: var(--text-primary);
-  line-height: 1.45;
 }
 
 /* Commit composer */

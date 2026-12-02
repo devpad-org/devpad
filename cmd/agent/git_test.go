@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -866,6 +867,211 @@ func TestRebaseStopsOnAConflictUntilContinued(t *testing.T) {
 	if got := runGit(t, repo, "log", "-1", "--format=%s", "feature~1"); got != "add a.txt" {
 		t.Fatalf("message = %q", got)
 	}
+}
+
+// A conflicted file is compared with HEAD's side, which a file HEAD deleted
+// or never had lacks, and the work tree may lack it too: each still has a
+// diff.
+func TestDiffOfAConflictedFileOneSideLacks(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	runGit(t, repo, "config", "user.name", "test")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	// Enough lines for git to see a rename.
+	renamed := "one\ntwo\nthree\nfour\nfive\n"
+	commitFile(t, repo, "ours-gone.txt", "base\n")
+	commitFile(t, repo, "theirs-gone.txt", "base\n")
+	commitFile(t, repo, "renamed.txt", renamed)
+	runGit(t, repo, "checkout", "-q", "-b", "feature")
+	commitFile(t, repo, "ours-gone.txt", "feature\n")
+	runGit(t, repo, "rm", "-q", "theirs-gone.txt")
+	runGit(t, repo, "mv", "renamed.txt", "theirs name.txt")
+	runGit(t, repo, "commit", "-q", "-m", "feature")
+	runGit(t, repo, "checkout", "-q", "main")
+	runGit(t, repo, "rm", "-q", "ours-gone.txt")
+	commitFile(t, repo, "theirs-gone.txt", "main\n")
+	runGit(t, repo, "mv", "renamed.txt", "ours name.txt")
+	runGit(t, repo, "commit", "-q", "-m", "main")
+	withWorkspaceRoot(t, repo)
+	if res := doGitAction(t, `{"action":"merge","branch":"feature"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("merge: %+v", res)
+	}
+
+	codes := map[string]string{}
+	for _, f := range readGitStatus(t).Files {
+		if f.Status == "conflicted" {
+			codes[f.Path] = f.StatusCode
+		}
+	}
+	for _, tt := range []struct{ code, path, old, new string }{
+		{"DU", "ours-gone.txt", "", "feature\n"},
+		{"UD", "theirs-gone.txt", "main\n", "main\n"},
+		{"AU", "ours name.txt", renamed, renamed},
+		{"UA", "theirs name.txt", "", renamed},
+		// Neither side has it, so what they both removed shows.
+		{"DD", "renamed.txt", renamed, ""},
+	} {
+		if codes[tt.path] != tt.code {
+			t.Fatalf("%s is %q, want %s: %v", tt.path, codes[tt.path], tt.code, codes)
+		}
+		diff, err := gitWorkingFileDiff(context.Background(), tt.path, false)
+		if err != nil {
+			t.Errorf("%s %s: %v", tt.code, tt.path, err)
+			continue
+		}
+		if diff.Path != tt.path || diff.Status != "conflicted" || diff.OldContent != tt.old || diff.NewContent != tt.new {
+			t.Errorf("%s %s: %+v", tt.code, tt.path, diff)
+		}
+	}
+
+	// A file the user resolves by deleting it shows that it goes.
+	if err := os.Remove(filepath.Join(repo, "ours-gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if diff, err := gitWorkingFileDiff(context.Background(), "ours-gone.txt", false); err != nil || diff.OldContent != "base\n" || diff.NewContent != "" {
+		t.Errorf("a conflicted file deleted from the work tree: %+v, %v", diff, err)
+	}
+}
+
+// Git won't go on with a rebase past changes not staged, and says it's the
+// conflicts, so devpad refuses it with the reason itself.
+func TestRebaseContinueWaitsForUnstagedChanges(t *testing.T) {
+	repo := conflictingRepo(t)
+	postGitAction(t, `{"action":"rebase","branch":"main"}`)
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("both\n")
+	postGitAction(t, `{"action":"stage","files":["a.txt"]}`)
+	write("both, better\n")
+
+	if st := readGitStatus(t); st.Blocked["rebase-continue"] != reasonUnstagedChanges {
+		t.Fatalf("blocked = %v", st.Blocked)
+	}
+	if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonUnstagedChanges {
+		t.Fatalf("rebase-continue with a change not staged: %+v", res)
+	}
+	postGitAction(t, `{"action":"stage","files":["a.txt"]}`)
+	if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+		t.Fatalf("rebase-continue: %+v", res)
+	}
+	if got := runGit(t, repo, "show", "feature:a.txt"); got != "both, better" {
+		t.Fatalf("a.txt = %q", got)
+	}
+}
+
+// A rebase stopped with no commit half-applied says so: there is nothing to
+// resolve, and git's skip would leave no commit out.
+func TestRebasePausedBetweenCommits(t *testing.T) {
+	rebase := func(t *testing.T, sequenceEditor string, args ...string) *gitOperation {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"rebase", "-i"}, args...)...)
+		cmd.Dir = workspaceRoot
+		cmd.Env = append(os.Environ(), "GIT_SEQUENCE_EDITOR="+sequenceEditor, "GIT_EDITOR=true")
+		// An exec that fails or a conflict ends the command with an error.
+		out, _ := cmd.CombinedOutput()
+		st := readGitStatus(t)
+		if st.Operation == nil {
+			t.Fatalf("the rebase didn't stop: %s", out)
+		}
+		return st.Operation
+	}
+
+	for _, tt := range []struct {
+		name, editor string
+		paused       bool
+	}{
+		{"an edit", "sed -i '1s/^pick/edit/'", true},
+		{"a break", "sed -i '1a break'", true},
+		{"an exec that failed", "sed -i '1a exec false'", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			branchedRepo(t)
+			if op := rebase(t, tt.editor, "HEAD~1"); op.Kind != "rebase" || op.Paused != tt.paused {
+				t.Fatalf("operation = %+v", op)
+			}
+		})
+	}
+
+	t.Run("a conflict, resolved or not", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		if op := rebase(t, "true", "main"); op.Paused {
+			t.Fatalf("operation = %+v", op)
+		}
+		runGit(t, repo, "checkout", "--theirs", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		if op := readGitStatus(t).Operation; op == nil || op.Paused {
+			t.Fatalf("operation once resolved = %+v", op)
+		}
+	})
+
+	t.Run("a conflict, then an edit", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		rebase(t, "sed -i '2s/^pick/edit/'", "main")
+		runGit(t, repo, "checkout", "--theirs", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		res := doGitAction(t, `{"action":"rebase-continue"}`)
+		if want := (gitOperation{Kind: "rebase", Branch: "feature", Step: 2, Total: 2, Paused: true}); res.Outcome != outcomeStopped || res.Operation == nil || *res.Operation != want {
+			t.Fatalf("rebase-continue to an edit: %+v, operation %+v", res, res.Operation)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone || res.Operation != nil {
+			t.Fatalf("rebase-continue past the edit: %+v", res)
+		}
+	})
+
+	t.Run("an untracked file in a commit's way", func(t *testing.T) {
+		repo := branchedRepo(t)
+		commitFile(t, repo, "c.txt", "c\n")
+		runGit(t, repo, "rm", "-q", "c.txt")
+		runGit(t, repo, "commit", "-q", "-m", "drop c.txt")
+		runGit(t, repo, "checkout", "-q", "main")
+		commitFile(t, repo, "m.txt", "m\n")
+		runGit(t, repo, "checkout", "-q", "feature")
+		inTheWay := filepath.Join(repo, "c.txt")
+		if err := os.WriteFile(inTheWay, []byte("mine\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := doGitAction(t, `{"action":"rebase","branch":"main"}`)
+		if res.Success || res.Outcome != outcomeStopped || res.Operation == nil || !res.Operation.Paused {
+			t.Fatalf("rebase: %+v, operation %+v", res, res.Operation)
+		}
+		// Moved away, the commit is tried again.
+		if err := os.Remove(inTheWay); err != nil {
+			t.Fatal(err)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if got := runGit(t, repo, "log", "--format=%s", "main..feature"); got != "drop c.txt\nadd c.txt\nadd b.txt" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+	})
+
+	t.Run("a fixup that conflicts, resolved or not", func(t *testing.T) {
+		repo := t.TempDir()
+		runGit(t, repo, "init", "-q", "-b", "main")
+		runGit(t, repo, "config", "user.name", "test")
+		runGit(t, repo, "config", "user.email", "test@example.com")
+		commitFile(t, repo, "a.txt", "1\n")
+		commitFile(t, repo, "a.txt", "2\n")
+		commitFile(t, repo, "a.txt", "3\n")
+		commitFile(t, repo, "a.txt", "4\n")
+		withWorkspaceRoot(t, repo)
+		// The fixup of the second commit lands before the third, which it
+		// was made on.
+		op := rebase(t, "sed -i -e '3s/^pick/fixup/' -e '2{h;d}' -e '3{G}'", "HEAD~3")
+		if op.Paused {
+			t.Fatalf("operation = %+v", op)
+		}
+		runGit(t, repo, "checkout", "--theirs", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		if op := readGitStatus(t).Operation; op == nil || op.Paused {
+			t.Fatalf("operation once resolved = %+v", op)
+		}
+	})
 }
 
 func TestRebaseAbortAndSkip(t *testing.T) {

@@ -101,6 +101,7 @@ export type GitReason =
   | 'no_operation'
   | 'conflicts_unresolved'
   | 'conflict_markers'
+  | 'unstaged_changes'
   | 'dirty_worktree'
   | 'not_fully_merged'
   | 'ssh_host_key'
@@ -126,6 +127,9 @@ export interface GitOperation {
   // The commit a rebase stopped at, counting from 1, of total.
   step?: number
   total?: number
+  // A rebase that waits with no commit half-applied, as at an edit step of
+  // an interactive one: nothing conflicts, and there is no commit to skip.
+  paused?: boolean
 }
 
 export interface GitCommit {

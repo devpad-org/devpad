@@ -9,6 +9,8 @@
 //    stopped rebase, merge, cherry-pick or revert says what it waits for, a
 //    refusal says why, and a failure shows git's output beneath the
 //    caller's words;
+//  - a rebase that paused, with no commit half-applied, never asks for
+//    conflicts to be resolved, and one git stopped on an error shows it;
 //  - every reason has its sentence, and one this IDE predates falls back to
 //    the agent's own.
 // Run with `npm run check-git-results` (`npm run build` runs it too); exits
@@ -28,7 +30,7 @@ for (const name of ['gitCopy', 'gitResult']) {
   const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText
   writeFileSync(join(dir, `${name}.mjs`), js.replace("from './gitCopy'", "from './gitCopy.mjs'"))
 }
-const { GIT_REASON_TEXT, gitReasonText, mergeStoppedText } = await import(pathToFileURL(join(dir, 'gitCopy.mjs')).href)
+const { GIT_REASON_TEXT, gitReasonText, headLabel, mergeStoppedText, operationTitle, operationWaitsText } = await import(pathToFileURL(join(dir, 'gitCopy.mjs')).href)
 const { readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, unreachedGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
 rmSync(dir, { recursive: true, force: true })
 
@@ -53,8 +55,10 @@ const MOVED = 'b'.repeat(40)
   check(notice('rebase', result)?.text === words.done && notice('rebase', result)?.tone === 'success', 'a done rebase says done whatever git printed')
   const failed = { success: false, outcome: 'failed', output: 'Already up to date.', error: 'exit status 1', headBefore: HEAD, headAfter: HEAD }
   check(readGitResult('merge', failed).outcome === 'failed' && notice('merge', failed)?.tone === 'error', 'a failure that prints "up to date" is a failure')
-  const reads = sources.gitResult.match(/\.output\b/g) ?? []
-  check(reads.length === 1 && /detail: result\.output \|\|/.test(sources.gitResult), 'gitResult.ts reads git\'s output only to show it')
+  // Its one read is in shownOutput, whose every use is a notice's detail.
+  const count = (re) => (sources.gitResult.match(re) ?? []).length
+  check(count(/\.output\b/g) === 1 && /return result\.output \|\| result\.error/.test(sources.gitResult), 'gitResult.ts reads git\'s output in one place')
+  check(count(/shownOutput\(/g) - 1 === count(/detail: shownOutput\(result\)/g), 'gitResult.ts reads git\'s output only to show it')
 }
 
 // Results from an agent older than outcomes.
@@ -109,6 +113,12 @@ const MOVED = 'b'.repeat(40)
   const rebase = notice('rebase-continue', stoppedRebase, { done: 'Rebased feature', failed: "Couldn't continue" })
   check(rebase?.tone === 'info' && rebase.text.includes('2 of 3') && !rebase.text.includes('Rebased'), 'a continue that stops again doesn\'t say the rebase finished')
 
+  const pausedRebase = { success: true, outcome: 'stopped', output: 'Stopped at 1234567', operation: { kind: 'rebase', branch: 'feature', step: 2, total: 3, paused: true }, reloadFiles: true }
+  const paused = notice('rebase-continue', pausedRebase, { done: 'Rebased feature', failed: "Couldn't continue" })
+  check(paused?.tone === 'info' && paused.text.includes('2 of 3') && !/Resolve|Rebased/.test(paused.text), 'a continue that reaches an edit step neither says it finished nor asks for conflicts to be resolved')
+  const inTheWay = notice('rebase', { ...pausedRebase, success: false, output: 'untracked files would be overwritten' }, { done: 'Rebased feature', failed: "Couldn't rebase" })
+  check(inTheWay?.tone === 'error' && inTheWay.detail?.includes('untracked'), 'a rebase git stopped on an error shows what git said')
+
   const refused = notice('checkout', { success: false, outcome: 'refused', reason: 'operation_in_progress', output: '', error: 'agent text', operation: { kind: 'merge' } }, { done: 'Switched', failed: "Couldn't switch to x" })
   check(refused?.tone === 'error' && refused.text === `Couldn't switch to x. ${GIT_REASON_TEXT.operation_in_progress({ operation: { kind: 'merge' } })}` && !refused.detail, 'a refusal says why, without detail')
   check(refused?.text.includes('merge') && !refused.text.includes('agent text'), 'a refusal\'s sentence is the IDE\'s own')
@@ -138,6 +148,18 @@ const MOVED = 'b'.repeat(40)
     const stopped = notice('pull', { success: false, outcome: 'stopped', output: '', operation: { kind } }, { failed: "Couldn't pull" })
     check(stopped?.tone === 'info' && stopped.text.includes(kind), `a ${kind} that stopped says what it waits for`)
   }
+  for (const kind of ['rebase', 'merge', 'cherry-pick', 'revert']) {
+    check(operationTitle({ kind, branch: 'feature' }, 'main').length > 0, `a stopped ${kind} has a title`)
+    for (const [conflicts, word] of [[1, '1 file'], [2, '2 files']]) {
+      const text = operationWaitsText({ kind, step: 1, total: 2 }, conflicts)
+      check(text.includes(word) && /Resolve/.test(text), `a ${kind} that conflicts in ${word} asks for them: ${text}`)
+    }
+    check(!/Resolve/.test(operationWaitsText({ kind }, 0)), `a ${kind} with nothing left to resolve asks for nothing`)
+  }
+  check(operationTitle({ kind: 'merge' }, 'HEAD') === 'Merging', "a merge into a detached HEAD doesn't call it a branch")
+  check(/Continue/.test(operationWaitsText({ kind: 'rebase', paused: true, step: 2, total: 3 }, 0)), 'a paused rebase waits for Continue')
+  check(headLabel({ branch: 'HEAD', operation: { kind: 'rebase', branch: 'feature' } }) === 'Rebasing feature', 'a rebase is named by its branch, not its detached HEAD')
+  check(headLabel({ branch: 'main', operation: { kind: 'merge' } }) === 'main' && headLabel({ branch: 'HEAD' }) === 'Detached HEAD', 'any other branch is named as it is')
   check(gitReasonText('toString') === undefined && gitReasonText('nope') === undefined && gitReasonText(undefined) === undefined, 'an unknown reason has no sentence')
 }
 

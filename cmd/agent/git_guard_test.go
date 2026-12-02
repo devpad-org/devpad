@@ -73,6 +73,18 @@ func TestBlockedActions(t *testing.T) {
 			"merge-abort": no, "commit": op, "rebase-continue": conflicts,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
+		{"rebase with changes not staged", gitRepoState{Operation: rebase, Dirty: true, Unstaged: true}, map[string]string{
+			"merge-abort": no, "commit": op, "rebase-continue": reasonUnstagedChanges,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"rebase stopped on a conflict with changes not staged", gitRepoState{Operation: rebase, Conflicted: []string{"a.txt"}, Dirty: true, Unstaged: true}, map[string]string{
+			"merge-abort": no, "commit": op, "rebase-continue": conflicts,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"merge with changes not staged", gitRepoState{Operation: merge, Dirty: true, Unstaged: true}, map[string]string{
+			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
 		{"merge with every conflict staged", gitRepoState{Operation: merge}, map[string]string{
 			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
@@ -918,7 +930,7 @@ func TestHostTypesKeepEveryGitField(t *testing.T) {
 	result, err := json.Marshal(gitActionResult{
 		Success: true, Outcome: outcomeStopped, Reason: reasonBusy, Output: "o", Error: "e",
 		HeadBefore: "a", HeadAfter: "b", ReloadFiles: true, Commit: "c", Paths: []string{"p"},
-		Operation:  &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2},
+		Operation:  &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true},
 		SSHHostKey: &sshHostKeyPrompt{Host: "h", KeyType: "k", Fingerprint: "f", RawOutput: "r"},
 	})
 	if err != nil {

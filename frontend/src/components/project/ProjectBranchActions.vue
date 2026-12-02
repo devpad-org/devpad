@@ -2,6 +2,8 @@
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { projectApi, type WorkspaceBranchStatus } from '@/api/projects'
 import { mergeRequestApi } from '@/api/mergeRequests'
+import ConfirmModal from '@/components/ConfirmModal.vue'
+import DocLink from '@/components/DocLink.vue'
 import SelectMenu from '@/components/SelectMenu.vue'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
@@ -15,8 +17,8 @@ const DEVPAD_REMOTE = 'devpad'
 
 // How the project workspace's branch stands against the project's copy, and
 // the one thing to do about it: publish, pull, or start a branch. Below it,
-// the branch's merge request and a way to bring in the latest of the branch
-// it merges into. It compares again whenever the workspace git store says
+// the branch's merge request and ways to bring in the latest of the branch
+// it merges into: merging it in, or rebasing onto it. It compares again whenever the workspace git store says
 // HEAD may have moved, and its notices are the store's.
 const props = defineProps<{
   workspaceId: number
@@ -36,7 +38,10 @@ const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 
 const status = ref<WorkspaceBranchStatus | null>(null)
 const statusError = ref('')
-const busy = ref<'' | 'publish' | 'pull' | 'update' | 'mr'>('')
+const busy = ref<'' | 'publish' | 'pull' | 'update' | 'rebase' | 'mr'>('')
+// Rebasing a published branch waits for the user to confirm it, with what
+// the project says about the branch's other uses.
+const rebaseWarning = ref('')
 const showMrForm = ref(false)
 const mrTitle = ref('')
 const mrTarget = ref('')
@@ -60,6 +65,12 @@ const behind = computed(() => status.value?.behind ?? 0)
 // Why git can't merge the project's commits in now, such as during a
 // stopped merge: Pull and Update from wait for it.
 const mergeBlocked = computed(() => git.whyNot('merge'))
+// Why this branch can't be rebased now. Until the comparison with the project
+// has loaded, whether it is published, and so needs a warning, is unknown.
+const rebaseBlocked = computed(() => {
+  if (!status.value) return statusError.value ? "Couldn't compare with the project, so devpad can't tell whether the branch is published." : 'Comparing with the project…'
+  return git.whyNot('rebase')
+})
 const primaryBlocked = computed(() => (view.value.primary === 'pull' ? mergeBlocked.value : ''))
 
 type Tone = 'neutral' | 'pending' | 'synced' | 'attention'
@@ -102,7 +113,7 @@ const view = computed<{ tone: Tone; title: string; detail: string; primary: Prim
     return { tone: 'pending', title: 'Only in this workspace', detail: 'Publish it so the project and its agents can see it.', primary: 'publish' }
   }
   if (s.ahead > 0 && s.behind > 0) {
-    return { tone: 'attention', title: 'Diverged from the project', detail: `${plural(s.ahead, 'commit')} to publish and ${s.behind} to pull. Pull first.`, primary: 'pull' }
+    return { tone: 'attention', title: 'Diverged from the project', detail: `${plural(s.ahead, 'commit')} to publish and ${s.behind} to pull. Pull first, unless you rebased it: pulling brings back the commits the rebase replaced.`, primary: 'pull' }
   }
   if (s.ahead > 0) {
     return { tone: 'pending', title: `${plural(s.ahead, 'commit')} to publish`, detail: "The project's copy doesn't have them yet.", primary: 'publish' }
@@ -175,14 +186,24 @@ function mergeFromProject(branch: string, words: Omit<GitWords, 'stopped' | 'fai
 }
 
 const MERGE_WARNING = 'Merging reloads your open files from disk, so their unsaved changes will be lost.'
+const REBASE_WARNING = 'Rebasing reloads your open files from disk, so their unsaved changes will be lost.'
+
+// Whether the branch an action was started for is still the one checked out
+// here, checked after each wait: the IDE may have moved to another branch or
+// workspace meanwhile, which the action must not run in.
+function stillOn(branch: string): boolean {
+  return git.workspaceId === props.workspaceId && props.branch === branch
+}
 
 async function pull() {
+  const branch = props.branch
   if (!mergeBlocked.value && !(await confirmDiscard('Pulling reloads your open files from disk, so their unsaved changes will be lost.'))) return
+  if (!stillOn(branch)) return
   begin('pull')
   try {
-    await mergeFromProject(props.branch, {
-      done: `Pulled the project's ${props.branch}`,
-      unchanged: `${props.branch} already has the project's commits`,
+    await mergeFromProject(branch, {
+      done: `Pulled the project's ${branch}`,
+      unchanged: `${branch} already has the project's commits`,
     })
   } finally {
     busy.value = ''
@@ -190,25 +211,85 @@ async function pull() {
   }
 }
 
-// Fetches the project's copy of the branch this one merges into and merges
-// it into this one.
-async function updateFromBase() {
+// Fetches the project's copy of the branch this one merges into, and merges
+// it into this one or replays this one's commits on top of it. One that
+// stops part-way Source Control shows in place of this card.
+async function updateFromBase(how: 'merge' | 'rebase') {
   if (store.projectId === null) return
-  if (!mergeBlocked.value && !(await confirmDiscard(MERGE_WARNING))) return
+  const branch = props.branch
   const base = baseBranch.value
-  begin('update')
+  if (!git.whyNot(how) && !(await confirmDiscard(how === 'merge' ? MERGE_WARNING : REBASE_WARNING))) return
+  if (!stillOn(branch)) return
+  begin(how === 'merge' ? 'update' : 'rebase')
   try {
     await projectApi.syncWorkspace(store.projectId, base)
-    await mergeFromProject(base, {
-      done: `Merged the latest ${base} into ${props.branch}`,
-      unchanged: `${props.branch} already has the latest ${base}`,
-    })
+    if (!stillOn(branch)) return
+    if (how === 'merge') {
+      await mergeFromProject(base, {
+        done: `Merged the latest ${base} into ${branch}`,
+        unchanged: `${branch} already has the latest ${base}`,
+      })
+    } else {
+      await git.run('rebase', { branch: base, remote: DEVPAD_REMOTE }, {
+        done: `Rebased ${branch} onto the latest ${base}`,
+        unchanged: `${branch} already has the latest ${base}`,
+        failed: `Couldn't rebase onto ${DEVPAD_REMOTE}/${base}`,
+      }, { key: 'project-rebase' })
+    }
   } catch (e) {
-    git.notify({ tone: 'error', text: branchActionError(e, `Failed to update from ${base}`) })
+    if (stillOn(branch)) git.notify({ tone: 'error', text: branchActionError(e, `Failed to update from ${base}`) })
   } finally {
     busy.value = ''
     void load()
   }
+}
+
+// Devpad publishes only fast-forwards, so a published branch once rebased
+// can't be published over the project's copy: that has to be deleted first,
+// which an open merge request from the branch and the tasks that use it
+// prevent, so they are named, from the project as it is now.
+async function rebaseOntoBase() {
+  const branch = props.branch
+  busy.value = 'rebase'
+  try {
+    // A push from the terminal may have published it since it was compared.
+    await Promise.all([load(), store.refresh()])
+  } finally {
+    busy.value = ''
+  }
+  if (!stillOn(branch)) return
+  if (!status.value) {
+    git.notify({ tone: 'error', text: `Couldn't rebase onto ${DEVPAD_REMOTE}/${baseBranch.value}. ${rebaseBlocked.value}` })
+    return
+  }
+  if (!status.value.published) {
+    await updateFromBase('rebase')
+    return
+  }
+  rebaseWarning.value = rebasePublishedText(branch, store.loadError !== '')
+}
+
+function rebasePublishedText(branch: string, unsure: boolean): string {
+  const steps = store.branchHolders(branch).map((h) => {
+    switch (h.kind) {
+      case 'mergeRequest': return `close merge request !${h.id} (a closed one can't be reopened)`
+      case 'task': return `cancel or delete task #${h.id}`
+      case 'sandbox': return 'wait for its sandbox to go'
+    }
+  })
+  const first = steps.length > 0 ? ` Devpad won't delete that copy until you ${joined(steps)}.` : ''
+  const unknown = unsure ? " Devpad couldn't check what else uses the branch." : ''
+  return `Rebasing rewrites the commits the project already has of ${branch}, and devpad publishes a branch only when it adds to the project's copy. Once rebased, ${branch} can be published again only after you delete the project's copy in the Branches dialog.${first}${unknown} Pulling instead brings back the commits the rebase replaced.`
+}
+
+// "a", "a and b", "a, b and c".
+function joined(list: string[]): string {
+  return list.length < 2 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
+}
+
+function confirmRebase() {
+  rebaseWarning.value = ''
+  void updateFromBase('rebase')
 }
 
 function runPrimary() {
@@ -286,6 +367,7 @@ function stopTimer() {
 }
 
 watch(() => props.branch, () => {
+  rebaseWarning.value = ''
   status.value = null
   statusError.value = ''
   showMrForm.value = false
@@ -362,68 +444,91 @@ onUnmounted(stopTimer)
       </div>
     </form>
 
-    <div v-else-if="openMr || canStartMr || showUpdate" class="project-links">
-      <button
-        v-if="openMr"
-        type="button"
-        class="project-link project-link--mr"
-        :title="`Open merge request !${openMr.id}`"
-        @click="store.selectedMergeRequestId = openMr.id"
-      >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M13 6h3a2 2 0 0 1 2 2v7" /><path d="M6 9v12" />
-        </svg>
-        <span class="mr-id">!{{ openMr.id }}</span>
-        <span class="mr-title">{{ openMr.title }}</span>
-      </button>
-      <button
-        v-else-if="canStartMr"
-        type="button"
-        class="project-link"
-        :disabled="!!busy"
-        :title="`Ask to merge ${branch} into a protected branch`"
-        @click="startMr"
-      >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M13 6h3a2 2 0 0 1 2 2v7" /><path d="M6 9v12" />
-        </svg>
-        Merge request
-      </button>
-      <button
-        v-if="showUpdate"
-        type="button"
-        class="project-link"
-        :disabled="!!busy || !!mergeBlocked"
-        :title="mergeBlocked || `Fetch the project's ${baseBranch} and merge it into ${branch}`"
-        @click="updateFromBase"
-      >
-        <span v-if="busy === 'update'" class="spinner" />
-        <svg v-else width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" />
-        </svg>
-        Update from {{ baseBranch }}
-      </button>
-    </div>
+    <template v-else>
+      <div v-if="openMr || canStartMr" class="project-links">
+        <button
+          v-if="openMr"
+          type="button"
+          class="project-link project-link--mr"
+          :title="`Open merge request !${openMr.id}`"
+          @click="store.selectedMergeRequestId = openMr.id"
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M13 6h3a2 2 0 0 1 2 2v7" /><path d="M6 9v12" />
+          </svg>
+          <span class="mr-id">!{{ openMr.id }}</span>
+          <span class="mr-title">{{ openMr.title }}</span>
+        </button>
+        <button
+          v-else
+          type="button"
+          class="project-link"
+          :disabled="!!busy"
+          :title="`Ask to merge ${branch} into a protected branch`"
+          @click="startMr"
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M13 6h3a2 2 0 0 1 2 2v7" /><path d="M6 9v12" />
+          </svg>
+          Merge request
+        </button>
+      </div>
+      <div v-if="showUpdate" class="project-update">
+        <span class="project-update-label">
+          Update from <code>{{ baseBranch }}</code>
+          <DocLink topic="updatingBranches" label="Updating a branch" />
+        </span>
+        <button
+          type="button"
+          class="project-update-btn"
+          :disabled="!!busy || !!mergeBlocked"
+          :title="mergeBlocked || `Fetch the project's ${baseBranch} and merge it into ${branch}`"
+          @click="updateFromBase('merge')"
+        >
+          <span v-if="busy === 'update'" class="spinner" />
+          Merge
+        </button>
+        <button
+          type="button"
+          class="project-update-btn"
+          :disabled="!!busy || !!rebaseBlocked"
+          :title="rebaseBlocked || `Fetch the project's ${baseBranch} and replay ${branch}'s commits on top of it`"
+          @click="rebaseOntoBase"
+        >
+          <span v-if="busy === 'rebase'" class="spinner" />
+          Rebase
+        </button>
+      </div>
+    </template>
+
+    <ConfirmModal
+      :show="rebaseWarning !== ''"
+      title="Rebase a published branch"
+      :message="rebaseWarning"
+      confirm-label="Rebase anyway"
+      @confirm="confirmRebase"
+      @cancel="rebaseWarning = ''"
+    />
   </section>
 </template>
 
 <style scoped>
 .project-card {
-  --tone: var(--text-muted);
+  --tone: var(--text-tertiary);
   --tone-bg: var(--bg-neutral);
-  border: 0.5px solid var(--border-default);
+  border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   overflow: hidden;
 }
 
 .tone-pending {
-  --tone: var(--accent-blue);
-  --tone-bg: color-mix(in srgb, var(--accent-blue) 16%, transparent);
+  --tone: var(--hue-blue);
+  --tone-bg: color-mix(in srgb, var(--hue-blue) 16%, transparent);
 }
 
 .tone-synced {
-  --tone: var(--accent-green);
+  --tone: var(--success);
   --tone-bg: var(--success-bg);
 }
 
@@ -468,7 +573,7 @@ onUnmounted(stopTimer)
 .project-state-detail {
   font-size: 0.68rem;
   line-height: 1.35;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   overflow-wrap: anywhere;
 }
 
@@ -535,7 +640,7 @@ onUnmounted(stopTimer)
 
 .project-link svg {
   flex-shrink: 0;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .project-link:hover:not(:disabled) {
@@ -554,13 +659,13 @@ onUnmounted(stopTimer)
 }
 
 .project-link--mr svg {
-  color: var(--accent-blue);
+  color: var(--hue-blue);
 }
 
 .mr-id {
   flex-shrink: 0;
   font-family: var(--font-mono);
-  color: var(--accent-blue);
+  color: var(--hue-blue);
 }
 
 .mr-title {
@@ -568,6 +673,53 @@ onUnmounted(stopTimer)
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text-primary);
+}
+
+.project-update {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
+  padding: 2px var(--space-1) 2px 10px;
+  border-top: 0.5px solid var(--border-hairline);
+}
+
+.project-update-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 0.7rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-update-label code {
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+}
+
+.project-update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  transition: color var(--transition-fast), background var(--transition-fast);
+}
+
+.project-update-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.project-update-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .mr-form {
@@ -580,7 +732,7 @@ onUnmounted(stopTimer)
 
 .mr-label {
   font-size: 0.68rem;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .mr-label code {
@@ -597,7 +749,7 @@ onUnmounted(stopTimer)
   width: 100%;
   height: 28px;
   padding: 0 var(--space-2);
-  border: 0.5px solid var(--border-default);
+  border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-base);
   color: var(--text-primary);
@@ -607,7 +759,7 @@ onUnmounted(stopTimer)
 }
 
 .mr-input:focus {
-  border-color: var(--accent-blue);
+  border-color: var(--accent);
 }
 
 .mr-actions {
@@ -673,6 +825,19 @@ onUnmounted(stopTimer)
 
   .project-link {
     height: 44px;
+    font-size: 0.78rem;
+  }
+
+  .project-update {
+    min-height: 44px;
+  }
+
+  .project-update-label {
+    font-size: 0.78rem;
+  }
+
+  .project-update-btn {
+    height: 36px;
     font-size: 0.78rem;
   }
 }

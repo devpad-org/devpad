@@ -42,6 +42,7 @@ const (
 	reasonNoOperation         = "no_operation"
 	reasonConflictsUnresolved = "conflicts_unresolved"
 	reasonConflictMarkers     = "conflict_markers"
+	reasonUnstagedChanges     = "unstaged_changes"
 	reasonDirtyWorktree       = "dirty_worktree"
 	reasonNotFullyMerged      = "not_fully_merged"
 	reasonSSHHostKey          = "ssh_host_key"
@@ -213,6 +214,9 @@ type gitRepoState struct {
 	Conflicted []string
 	// Dirty is set when a tracked file has changes, staged or not.
 	Dirty bool
+	// Unstaged is set when a tracked file that doesn't conflict has changes
+	// not staged.
+	Unstaged bool
 }
 
 func repoStateOf(op *gitOperation, files []gitStatusEntry) gitRepoState {
@@ -225,6 +229,9 @@ func repoStateOf(op *gitOperation, files []gitStatusEntry) gitRepoState {
 		case "untracked":
 		default:
 			st.Dirty = true
+			if !f.Staged {
+				st.Unstaged = true
+			}
 		}
 	}
 	return st
@@ -253,6 +260,10 @@ func blockedActions(st gitRepoState) map[string]string {
 	if st.Dirty {
 		// Git refuses to rebase over tracked changes, staged or not.
 		blocked["rebase"] = reasonDirtyWorktree
+	}
+	if op != nil && op.Kind == "rebase" && st.Unstaged {
+		// Git won't go on past changes it would have to leave behind.
+		blocked["rebase-continue"] = reasonUnstagedChanges
 	}
 	if len(st.Conflicted) > 0 {
 		// A conflicted file is resolved by staging it; until then git
@@ -318,6 +329,8 @@ func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
 		return "Some files still conflict. Resolve each one and stage it first."
 	case reasonConflictMarkers:
 		return "These files still have conflict markers. Resolve them before staging."
+	case reasonUnstagedChanges:
+		return "Some changes aren't staged. Stage or discard them first."
 	case reasonDirtyWorktree:
 		return "You have uncommitted changes. Commit or stash them first."
 	}

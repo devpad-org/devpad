@@ -644,6 +644,9 @@ type GitOperation struct {
 	// Step is the commit a rebase stopped at, counting from 1, of Total.
 	Step  int `json:"step,omitempty"`
 	Total int `json:"total,omitempty"`
+	// Paused is set when a rebase waits with no commit half-applied, as at
+	// an edit step of an interactive one.
+	Paused bool `json:"paused,omitempty"`
 }
 
 // GitFileStatus represents a single file in git status.

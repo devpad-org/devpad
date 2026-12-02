@@ -40,7 +40,7 @@ export interface GitWords {
 }
 
 // Actions that can move HEAD or change the branch it names.
-const HEAD_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
+export const HEAD_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
   'commit',
   'checkout',
   'checkout-new',
@@ -107,8 +107,13 @@ export function gitNoticeFor(read: GitRead, result: GitActionResult, words: GitW
       const text = words.unchanged ?? (typeof words.done === 'function' ? words.done(result) : words.done)
       return text ? { tone: 'info', text } : null
     }
-    case 'stopped':
-      return { tone: 'info', text: words.stopped ?? operationStoppedText(result.operation) }
+    case 'stopped': {
+      // A rebase that stopped with no conflict to show for it, such as at an
+      // untracked file in its way, says what git said.
+      const text = operationStoppedText(result.operation)
+      if (!result.success && result.operation?.paused) return { tone: 'error', text, detail: shownOutput(result) }
+      return { tone: 'info', text: words.stopped ?? text }
+    }
     case 'refused':
       // The agent's own sentence stands in for a reason this IDE predates.
       return {
@@ -119,9 +124,14 @@ export function gitNoticeFor(read: GitRead, result: GitActionResult, words: GitW
       return {
         tone: 'error',
         text: sentences(words.failed, gitReasonText(read.reason, { operation: result.operation })),
-        detail: result.output || result.error || undefined,
+        detail: shownOutput(result),
       }
   }
+}
+
+// What git printed, for a notice to show beneath its own words.
+function shownOutput(result: GitActionResult): string | undefined {
+  return result.output || result.error || undefined
 }
 
 // The notice for an action refused before it was sent, for why.

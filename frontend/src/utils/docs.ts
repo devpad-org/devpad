@@ -15,6 +15,7 @@ export const DOC_LINKS = {
   previews: '/docs/projects#previews',
   protectedBranches: '/docs/branches#protected-branches',
   publishing: '/docs/branches#publishing',
+  updatingBranches: '/docs/branches#updating-a-branch',
   conflicts: '/docs/branches#conflicts',
   mergeRequests: '/docs/branches#merge-requests',
   reviews: '/docs/branches#reviews',

@@ -33,15 +33,37 @@ Devpad refuses to publish:
 - **anything but a fast-forward**: if the project's copy has commits yours lacks, merge `devpad/<branch>` first. Force-pushes are refused;
 - **a branch already being published**: try again in a moment.
 
-When a branch with an open merge request is published, the merge request moves to the new commit. Source Control's card also says when the project has commits you don't (**Pull**), and **Update from &lt;base&gt;** merges the latest of the branch you're merging into.
+When a branch with an open merge request is published, the merge request moves to the new commit. Source Control's card also says when the project has commits you don't (**Pull**), and under it **Update from &lt;base&gt;** brings in the latest of the branch you're merging into: see [Updating a branch](#updating-a-branch).
 
 `git push origin` is refused: `origin` is a read-only view of the upstream. `git push devpad :<branch>` is refused too: branches are deleted in the Branches dialog.
 
+## Updating a branch {#updating-a-branch}
+
+When the branch you're merging into has moved on, **Update from &lt;base&gt;**, under your branch's card in Source Control, fetches the project's latest copy of it (your merge request's target, or else the default branch) and brings it into your branch in one of two ways:
+
+- **Merge** merges it into your branch. Your commits stay as they are, so the branch publishes as usual.
+- **Rebase** replays your branch's commits on top of it, as `git rebase devpad/<base>` does, so the branch reads as if you'd started it from the latest &lt;base&gt;. The replayed commits are new ones: read [Rebasing a published branch](#rebasing-a-published-branch) before you rebase a branch the project already has. Rebase needs your changes committed first, and waits until devpad has compared your branch with the project.
+
+Either can stop on a conflict: see [Conflicts](#conflicts).
+
+### Rebasing a published branch {#rebasing-a-published-branch}
+
+A branch you haven't published publishes as usual once rebased. One you have can't be published again as it is: publishing only fast-forwards, and a rebase rewrites commits the project's copy already has, so devpad refuses it, and **Pull** would merge the old commits back in. So **Rebase** asks before it starts on a published branch, and names what would keep you from publishing it again.
+
+To publish it, delete the project's copy in the **Branches** dialog, then publish your branch again. Devpad won't delete a branch while it's the source of an open merge request, or while a task that isn't merged or cancelled works on it or starts from it (see [Deleting branches](#deleting-branches)). A closed merge request can't be reopened, so rebase a branch with an open merge request only if you mean to open a new one.
+
 ## Conflicts {#conflicts}
 
-When a merge stops on a conflict, whether you started it from **Update from &lt;base&gt;**, the branch picker or the terminal, each conflicted file is listed once under **Changes**, marked **!**. Resolve it in the editor, then stage it to mark it resolved. Staging a file that still has conflict markers (lines starting `<<<<<<<` or `>>>>>>>`) asks first, since it would mark the conflict resolved with them in it: **Stage anyway** stages it as it is. **Stage all** and **Commit all** leave conflicted files out, so nothing is committed until each one is resolved. While the merge is under way, Source Control says so above the commit box. Commit to finish the merge, even when the files you kept leave nothing that differs from your branch, or **Abort merge** to put your branch back as it was before the merge. **Unstage all** leaves conflicted files as they are, and a conflicted file can't be unstaged on its own: resolve it and stage it instead.
+When a merge or rebase stops on a conflict, whether you started it from **Update from &lt;base&gt;**, the branch picker or the terminal, Source Control says what stopped, and how far a rebase got, in place of your branch's card. Each conflicted file is listed once under **Changes**, marked **!**. Resolve it in the editor, then stage it to mark it resolved. Staging a file that still has conflict markers (lines starting `<<<<<<<` or `>>>>>>>`) asks first, since it would mark the conflict resolved with them in it: **Stage anyway** stages it as it is. **Stage all** and **Commit all** leave conflicted files out, so nothing is committed until each one is resolved. **Unstage all** leaves conflicted files as they are, and a conflicted file can't be unstaged on its own: resolve it and stage it instead.
 
-Until the merge is finished or aborted, devpad won't switch branches, start a new branch, merge, pull or push: each would leave the merge half done. Their buttons are greyed out, and say why when you point at them. The same goes for a cherry-pick or revert that stops part-way in a terminal, including one of several commits whose stopped commit you've committed: finish it (`git cherry-pick --continue` or `git revert --continue`) or abort it there first.
+Once every conflict is resolved:
+
+- for a merge, commit to finish it, even when the files you kept leave nothing that differs from your branch, or **Abort merge** to put your branch back as it was before the merge;
+- for a rebase, **Continue** commits the commit with its own message and goes on to the next one, which may conflict too. **Skip commit** leaves the commit out, and drops what you've changed since the rebase stopped. **Abort** puts the branch back as it was before the rebase. Continue waits until every change to a tracked file is staged or discarded. A commit whose resolution leaves nothing to commit is left out.
+
+A rebase can also pause with nothing to resolve: at an `edit` or `break` step of one you started in the terminal, after an `exec` that failed, or when an untracked file is in a commit's way. **Continue** goes on from there, and there's no commit to skip.
+
+Until the merge or rebase is finished or aborted, devpad won't switch branches, start a new branch, merge, rebase, pull or push: each would leave it half done. During a rebase you can't commit from Source Control either, since Continue does. Their buttons are greyed out, and say why when you point at them. The same goes for a cherry-pick or revert that stops part-way in a terminal, including one of several commits whose stopped commit you've committed: finish it (`git cherry-pick --continue` or `git revert --continue`) or abort it there first.
 
 Devpad also runs one git action at a time in your workspace. Staging, unstaging, discarding and committing wait a few seconds for one another, so you can stage one file after another. Anything else that would change your files waits while another action runs, or while a rebase, merge, cherry-pick, revert, `am` or pull runs in a terminal: its button is greyed out until that finishes. Fetching, pushing and deleting branches don't change your files, so they go on beside other actions, and git running in a terminal doesn't hold them up.
 
