@@ -443,8 +443,49 @@ func TestUnstageAllKeepsAMergeInProgress(t *testing.T) {
 	}
 }
 
+// With a conflict to leave out, Stage all names each path it stages: every
+// kind of change, and nothing git ignores.
+func TestStageAllAroundAConflictStagesTheRest(t *testing.T) {
+	repo := conflictingRepo(t)
+	commitFile(t, repo, "gone.txt", "gone\n")
+	commitFile(t, repo, "a*.txt", "glob\n")
+	commitFile(t, repo, ".gitignore", "ignored.txt\n")
+	if res := doGitAction(t, `{"action":"merge","branch":"main"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("merge: %+v", res)
+	}
+	// Nothing but the conflict is there to stage yet.
+	if res := doGitAction(t, `{"action":"stage"}`); res.Outcome != outcomeDone || !reflect.DeepEqual(res.Paths, []string{"a.txt"}) {
+		t.Fatalf("stage all with only a conflict: %+v", res)
+	}
+
+	if err := os.Remove(filepath.Join(repo, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// "a*.txt" as a pattern would match the conflicted a.txt.
+	for _, name := range []string{"a*.txt", "b.txt", "dir/new file.txt", "ignored.txt"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := doGitAction(t, `{"action":"stage"}`)
+	if res.Outcome != outcomeDone || !reflect.DeepEqual(res.Paths, []string{"a.txt"}) {
+		t.Fatalf("stage all: %+v", res)
+	}
+	got := map[string]string{}
+	for _, f := range readGitStatus(t).Files {
+		got[f.Path] = f.StatusCode
+	}
+	want := map[string]string{"a.txt": "UU", "a*.txt": "M ", "b.txt": "M ", "gone.txt": "D ", "dir/new file.txt": "A "}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("after stage all: %v\nwant %v", got, want)
+	}
+}
+
 // Without -z, git status quotes a path with a space in it, which then
-// matched neither Stage all's exclude nor the file on disk, so Stage all
+// matched neither what Stage all leaves out nor the file on disk, so Stage all
 // staged its conflict markers.
 func TestStageAllLeavesAConflictedFileWithASpace(t *testing.T) {
 	repo := t.TempDir()

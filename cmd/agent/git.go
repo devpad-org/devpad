@@ -1165,17 +1165,42 @@ func validateGitActionInputs(req gitActionRequest) error {
 // staging one wholesale would commit its conflict markers.
 func actionStage(ctx context.Context, req gitActionRequest) (string, error) {
 	if len(req.Files) == 0 {
-		args := []string{"add", "-A"}
 		if len(req.unmerged) > 0 {
-			args = append(args, "--", ".")
-			for _, p := range req.unmerged {
-				args = append(args, ":(exclude,literal)"+p)
-			}
+			return stageAllBut(ctx, req.unmerged)
 		}
-		return gitOutput(ctx, args...)
+		return gitOutput(ctx, "add", "-A")
 	}
 	args := append([]string{"add", "--"}, req.Files...)
 	return gitOutput(ctx, args...)
+}
+
+// stageAllBut stages every change but the conflicted files, by naming each
+// path to stage: git 2.47, which workspaces run, stages a conflicted file
+// even when a pathspec excludes it.
+func stageAllBut(ctx context.Context, unmerged []string) (string, error) {
+	out, err := gitCommand(ctx, "ls-files", "-z", "--modified", "--deleted", "--others", "--exclude-standard").Output()
+	if err != nil {
+		return "", fmt.Errorf("listing changes: %w", err)
+	}
+	skip := map[string]bool{"": true}
+	for _, p := range unmerged {
+		skip[p] = true
+	}
+	var paths strings.Builder
+	for _, p := range strings.Split(string(out), "\x00") {
+		// A deleted file is listed as modified too.
+		if !skip[p] {
+			skip[p] = true
+			paths.WriteString(p + "\x00")
+		}
+	}
+	if paths.Len() == 0 {
+		return "", nil
+	}
+	cmd := gitCommand(ctx, "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul")
+	cmd.Stdin = strings.NewReader(paths.String())
+	added, err := cmd.CombinedOutput()
+	return string(added), err
 }
 
 // actionUnstage resets the named files, or with none every staged change, to

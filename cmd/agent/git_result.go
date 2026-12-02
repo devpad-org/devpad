@@ -210,8 +210,9 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	if req.Action == "commit" && err == nil {
 		res.Commit = after.head
 	}
-	if req.Action == "stage" && len(req.Files) == 0 {
-		res.Paths = req.unmerged
+	if req.Action == "stage" && len(req.Files) == 0 && len(req.unmerged) > 0 {
+		// Read back, so the result never says a file was left out that wasn't.
+		res.Paths = readGitRepoState(ctx).Conflicted
 	}
 	if err != nil {
 		res.Reason = failureReason(ctx, req, out, res)
