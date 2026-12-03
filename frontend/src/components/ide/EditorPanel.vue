@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, reactive, watch, nextTick, onUnmounted } from 'vue'
+import { computed, inject, ref, reactive, watch, nextTick, onUnmounted } from 'vue'
 import { workspaceApi } from '@/api/workspaces'
 import { useMonacoEditor } from '@/composables/useMonacoEditor'
 import { useIsMobile } from '@/composables/useMediaQuery'
+import type { FilesRewrite } from '@/stores/workspaceGit'
+import { confirmDiscardKey } from './ideShell'
+
 // A tab is an open workspace file; its id is the file's path.
 interface Tab {
   id: string
@@ -29,6 +32,10 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const saving = ref(false)
 const isMobile = useIsMobile()
+const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
+// The open files whose edits were kept over what git did to the file
+// meanwhile, until they're saved or given up.
+const outdated = reactive(new Map<string, 'changed' | 'removed'>())
 
 const {
   editor,
@@ -38,8 +45,10 @@ const {
   switchToFile,
   closeFile,
   reloadFile,
+  editedSince,
+  keepEdits,
   isFileDirty,
-  markClean,
+  markSaved,
   getContent,
   getFileContent,
   getDirtyFiles,
@@ -71,6 +80,7 @@ function removeTab(id: string) {
 
   openTabs.splice(idx, 1)
   closeFile(id)
+  outdated.delete(id)
 
   if (activeTab.value === id) {
     // Switch to an adjacent tab, preferring the one to the left
@@ -89,14 +99,19 @@ function closeTab(tab: Tab, event?: MouseEvent) {
   removeTab(tab.id)
 }
 
+// Writes an open file to disk as it is now.
+async function saveFile(path: string, content: string) {
+  await workspaceApi.writeFile(props.workspaceId, path, content)
+  markSaved(path, content)
+  outdated.delete(path)
+  emit('save', path, content)
+}
+
 async function saveActiveFile() {
   if (!activeTab.value || !activeIsFile.value || !isDirty.value || saving.value) return
   saving.value = true
   try {
-    const content = getContent()
-    await workspaceApi.writeFile(props.workspaceId, activeTab.value, content)
-    markClean(activeTab.value)
-    emit('save', activeTab.value, content)
+    await saveFile(activeTab.value, getContent())
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to save file'
   } finally {
@@ -109,12 +124,7 @@ async function saveAllFiles() {
   if (dirty.length === 0 || saving.value) return
   saving.value = true
   try {
-    for (const filePath of dirty) {
-      const content = getFileContent(filePath)
-      await workspaceApi.writeFile(props.workspaceId, filePath, content)
-      markClean(filePath)
-      emit('save', filePath, content)
-    }
+    for (const filePath of dirty) await saveFile(filePath, getFileContent(filePath))
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to save files'
   } finally {
@@ -131,11 +141,13 @@ function repoPath(id: string): string {
   return id.startsWith(REPO_ROOT) ? id.slice(REPO_ROOT.length) : id
 }
 
-// Re-reads every open file from disk, dropping unsaved edits, such as after
-// the workspace switched branches, or with paths (as git names them) only
-// those files and the files beneath them. Files that no longer exist are
-// closed.
-async function reloadFiles(paths?: readonly string[]) {
+// Re-reads what a git action rewrote from disk: every open file, such as
+// after the workspace switched branches, or only the files it names and the
+// files beneath them. Files that no longer exist are closed. Unsaved edits
+// are dropped, which the user agreed to, but in a file edited since the
+// action began: that keeps them, and says so if the file is no longer the
+// one they were made on.
+async function reloadFiles({ files: paths, since }: FilesRewrite) {
   const dirs = paths?.map((p) => p.replace(/\/$/, ''))
   const within = (id: string) => {
     if (!dirs) return true
@@ -144,13 +156,32 @@ async function reloadFiles(paths?: readonly string[]) {
   }
   const files = openTabs.map((t) => t.id).filter(within)
   await Promise.all(files.map(async (path) => {
-    try {
-      const content = await workspaceApi.readFile(props.workspaceId, path)
-      reloadFile(path, content)
-    } catch {
+    const content = await workspaceApi.readFile(props.workspaceId, path).catch(() => null)
+    if (editedSince(path, since)) {
+      if (keepEdits(path, content)) outdated.set(path, content === null ? 'removed' : 'changed')
+      else outdated.delete(path)
+    } else if (content === null) {
       removeTab(path)
+    } else {
+      reloadFile(path, content)
+      outdated.delete(path)
     }
   }))
+}
+
+const activeOutdated = computed(() => (activeTab.value === null ? undefined : outdated.get(activeTab.value)))
+
+// Gives up the edits kept in the active file for what git left on disk.
+async function reloadActiveFile() {
+  const path = activeTab.value
+  if (path === null) return
+  if (!(await confirmDiscard(`Reloading ${tabName(path)} from disk loses your unsaved changes to it.`))) return
+  try {
+    reloadFile(path, await workspaceApi.readFile(props.workspaceId, path))
+    outdated.delete(path)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Failed to load file'
+  }
 }
 
 const activeFileDirty = computed(() => activeIsFile.value && isDirty.value)
@@ -224,7 +255,8 @@ onUnmounted(() => {
         v-for="tab in openTabs"
         :key="tab.id"
         class="editor-tab"
-        :class="{ active: tab.id === activeTab }"
+        :class="{ active: tab.id === activeTab, outdated: outdated.has(tab.id) }"
+        :title="outdated.has(tab.id) ? 'Git changed this file while you were editing it' : undefined"
         @click="selectTab(tab.id)"
       >
         <span class="tab-icon">
@@ -238,6 +270,12 @@ onUnmounted(() => {
         >×</button>
       </div>
       <div v-if="openTabs.length === 0" class="editor-tab-empty" />
+    </div>
+
+    <div v-if="activeOutdated && !loading && !error" class="editor-outdated" role="status">
+      <span v-if="activeOutdated === 'changed'" class="outdated-text">Git changed this file while you were editing it. Your edits are kept, and saving them replaces what git left.</span>
+      <span v-else class="outdated-text">Git may have removed this file while you were editing it: it can't be read from disk. Your edits are kept, and saving them writes it again.</span>
+      <button v-if="activeOutdated === 'changed'" type="button" class="outdated-reload" @click="reloadActiveFile">Reload from disk</button>
     </div>
 
     <!-- Monaco editor container -->
@@ -360,6 +398,41 @@ onUnmounted(() => {
 .tab-close:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.editor-tab.outdated .tab-name {
+  color: var(--attention);
+}
+
+.editor-outdated {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  flex-shrink: 0;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 0.5px solid var(--attention-border);
+  background: var(--attention-bg);
+  font-size: 0.78rem;
+  color: var(--text-primary);
+}
+
+.outdated-text {
+  flex: 1 1 240px;
+}
+
+.outdated-reload {
+  flex-shrink: 0;
+  padding: 2px var(--space-2);
+  border: 0.5px solid var(--attention-border);
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  color: var(--text-primary);
+  transition: background var(--transition-fast);
+}
+
+.outdated-reload:hover {
+  background: var(--bg-hover);
 }
 
 /* Monaco container */

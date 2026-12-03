@@ -49,6 +49,16 @@ export interface GitRunOptions {
   quiet?: boolean
 }
 
+// What an action rewrote on disk, for open editors to read again.
+export interface FilesRewrite {
+  // The files, as git names them (from the repo's root), such as those
+  // discarded; absent when it may have rewritten any.
+  files?: readonly string[]
+  // When the action began, by performance.now(): the user agreed to lose
+  // the unsaved changes there were then, and none they have made since.
+  since: number
+}
+
 // What an action came to.
 export interface GitRunResult {
   read: GitRead
@@ -97,12 +107,9 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   // The action running here that can move HEAD, or null.
   const headRun = computed(() => runs.value.find((r) => HEAD_ACTIONS.has(r.action)) ?? null)
   const notice = ref<GitNotice | null>(null)
-  // Bumped when an action rewrote files on disk, so open editors reload.
-  const filesRevision = ref(0)
-  // The files a per-file action rewrote, such as those discarded, as git
-  // names them (from the repo's root), so open editors reload them and no
-  // others; a new list each time.
-  const rewrittenFiles = shallowRef<readonly string[]>([])
+  // What an action last rewrote on disk, a new one each time, so open
+  // editors reload it.
+  const rewrite = shallowRef<FilesRewrite | null>(null)
   // Bumped when HEAD, or the branch it names, may have moved.
   const headRevision = ref(0)
   // An SSH host key the user is asked to trust before an action goes on.
@@ -115,6 +122,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   let generation = 0
   // Bumped by each status read, so only the latest is kept.
   let statusSeq = 0
+  let latestRead: Promise<void> | null = null
   // A refresh was put off by an action that moves HEAD running here, and no
   // read has begun since.
   let refreshOwed = false
@@ -164,8 +172,15 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     await readStatus(showLoading)
   }
 
-  // Reads status, keeping only the latest read's answer.
+  // Reads status, keeping only the latest read's answer, which one that is
+  // overtaken waits for, so status is as new as the call once it resolves.
   async function readStatus(showLoading = false) {
+    const read = (latestRead = fetchStatus(showLoading))
+    await read
+    if (latestRead !== read) await latestRead
+  }
+
+  async function fetchStatus(showLoading: boolean) {
     const id = workspaceId.value
     if (!id) return
     clearRefreshTimer()
@@ -218,6 +233,15 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     return ''
   }
 
+  // Why an action started for branch can't run now, or '' when it can:
+  // status shows another checked out. The agent refuses it too, for what
+  // status hasn't caught up with, but one from before onBranch doesn't.
+  function whyNotOn(branch: string | undefined): string {
+    const s = status.value
+    if (!branch || !s || error.value || s.operation || s.branch === branch) return ''
+    return GIT_REASON_TEXT.other_branch({})
+  }
+
   // Why none of the workspace's branches can be published now, or '' when
   // they can. Publishing takes a branch's commits as they are, and while an
   // action that moves HEAD runs here they may be about to change, such as
@@ -259,10 +283,15 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   // left. An action status says can't run is refused here, with the reason.
   // One that ends after the store is bound to another workspace tells its
   // caller nothing (unboundResult).
-  async function run(action: GitAction, opts: GitActionOptions, words: GitWords, ro: GitRunOptions = {}): Promise<GitRunResult> {
+  function run(action: GitAction, opts: GitActionOptions, words: GitWords, ro: GitRunOptions = {}): Promise<GitRunResult> {
+    return runSince(performance.now(), action, opts, words, ro)
+  }
+
+  // Runs an action first begun at since, which may be running again.
+  async function runSince(since: number, action: GitAction, opts: GitActionOptions, words: GitWords, ro: GitRunOptions): Promise<GitRunResult> {
     const id = workspaceId.value
     const gen = generation
-    const why = id ? whyNot(action, ro.path) : "The workspace isn't running."
+    const why = id ? whyNot(action, ro.path) || whyNotOn(opts.onBranch) : "The workspace isn't running."
     if (why) {
       const refused = gitRefusedNotice(words, why)
       if (!ro.quiet) notify(refused)
@@ -295,8 +324,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
       if (read.reloadFiles) {
         // A discard rewrites only the files it names, and an editor open
         // on any other file keeps its unsaved changes.
-        if (action === 'discard' && opts.files?.length) rewrittenFiles.value = [...opts.files]
-        else filesRevision.value++
+        rewrite.value = { files: action === 'discard' && opts.files?.length ? [...opts.files] : undefined, since }
       }
       if (read.headMoved) headRevision.value++
       // A fetch or push that ends while a rebase runs leaves status to it.
@@ -309,7 +337,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     // Git couldn't reach a server whose key it doesn't know yet: once the
     // user trusts it, the action runs again.
     if (prompt) {
-      if (await askHostKey(prompt)) return run(action, opts, words, ro)
+      if (await askHostKey(prompt)) return runSince(since, action, opts, words, ro)
       return gen === generation ? { read, result, notice: null } : unboundResult()
     }
     if (note && !ro.quiet) notify(note)
@@ -323,11 +351,12 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     const why = whyNot('checkout')
     if (why) throw new Error(why)
     const gen = generation
+    const since = performance.now()
     const release = begin({ action: 'checkout', key })
     try {
       const res = await projectApi.checkoutBranch(projectId, branch)
       if (gen === generation) {
-        filesRevision.value++
+        rewrite.value = { since }
         headRevision.value++
       }
       return res
@@ -404,8 +433,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     headRun,
     busyPaths,
     notice,
-    filesRevision,
-    rewrittenFiles,
+    rewrite,
     headRevision,
     hostKey,
     acceptingHostKey,

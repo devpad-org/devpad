@@ -111,6 +111,12 @@ export function useMonacoEditor(
   const models = new Map<string, MonacoType.editor.ITextModel>()
   const viewStates = new Map<string, MonacoType.editor.ICodeEditorViewState | null>()
   const dirtyFiles = reactive(new Set<string>())
+  // What each file was last loaded or saved as, which its edits are on top of.
+  const bases = new Map<string, string>()
+  // When each file was last edited, by performance.now().
+  const editedAt = new Map<string, number>()
+  // Set while a file's content is being replaced, which isn't an edit.
+  let replacing = false
   let activeFilePath: string | null = null
 
   let editorReady: Promise<void> | null = null
@@ -173,10 +179,9 @@ export function useMonacoEditor(
     })
 
     editorInstance.value.onDidChangeModelContent(() => {
-      if (activeFilePath) {
-        dirtyFiles.add(activeFilePath)
-      }
-      isDirty.value = true
+      if (replacing || !activeFilePath) return
+      editedAt.set(activeFilePath, performance.now())
+      setDirty(activeFilePath, true)
     })
 
     resolveEditorReady?.()
@@ -201,12 +206,10 @@ export function useMonacoEditor(
       model = monaco.editor.createModel(content, language, uri)
       models.set(filePath, model)
     } else {
-      // Update content only if it differs (avoids resetting undo stack on re-open)
-      if (model.getValue() !== content) {
-        model.setValue(content)
-      }
+      replaceContent(model, content)
       monaco.editor.setModelLanguage(model, language)
     }
+    bases.set(filePath, content)
 
     editorInstance.value.setModel(model)
 
@@ -251,6 +254,8 @@ export function useMonacoEditor(
     }
     viewStates.delete(filePath)
     dirtyFiles.delete(filePath)
+    bases.delete(filePath)
+    editedAt.delete(filePath)
 
     if (activeFilePath === filePath) {
       activeFilePath = null
@@ -258,23 +263,67 @@ export function useMonacoEditor(
     }
   }
 
+  // Sets a model's content unless it has it already, which would reset its
+  // undo stack.
+  function replaceContent(model: MonacoType.editor.ITextModel, content: string) {
+    if (model.getValue() === content) return
+    replacing = true
+    try {
+      model.setValue(content)
+    } finally {
+      replacing = false
+    }
+  }
+
   /** Replace an open file's content, such as after a branch switch, and mark it clean */
   function reloadFile(filePath: string, content: string) {
     const model = models.get(filePath)
     if (!model) return
-    if (model.getValue() !== content) model.setValue(content)
-    markClean(filePath)
+    replaceContent(model, content)
+    bases.set(filePath, content)
+    setDirty(filePath, false)
+  }
+
+  /** Whether the user has edited an open file since a time by performance.now() */
+  function editedSince(filePath: string, since: number): boolean {
+    return (editedAt.get(filePath) ?? -Infinity) >= since
+  }
+
+  /**
+   * Keep an open file's edits over what disk now holds, null when the file is
+   * gone. Returns whether saving them would replace something else: what
+   * disk holds is neither what they were made on nor what they come to.
+   */
+  function keepEdits(filePath: string, onDisk: string | null): boolean {
+    const model = models.get(filePath)
+    if (!model) return false
+    if (model.getValue() === onDisk) {
+      markSaved(filePath, onDisk)
+      return false
+    }
+    // Even a file saved meanwhile, since disk no longer has what was saved.
+    setDirty(filePath, true)
+    return bases.get(filePath) !== onDisk
   }
 
   function isFileDirty(filePath: string): boolean {
     return dirtyFiles.has(filePath)
   }
 
-  function markClean(filePath: string) {
-    dirtyFiles.delete(filePath)
+  function setDirty(filePath: string, dirty: boolean) {
+    if (dirty) dirtyFiles.add(filePath)
+    else dirtyFiles.delete(filePath)
     if (activeFilePath === filePath) {
-      isDirty.value = false
+      isDirty.value = dirty
     }
+  }
+
+  /** Note that an open file was saved as content; it may have been edited since it was sent */
+  function markSaved(filePath: string, content: string) {
+    const model = models.get(filePath)
+    if (!model) return
+    bases.set(filePath, content)
+    if (model.getValue() === content) setDirty(filePath, false)
   }
 
   function getContent(): string {
@@ -297,6 +346,8 @@ export function useMonacoEditor(
     models.clear()
     viewStates.clear()
     dirtyFiles.clear()
+    bases.clear()
+    editedAt.clear()
     editorInstance.value?.dispose()
     editorInstance.value = null
   }
@@ -327,8 +378,10 @@ export function useMonacoEditor(
     switchToFile,
     closeFile,
     reloadFile,
+    editedSince,
+    keepEdits,
     isFileDirty,
-    markClean,
+    markSaved,
     getContent,
     getFileContent,
     getDirtyFiles,

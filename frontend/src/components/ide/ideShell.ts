@@ -1,7 +1,8 @@
 import type { InjectionKey, Ref } from 'vue'
 
 // Asks the user before an action throws away unsaved editor changes. It
-// resolves true when there are none, or when the user agrees to lose them.
+// resolves true when there are none, or when the user agrees to lose them
+// and the IDE still shows the workspace it asked about.
 export const confirmDiscardKey: InjectionKey<(message: string) => Promise<boolean>> = Symbol('confirmDiscard')
 
 // What the project shell offers the panels and modals inside it.

@@ -1752,6 +1752,46 @@ func TestGitActionRefusedOnAnotherBranch(t *testing.T) {
 		})
 	}
 
+	// The steps of a hand off, which commits and publishes for its user.
+	for _, action := range []string{
+		`"action":"checkout-new","branch":"handoff/x"`,
+		`"action":"stage"`,
+		`"action":"commit","message":"m"`,
+	} {
+		t.Run(action, func(t *testing.T) {
+			repo := branchedRepo(t)
+			withWorkspaceRoot(t, repo)
+			runGit(t, repo, "checkout", "-q", "-b", "other", "feature")
+			writeWorkspaceFile(t, "a.txt", "changed\n")
+			runGit(t, repo, "add", "a.txt")
+			writeWorkspaceFile(t, "a.txt", "changed again\n")
+			index := runGit(t, repo, "write-tree")
+			refused(t, repo, `{`+action+`,"onBranch":"feature"}`, reasonOtherBranch)
+			refused(t, repo, `{`+action+`,"onBranch":"HEAD"}`, reasonOtherBranch)
+			if got := runGit(t, repo, "write-tree"); got != index {
+				t.Fatalf("the index moved to %s", got)
+			}
+			if got := runGit(t, repo, "branch", "--list", "handoff/x"); got != "" {
+				t.Fatalf("made %s", got)
+			}
+
+			if res := doGitAction(t, `{`+action+`,"onBranch":"other"}`); res.Outcome != outcomeDone {
+				t.Fatalf("on its own branch: %+v", res)
+			}
+		})
+		// Detached, which status calls HEAD.
+		t.Run("detached "+action, func(t *testing.T) {
+			repo := branchedRepo(t)
+			withWorkspaceRoot(t, repo)
+			runGit(t, repo, "checkout", "-q", "--detach")
+			writeWorkspaceFile(t, "a.txt", "changed\n")
+			runGit(t, repo, "add", "a.txt")
+			if res := doGitAction(t, `{`+action+`,"onBranch":"HEAD"}`); res.Outcome != outcomeDone {
+				t.Fatalf("on no branch: %+v", res)
+			}
+		})
+	}
+
 	t.Run("an action that names none runs on any branch", func(t *testing.T) {
 		repo := branchedRepo(t)
 		withWorkspaceRoot(t, repo)

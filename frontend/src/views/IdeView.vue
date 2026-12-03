@@ -458,6 +458,8 @@ function resetShell() {
   focusedAgentRunId.value = null
   defaultAgentError.value = null
   mergeRequestDirty.value = false
+  // A question about its files goes with it.
+  answerDiscard(false)
   closeMobilePanels()
   detailPushed = false
   taskPushed = false
@@ -751,8 +753,9 @@ function taskDeleted(id: number) {
 // The git store works for the workspace while it runs, and says when a
 // git action rewrote files on disk, so open files reload from them.
 watch(() => (workspaceLive.value ? workspace.value?.id ?? 0 : 0), (id) => git.bind(id), { immediate: true })
-watch(() => git.filesRevision, () => void editorPanel.value?.reloadFiles())
-watch(() => git.rewrittenFiles, (paths) => void editorPanel.value?.reloadFiles(paths))
+watch(() => git.rewrite, (rewrite) => {
+  if (rewrite) void editorPanel.value?.reloadFiles(rewrite)
+})
 
 // A task's or an agent's branch was checked out, through the git store.
 function checkedOut() {
@@ -778,10 +781,14 @@ function askConfirm(prompt: DiscardPrompt): Promise<boolean> {
 
 const UNSAVED_FILES = { title: 'Discard unsaved changes?', confirmLabel: 'Discard changes' }
 
-// Reloading files after a checkout loses only unsaved editor changes.
-function confirmDiscard(message: string): Promise<boolean> {
-  if (!editorPanel.value?.hasDirtyFiles) return Promise.resolve(true)
-  return askConfirm({ ...UNSAVED_FILES, message })
+// Reloading files after a checkout loses only unsaved editor changes. The
+// IDE may have moved to another workspace by the time the user answers,
+// which the action must not run in.
+async function confirmDiscard(message: string): Promise<boolean> {
+  if (!editorPanel.value?.hasDirtyFiles) return true
+  const asked = git.workspaceId
+  const ok = await askConfirm({ ...UNSAVED_FILES, message })
+  return ok && git.workspaceId === asked
 }
 
 // Leaving the shell also loses a review draft in the merge request modal.

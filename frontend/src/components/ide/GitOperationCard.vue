@@ -86,10 +86,7 @@ const DISCARD_WARNING: Record<Step, string> = {
 async function run(step: Step) {
   confirming.value = null
   const words = wordsFor(step)
-  const workspace = git.workspaceId
   if (!git.whyNot(step) && !(await confirmDiscard(DISCARD_WARNING[step]))) return
-  // The IDE has moved to another workspace meanwhile.
-  if (git.workspaceId !== workspace) return
   await git.run(step, {}, words)
 }
 </script>

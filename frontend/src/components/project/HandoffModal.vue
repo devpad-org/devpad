@@ -42,7 +42,10 @@ const commitMessage = ref('')
 const newBranch = ref('')
 
 const loading = ref(false)
+// Handing off is under way: reading the workspace again, then the plan.
 const busy = ref(false)
+// The plan's own steps are running.
+const running = ref(false)
 const saving = ref(false)
 const step = ref('')
 // Why handing off failed, which stays while the workspace is read again.
@@ -56,11 +59,7 @@ let loadSeq = 0
 // that ends, so it doesn't change as its own steps run.
 const startStatus = shallowRef<GitStatus | null>(null)
 const gitStatus = computed(() => (busy.value ? startStatus.value : git.status))
-// git reports HEAD when no branch is checked out.
-const currentBranch = computed(() => {
-  const branch = gitStatus.value?.branch ?? ''
-  return branch === 'HEAD' ? '' : branch
-})
+const currentBranch = computed(() => branchOf(gitStatus.value))
 const changedFiles = computed(() => gitStatus.value?.files.length ?? 0)
 const status = ref<WorkspaceBranchStatus | null>(null)
 
@@ -132,6 +131,9 @@ const notes = computed(() => {
   return out
 })
 
+// What the dialog says handing off does, to tell whether it has changed.
+const shownPlan = computed(() => [...plan.value, ...notes.value].join('\n'))
+
 // The git actions the plan runs in the workspace.
 const gitSteps = computed<GitAction[]>(() => [
   ...(needsNewBranch.value ? ['checkout-new' as const] : []),
@@ -141,7 +143,7 @@ const gitSteps = computed<GitAction[]>(() => [
 // Why git won't do the plan's steps now, which the dialog says. Its own
 // steps hold git while they run.
 const gitBlocked = computed(() => {
-  if (busy.value) return ''
+  if (running.value) return ''
   // A commit would finish a stopped merge with whatever is staged, or
   // commit over a stopped rebase.
   const operation = git.status?.operation
@@ -174,24 +176,60 @@ function slug(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'work'
 }
 
+// The branch git is on; it reports HEAD when none is checked out.
+function branchOf(s: GitStatus | null): string {
+  return !s || s.branch === 'HEAD' ? '' : s.branch
+}
+
+// Reads git's status, which the store keeps, and the project's branches, and
+// resolves to how the branch stands against the project's copy, or null when
+// none is checked out.
+async function readWorkspace(): Promise<WorkspaceBranchStatus | null> {
+  await Promise.all([git.refresh(), store.refreshBranches()])
+  if (!git.status || git.error) throw new Error(git.error || 'Failed to read your workspace')
+  const branch = branchOf(git.status)
+  return branch ? projectApi.workspaceBranchStatus(props.projectId, branch) : null
+}
+
 async function load() {
   const seq = ++loadSeq
   loading.value = true
   readError.value = ''
   status.value = null
   try {
-    await Promise.all([git.refresh(), store.refreshBranches()])
-    if (seq !== loadSeq) return
-    if (!git.status) throw new Error(git.error || 'Failed to read your workspace')
-    if (currentBranch.value) {
-      const res = await projectApi.workspaceBranchStatus(props.projectId, currentBranch.value)
-      if (seq === loadSeq) status.value = res
-    }
+    const res = await readWorkspace()
+    if (seq === loadSeq) status.value = res
   } catch (e) {
     if (seq === loadSeq) readError.value = branchActionError(e, 'Failed to read your workspace')
   } finally {
     if (seq === loadSeq) loading.value = false
   }
+}
+
+// Reads the workspace again as handing off begins, since something in a
+// terminal, or another window, may have changed it since the dialog read it.
+// Resolves to whether the plan is still the one shown and nothing blocks it.
+// Otherwise the dialog now shows the plan as it has become, or why the
+// workspace couldn't be read, and the user decides.
+async function stillPlanned(): Promise<boolean> {
+  const shown = shownPlan.value
+  const seq = ++loadSeq
+  readError.value = ''
+  try {
+    const res = await readWorkspace()
+    if (seq === loadSeq) {
+      startStatus.value = git.status
+      status.value = res
+      if (shownPlan.value === shown) return !blocked.value
+    }
+  } catch (e) {
+    if (seq === loadSeq) {
+      readError.value = branchActionError(e, 'Failed to read your workspace')
+      return false
+    }
+  }
+  error.value = 'Your workspace or the project has changed, and so has what handing off does. Look it over, then hand off again.'
+  return false
 }
 
 async function saveFiles() {
@@ -234,7 +272,7 @@ watch(
 watch(
   () => git.headRun,
   (run) => {
-    if (!run && props.show && !busy.value) void load()
+    if (!run && props.show && !running.value) void load()
   },
 )
 
@@ -262,25 +300,30 @@ async function handoff() {
     error.value = 'A commit message is required'
     return
   }
-  // The plan as it is now: a step that has run leaves nothing to say the
-  // next is needed, as a commit does of publishing it.
-  const branch = handoffBranch.value
-  const create = needsNewBranch.value
-  const commit = needsCommit.value
-  const publish = needsPublish.value
-  const message = commitMessage.value.trim()
   startStatus.value = git.status
   busy.value = true
   error.value = ''
   try {
+    if (base.value === 'current') {
+      step.value = 'Reading your workspace…'
+      if (!(await stillPlanned())) return
+    }
+    running.value = true
+    // The plan as it is now: a step that has run leaves nothing to say the
+    // next is needed, as a commit does of publishing it.
+    const branch = handoffBranch.value
+    const create = needsNewBranch.value
+    const commit = needsCommit.value
+    const publish = needsPublish.value
+    const message = commitMessage.value.trim()
     if (create) {
       step.value = `Creating ${branch}…`
-      await gitStep('checkout-new', { branch }, "Couldn't create the branch")
+      await gitStep('checkout-new', { branch, onBranch: startStatus.value?.branch }, "Couldn't create the branch")
     }
     if (commit) {
       step.value = 'Committing your changes…'
-      await gitStep('stage', {}, "Couldn't stage your changes")
-      await gitStep('commit', { message }, "Couldn't commit your changes")
+      await gitStep('stage', { onBranch: branch }, "Couldn't stage your changes")
+      await gitStep('commit', { message, onBranch: branch }, "Couldn't commit your changes")
     }
     if (publish) {
       step.value = `Publishing ${branch}…`
@@ -309,6 +352,7 @@ async function handoff() {
     void load()
   } finally {
     busy.value = false
+    running.value = false
     step.value = ''
   }
 }

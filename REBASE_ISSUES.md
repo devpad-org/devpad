@@ -43,9 +43,10 @@ function.
 | [16](#16-the-apply-backend-still-offers-a-skip-that-keeps-the-commit) | The apply backend still offers a Skip that keeps the commit | Nit | Reproduced | 1 | Resolved |
 | [17](#17-hand-off-skips-the-publish-after-its-own-commit) | Hand off skips the publish after its own commit | Important | Reproduced | 3 | Resolved |
 | [18](#18-a-hand-off-that-fails-part-way-doesnt-say-why) | A hand off that fails part-way doesn't say why | Nit | Reproduced | 3 | Resolved |
-| [19](#19-edits-typed-while-an-action-runs-are-lost) | Edits typed while an action runs are lost | Important | Read | 3 | Open |
-| [20](#20-the-pickers-merge-can-run-on-another-branch) | The picker's Merge can run on another branch | Nit | Read | 3 | Open |
-| [21](#21-hand-off-acts-on-what-it-read-when-it-opened) | Hand off acts on what it read when it opened | Nit | Reproduced | 3 | Open |
+| [19](#19-edits-typed-while-an-action-runs-are-lost) | Edits typed while an action runs are lost | Important | Read | 3 | Resolved |
+| [20](#20-the-pickers-merge-can-run-on-another-branch) | The picker's Merge can run on another branch | Nit | Read | 3 | Resolved |
+| [21](#21-hand-off-acts-on-what-it-read-when-it-opened) | Hand off acts on what it read when it opened | Nit | Reproduced | 3 | Resolved |
+| [22](#22-reloading-closes-every-file-it-cant-read) | Reloading closes every file it can't read | Nit | Reproduced | 3 | Open |
 
 ## Suggested sessions
 
@@ -59,9 +60,9 @@ it gives.
 together: both come from `refresh` returning early while a HEAD action runs.
 5, 6 and 7 are the checks around one action, in `ProjectBranchActions.vue`.
 
-**Session 3, found while fixing 4–7: 17–20, and 21, found while fixing 17.** All are
-in develop too. Fix 17 and 18 together: both are in `handoff`, in
-`HandoffModal.vue`.
+**Session 3, found while fixing 4–7: 17–20, 21, found while fixing 17, and 22,
+found while fixing 19.** All are in develop too. Fix 17 and 18 together: both
+are in `handoff`, in `HandoffModal.vue`.
 
 Fix 1–10 before merging. 1–8 can fail, mislead or lose work, and 9 and 10
 leave the user stuck.
@@ -663,7 +664,7 @@ them. No test covers it, as in 4.
 
 ## 19. Edits typed while an action runs are lost
 
-**Status:** Open · **Severity:** Important · **Evidence:** Read
+**Status:** Resolved · **Severity:** Important · **Evidence:** Read
 
 **Where:** `frontend/src/views/IdeView.vue` (the `filesRevision` watcher),
 `frontend/src/components/ide/EditorPanel.vue` (`reloadFiles`)
@@ -679,11 +680,32 @@ gone when it ends.
 **Fix:** have `reloadFiles` keep a tab edited since the action began, saying so, or
 make the editors read-only while an action that reloads files runs.
 
-**Resolution:** —
+**Resolution:** Fixed in "Keep edits typed as git runs, and check merges and hand
+offs again", with 20 and 21, by the first suggested fix. The scenario was reproduced
+first, with the real IDE and Monaco in a browser against a stand-in API, for a file
+the pull changed and for one it left alone. Read-only editors would hold up typing
+for as long as a fetch takes, and for actions that change nothing, so edits are kept
+instead. The store says when an action began along with what it rewrote (`rewrite`,
+in place of `filesRevision` and `rewrittenFiles`), and the editor keeps a file
+edited since, until its own read of the disk has ended. Where git left the file as
+the edits were made on it there is nothing to say. Where it didn't, the tab is
+marked and a bar above the editor says so, that saving replaces what git left, and
+offers **Reload from disk**, which asks first. A file git removed stays open too.
+The start is the first one's, where the user was asked to trust an SSH host key and
+the action ran again. Typing counts even once saved, as git may overwrite what was
+saved meanwhile; Save All saves such a file like any other. Which edits are unsaved
+was wrong in two ways that would have undone this, so both are fixed: a save marked
+the file clean though more was typed while it was sent, and marked another file
+clean if its tab was picked meanwhile. Checked in that browser, before and after:
+those, typing in one file with another unsaved, during the reload itself and during
+a discard, a file removed, saved or overwritten meanwhile, the host key prompt; and
+after: the bar's button, its question answered both ways, the next action, closing
+and switching tabs, and the bar's look in two themes and on a phone. No test covers
+it, as in 4.
 
 ## 20. The picker's Merge can run on another branch
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Read
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Read
 
 **Where:** `frontend/src/components/ide/GitBranchPicker.vue` (`runBranchAction`,
 `mergeBranch`), `frontend/src/components/ide/GitGraphPanel.vue` (`doAction`)
@@ -698,11 +720,24 @@ confirms, main is merged into `other`, and the notice says feature.
 **Fix:** send `onBranch` from `mergeBranch`, and check `git.workspaceId` after the
 question in both, as `GitOperationCard` does.
 
-**Resolution:** —
+**Resolution:** Fixed in "Keep edits typed as git runs, and check merges and hand
+offs again", with 19 and 21. The scenario was reproduced first, as in 19, with
+status caught up with the terminal and not; so was Pull in the Git Graph, and the
+picker's Merge, running in another workspace the IDE had moved to with the question
+up. `mergeBranch` sends `onBranch` as suggested. The store also refuses an action
+whose `onBranch` status shows isn't checked out, so an agent from before `onBranch`
+is covered once status has caught up. The workspace isn't checked by each caller but
+by the question itself: `confirmDiscard` resolves true only while the IDE shows the
+workspace it asked about, and moving to another closes it. So the picker's switch to
+a project branch, and the checkouts in a task and the Agents panel, which had the
+same fault (from reading), are covered, and `GitOperationCard` no longer has a check
+of its own. Checked in that browser, before and after, with the question accepted
+and declined, and with an agent that ignores `onBranch`.
+`TestGitActionRefusedOnAnotherBranch` covers the agent's refusal.
 
 ## 21. Hand off acts on what it read when it opened
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Reproduced
 
 **Where:** `frontend/src/components/project/HandoffModal.vue` (`handoff`, `load`)
 
@@ -719,5 +754,39 @@ are committed to `other`, and `feature` is published without them.
 
 **Fix:** read the workspace again as Hand off is pressed, and stop to show the plan
 if it has changed; send `onBranch` with its git steps.
+
+**Resolution:** Fixed in "Keep edits typed as git runs, and check merges and hand
+offs again", with 19 and 20, as suggested. Both scenarios were reproduced first, as
+in 17, as was another branch checked out between the dialog's own stage and commit.
+Pressing Hand off from the current branch reads the workspace again, and goes on
+only if what the dialog says happens, its steps and its notes, is still what it
+showed; otherwise it shows the new plan and says so, and one that can't be read
+stops it. From the default branch nothing in the workspace is used, so it isn't
+read. Every git step names its branch, and the new branch's creation the one it is
+made from. Reading again wasn't enough by itself: a status read that a later one
+overtook resolved with status still the old one, so one now waits for the read that
+overtook it. Checked in that browser, before and after: those, an unseen new file,
+commits new on the project, and 17 and 18's cases, whose only difference is the
+terminal's commit; and after: a failed read, pressing twice, a rebase that starts or
+ends during the read, a merge stopped unseen, and an agent that ignores `onBranch`.
+Test: the new cases of `TestGitActionRefusedOnAnotherBranch`, on the host and in
+`devpad-workspace:latest`, of which those on another branch fail with the check
+taken out.
+
+## 22. Reloading closes every file it can't read
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+
+**Where:** `frontend/src/components/ide/EditorPanel.vue` (`reloadFiles`)
+
+Found while fixing 19, and reproduced in the same browser. A file that can't be read
+once an action ends is taken to be gone, whatever the reason.
+
+**Scenario:** a pull ends and the connection drops, or the agent answers 502, for a
+moment. Every open file's tab closes, but for those 19 keeps, which say git may have
+removed the file.
+
+**Fix:** close a tab only on a 404, and leave others as they are. `readFile` throws a
+plain `Error`, so it needs the status, as `ApiError` has.
 
 **Resolution:** —
