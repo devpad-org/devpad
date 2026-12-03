@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -455,8 +456,8 @@ func TestUnstageAllKeepsAMergeInProgress(t *testing.T) {
 	}
 }
 
-// With a conflict to leave out, Stage all names each path it stages: every
-// kind of change, and nothing git ignores.
+// With a conflict to leave out, Stage all stages every other kind of change,
+// and nothing git ignores.
 func TestStageAllAroundAConflictStagesTheRest(t *testing.T) {
 	repo := conflictingRepo(t)
 	commitFile(t, repo, "gone.txt", "gone\n")
@@ -493,6 +494,183 @@ func TestStageAllAroundAConflictStagesTheRest(t *testing.T) {
 	want := map[string]string{"a.txt": "UU", "a*.txt": "M ", "b.txt": "M ", "gone.txt": "D ", "dir/new file.txt": "A "}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("after stage all: %v\nwant %v", got, want)
+	}
+}
+
+// Files swapped for directories or symlinks and back, nested repos and a
+// moved gitlink all stage as git add -A stages them.
+func TestStageAllAroundAConflictStagesAsAddAllDoes(t *testing.T) {
+	repo := conflictingRepo(t)
+	path := func(name string) string { return filepath.Join(repo, name) }
+	write := func(name string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path(name), []byte("written\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	nestedRepo := func(name string) {
+		t.Helper()
+		must(os.Mkdir(path(name), 0o755))
+		runGit(t, path(name), "init", "-q")
+		runGit(t, path(name), "commit", "-q", "--allow-empty", "-m", "one")
+	}
+	for _, name := range []string{"file-to-dir", "file-to-link", "dir-to-file/x", "dir-to-link/x", "mode", "intent-gone", "touched"} {
+		write(name)
+	}
+	must(os.Symlink("b.txt", path("link-to-file")))
+	nestedRepo("gitlink")
+	nestedRepo("gitlink-gone")
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-q", "-m", "more")
+	if res := doGitAction(t, `{"action":"merge","branch":"main"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("merge: %+v", res)
+	}
+
+	must(os.Remove(path("file-to-dir")))
+	write("file-to-dir/x")
+	must(os.Remove(path("file-to-link")))
+	must(os.Symlink("b.txt", path("file-to-link")))
+	must(os.RemoveAll(path("dir-to-file")))
+	write("dir-to-file")
+	must(os.Rename(path("dir-to-link"), path("moved")))
+	must(os.Symlink("moved", path("dir-to-link")))
+	must(os.Remove(path("link-to-file")))
+	write("link-to-file")
+	must(os.Chmod(path("mode"), 0o755))
+	must(os.Chtimes(path("touched"), time.Unix(1, 0), time.Unix(1, 0)))
+	write("intent-to-add")
+	runGit(t, repo, "add", "-N", "intent-to-add")
+	must(os.Remove(path("intent-gone")))
+	runGit(t, path("gitlink"), "commit", "-q", "--allow-empty", "-m", "two")
+	must(os.RemoveAll(path("gitlink-gone")))
+	nestedRepo("nested")
+	write("new\nline")
+
+	if res := doGitAction(t, `{"action":"stage"}`); res.Outcome != outcomeDone || !reflect.DeepEqual(res.Paths, []string{"a.txt"}) {
+		t.Fatalf("stage all: %+v", res)
+	}
+	if got := runGit(t, repo, "ls-files", "-u"); strings.Count(got, "\ta.txt") != 3 || strings.Count(got, "\n") != 2 {
+		t.Fatalf("a.txt's conflict after stage all:\n%s", got)
+	}
+	staged := func() string {
+		t.Helper()
+		var rest []string
+		for _, entry := range strings.Split(runGit(t, repo, "ls-files", "-s", "-z"), "\x00") {
+			if !strings.HasSuffix(entry, "\ta.txt") {
+				rest = append(rest, entry)
+			}
+		}
+		return strings.Join(rest, "\n")
+	}
+	got := staged()
+	runGit(t, repo, "add", "-A")
+	if want := staged(); got != want {
+		t.Fatalf("stage all staged:\n%s\n\ngit add -A stages:\n%s", got, want)
+	}
+}
+
+// A conflict in a workspace with an un-ignored vendor directory: naming
+// every file to git add takes longer than the action has, and the git that
+// is killed leaves the index locked.
+func TestStageAllAroundAConflictWithManyUntrackedFiles(t *testing.T) {
+	repo := conflictingRepo(t)
+	if res := doGitAction(t, `{"action":"merge","branch":"main"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("merge: %+v", res)
+	}
+	const files = 40000
+	if err := os.Mkdir(filepath.Join(repo, "vendor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range files {
+		if err := os.WriteFile(filepath.Join(repo, "vendor", strconv.Itoa(i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if out, err := stageAllBut(ctx, []string{"a.txt"}); err != nil {
+		t.Fatalf("stage all: %v\n%s", err, out)
+	}
+	if got := strings.Count(runGit(t, repo, "ls-files", "vendor"), "\n") + 1; got != files {
+		t.Fatalf("%d files staged, want %d", got, files)
+	}
+}
+
+// git add refuses a path in an ignored directory when it is named, even one
+// that is tracked.
+func TestStageAllAroundAConflictStagesATrackedFileInAnIgnoredDirectory(t *testing.T) {
+	repo := conflictingRepo(t)
+	if err := os.Mkdir(filepath.Join(repo, "build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, repo, "build/changed", "one\n")
+	commitFile(t, repo, "build/gone", "one\n")
+	commitFile(t, repo, ".gitignore", "build/\n")
+	if res := doGitAction(t, `{"action":"merge","branch":"main"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("merge: %+v", res)
+	}
+	for _, name := range []string{"build/changed", "build/untracked"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte("two\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(repo, "build/gone")); err != nil {
+		t.Fatal(err)
+	}
+
+	if res := doGitAction(t, `{"action":"stage"}`); res.Outcome != outcomeDone || !reflect.DeepEqual(res.Paths, []string{"a.txt"}) {
+		t.Fatalf("stage all: %+v", res)
+	}
+	if got := runGit(t, repo, "status", "--porcelain"); got != "UU a.txt\nM  build/changed\nD  build/gone" {
+		t.Fatalf("after stage all:\n%s", got)
+	}
+}
+
+// A dev server's temporary file, listed and then gone before git stages it,
+// stops nothing else from being staged.
+func TestStageAllAroundAConflictPassesOverAFileThatVanishes(t *testing.T) {
+	repo := conflictingRepo(t)
+	if res := doGitAction(t, `{"action":"merge","branch":"main"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("merge: %+v", res)
+	}
+	temp := filepath.Join(repo, "tmp")
+	if err := os.Mkdir(temp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"b.txt", "new.txt", "tmp/123"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte("changed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A git that loses the file as it starts to write the index.
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\nfor arg; do case $arg in add|update-index) rm -rf '" + temp + "' ;; esac; done\nexec '" + git + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	if res := doGitAction(t, `{"action":"stage"}`); res.Outcome != outcomeDone || !reflect.DeepEqual(res.Paths, []string{"a.txt"}) {
+		t.Fatalf("stage all: %+v", res)
+	}
+	if _, err := os.Stat(temp); !os.IsNotExist(err) {
+		t.Fatalf("the temporary file is still there: %v", err)
+	}
+	if got := runGit(t, repo, "status", "--porcelain"); got != "UU a.txt\nM  b.txt\nA  new.txt" {
+		t.Fatalf("after stage all:\n%s", got)
 	}
 }
 

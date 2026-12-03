@@ -25,9 +25,9 @@ function.
 
 | # | Issue | Severity | Evidence | Session | Status |
 |---|-------|----------|----------|---------|--------|
-| [1](#1-stage-all-times-out-with-many-untracked-files) | Stage all times out with many untracked files | Important | Reproduced | 1 | Open |
-| [2](#2-stage-all-reports-failure-for-a-tracked-file-in-an-ignored-directory) | Stage all reports failure for a tracked file in an ignored directory | Important | Reproduced | 1 | Open |
-| [3](#3-stage-all-stages-nothing-if-a-listed-file-vanishes) | Stage all stages nothing if a listed file vanishes | Important | Reproduced | 1 | Open |
+| [1](#1-stage-all-times-out-with-many-untracked-files) | Stage all times out with many untracked files | Important | Reproduced | 1 | Resolved |
+| [2](#2-stage-all-reports-failure-for-a-tracked-file-in-an-ignored-directory) | Stage all reports failure for a tracked file in an ignored directory | Important | Reproduced | 1 | Resolved |
+| [3](#3-stage-all-stages-nothing-if-a-listed-file-vanishes) | Stage all stages nothing if a listed file vanishes | Important | Reproduced | 1 | Resolved |
 | [4](#4-hand-off-can-publish-pre-rebase-commits) | Hand off can publish pre-rebase commits | Important | Read | 2 | Open |
 | [5](#5-edits-typed-during-the-fetch-are-lost) | Edits typed during the fetch are lost | Important | Read | 2 | Open |
 | [6](#6-an-update-can-run-on-another-branch) | An update can run on another branch | Important | Read | 2 | Open |
@@ -60,7 +60,7 @@ leave the user stuck.
 
 ## 1. Stage all times out with many untracked files
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git.go:1298` (`stageAllBut`)
 
@@ -82,11 +82,25 @@ single pathspec `v/` took 3s. Or drop pathspecs: feed the paths to
 Check nested repos, and a file replaced by a directory or the reverse, before
 choosing it.
 
-**Resolution:** —
+**Resolution:** Fixed in "Stage around a conflict by giving update-index the
+list", the second suggested fix. `stageAllBut` lists what `git add -A` would
+stage (`diff-files` for tracked changes, `ls-files --others` for untracked) and
+feeds it to `git update-index -z --stdin`: deletions first with
+`--force-remove`, then the rest with `--add --remove`. It is linear: 100k
+untracked files take 0.8s on 2.47.3, as `git add -A` does. Compared with `git
+add -A` on 2.39 and 2.47, it stages the same for nested repos, moved and
+replaced gitlinks, and files, directories and symlinks swapped for one another,
+and fails as it does for a nested repo with no commits, except that the
+deletions are then already staged. Tests:
+`TestStageAllAroundAConflictWithManyUntrackedFiles` (failed before) and
+`TestStageAllAroundAConflictStagesAsAddAllDoes`, on the host and in
+`devpad-workspace:latest`. A git killed for taking too long still leaves
+`index.lock`, as any write action does; this only keeps Stage all from taking
+that long.
 
 ## 2. Stage all reports failure for a tracked file in an ignored directory
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git.go:1317` (`stageAllBut`)
 
@@ -101,11 +115,16 @@ although the files were staged, and again each time `build/x` changes.
 `git add -u` by path, or `update-index`. Don't pass `-f` to the untracked ones
 if 1 collapses directories: `git add -f dir/` adds the ignored files in it.
 
-**Resolution:** —
+**Resolution:** Fixed with 1, in "Stage around a conflict by giving
+update-index the list": `update-index` doesn't consult the ignore rules, and
+untracked files are still listed with `--exclude-standard`, so an ignored one
+is never staged. Test:
+`TestStageAllAroundAConflictStagesATrackedFileInAnIgnoredDirectory` (failed
+before), on the host and in `devpad-workspace:latest`.
 
 ## 3. Stage all stages nothing if a listed file vanishes
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git.go:1317` (`stageAllBut`)
 
@@ -121,7 +140,11 @@ are staged.
 missing paths (see 1). `git add --ignore-missing` is no help: it only works
 with `--dry-run`.
 
-**Resolution:** —
+**Resolution:** Fixed with 1, in "Stage around a conflict by giving
+update-index the list": `--remove` makes `update-index` pass over a path that
+has gone, or stage its deletion if it is tracked. Test:
+`TestStageAllAroundAConflictPassesOverAFileThatVanishes` (failed before), on
+the host and in `devpad-workspace:latest`.
 
 ## 4. Hand off can publish pre-rebase commits
 

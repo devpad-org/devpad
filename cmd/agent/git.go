@@ -1291,33 +1291,67 @@ func actionStage(ctx context.Context, req gitActionRequest) (string, error) {
 	return gitOutput(ctx, args...)
 }
 
-// stageAllBut stages every change but the conflicted files, by naming each
-// path to stage: git 2.47, which workspaces run, stages a conflicted file
-// even when a pathspec excludes it.
+// stageAllBut stages every change but the conflicted files. Git add -A can't
+// leave them out: git 2.47, which workspaces run, stages a conflicted file
+// even when a pathspec excludes it. Nor can git add name all the rest, which
+// takes time quadratic in how many there are and fails for a path that has
+// gone or that is tracked in an ignored directory. So what git add -A would
+// stage is listed, and update-index given the list.
 func stageAllBut(ctx context.Context, unmerged []string) (string, error) {
-	out, err := gitCommand(ctx, "ls-files", "-z", "--modified", "--deleted", "--others", "--exclude-standard").Output()
+	changed, err := gitCommand(ctx, "diff-files", "-z", "--name-status", "--no-renames", "--ignore-submodules=dirty").Output()
 	if err != nil {
 		return "", fmt.Errorf("listing changes: %w", err)
 	}
-	skip := map[string]bool{"": true}
+	untracked, err := gitCommand(ctx, "ls-files", "-z", "--others", "--exclude-standard").Output()
+	if err != nil {
+		return "", fmt.Errorf("listing untracked files: %w", err)
+	}
+
+	skip := map[string]bool{}
 	for _, p := range unmerged {
 		skip[p] = true
 	}
-	var paths strings.Builder
-	for _, p := range strings.Split(string(out), "\x00") {
-		// A deleted file is listed as modified too.
-		if !skip[p] {
-			skip[p] = true
-			paths.WriteString(p + "\x00")
+	var gone, present []string
+	fields := strings.Split(string(changed), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		status, p := fields[i], fields[i+1]
+		switch {
+		case skip[p]:
+		case status == "D":
+			gone = append(gone, p)
+		default:
+			present = append(present, p)
 		}
 	}
-	if paths.Len() == 0 {
+	for _, p := range strings.Split(string(untracked), "\x00") {
+		// A nested repo is listed with a slash after it, and staged by name.
+		if p = strings.TrimSuffix(p, "/"); p != "" {
+			present = append(present, p)
+		}
+	}
+
+	// What has gone goes first, since a directory or symlink may have taken
+	// its place, and by --force-remove, since update-index refuses to look
+	// for a path beyond a symlink.
+	out, err := updateIndex(ctx, gone, "--force-remove")
+	if err != nil {
+		return out, err
+	}
+	// --remove passes over a path that has gone since it was listed.
+	added, err := updateIndex(ctx, present, "--add", "--remove")
+	return out + added, err
+}
+
+// updateIndex runs git update-index with options on paths, if there are any.
+func updateIndex(ctx context.Context, paths []string, options ...string) (string, error) {
+	if len(paths) == 0 {
 		return "", nil
 	}
-	cmd := gitCommand(ctx, "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul")
-	cmd.Stdin = strings.NewReader(paths.String())
-	added, err := cmd.CombinedOutput()
-	return string(added), err
+	args := append([]string{"update-index"}, options...)
+	cmd := gitCommand(ctx, append(args, "-z", "--stdin")...)
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 // actionUnstage resets the named files, or with none every staged change, to
