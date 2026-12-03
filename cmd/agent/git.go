@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -1260,10 +1261,7 @@ func handleGitAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), gitActionTimeout(req.Action))
-	defer cancel()
-
-	res, err := runGitAction(ctx, req, fn)
+	res, err := runGitAction(r.Context(), req, fn)
 	if err != nil {
 		var actionErr *gitActionError
 		if errors.As(err, &actionErr) {
@@ -2110,6 +2108,9 @@ func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
 func gitCommandIn(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	// A group of its own, so that what git started stops with it.
+	cmd.SysProcAttr = commandSysProcAttr()
+	cmd.Cancel = func() error { return stopGit(cmd) }
 	cmd.Env = append(os.Environ(),
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_SSH_COMMAND="+gitSSHCommand,
@@ -2117,4 +2118,46 @@ func gitCommandIn(ctx context.Context, dir string, args ...string) *exec.Cmd {
 		"GIT_EDITOR=true",
 	)
 	return cmd
+}
+
+// gitStopGrace is how long git, and what it started, get to stop once asked
+// to, before they are killed.
+var gitStopGrace = 5 * time.Second
+
+// stopGit stops a git command whose context has ended, and what it started,
+// such as a fetch, a hook or a filter, which killing git alone would leave
+// running. They are asked to first, as ctrl-C does in a terminal: git then
+// removes its lock files, where one that is killed leaves them behind for
+// every later command to fail on.
+func stopGit(cmd *exec.Cmd) error {
+	// For what left the group with git's output open, which would keep the
+	// command from ending. Not set until now, as it also bounds how long a
+	// hook's background process may hold the output of a git that has ended.
+	cmd.WaitDelay = gitStopGrace + time.Second
+
+	pgid := cmd.Process.Pid
+	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	// A hook that reads from the container's terminal, where the agent's
+	// group is in the foreground, has its whole group stopped, and a stopped
+	// process acts on no signal but this and SIGKILL.
+	_ = signalProcessGroup(pgid, syscall.SIGCONT)
+	go killGroupAfter(pgid, gitStopGrace)
+	return nil
+}
+
+// killGroupAfter kills what is left of a process group after grace. It looks
+// throughout, so as to be done with the group as soon as it is gone and never
+// signal another that has been given its ID since.
+func killGroupAfter(pgid int, grace time.Duration) {
+	for deadline := time.Now().Add(grace); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+			return
+		}
+	}
+	_ = signalProcessGroup(pgid, syscall.SIGKILL)
 }

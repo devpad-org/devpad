@@ -48,8 +48,10 @@ function.
 | [21](#21-hand-off-acts-on-what-it-read-when-it-opened) | Hand off acts on what it read when it opened | Nit | Reproduced | 3 | Resolved |
 | [22](#22-reloading-closes-every-file-it-cant-read) | Reloading closes every file it can't read | Nit | Reproduced | 3 | Resolved |
 | [23](#23-a-connection-that-drops-during-an-action-leaves-files-stale) | A connection that drops during an action leaves files stale | Important | Reproduced | 3 | Resolved |
-| [24](#24-a-connection-that-drops-kills-git-part-way) | A connection that drops kills git part-way | Important | Reproduced | 3 | Open |
+| [24](#24-a-connection-that-drops-kills-git-part-way) | A connection that drops kills git part-way | Important | Reproduced | 3 | Resolved |
 | [25](#25-a-switch-whose-post-checkout-hook-fails-leaves-files-stale) | A switch whose post-checkout hook fails leaves files stale | Nit | Reproduced | 3 | Open |
+| [26](#26-stopping-a-workspace-kills-git-part-way) | Stopping a workspace kills git part-way | Important | Reproduced | 3 | Open |
+| [27](#27-an-action-stopped-at-its-timeout-leaves-files-stale) | An action stopped at its timeout leaves files stale | Nit | Reproduced | 3 | Open |
 
 ## Suggested sessions
 
@@ -64,8 +66,8 @@ together: both come from `refresh` returning early while a HEAD action runs.
 5, 6 and 7 are the checks around one action, in `ProjectBranchActions.vue`.
 
 **Session 3, found while fixing 4–7: 17–20, 21, found while fixing 17, 22,
-found while fixing 19, 23, found while fixing 22, and 24 and 25, found while
-fixing 23.** All are in develop too.
+found while fixing 19, 23, found while fixing 22, 24 and 25, found while
+fixing 23, and 26 and 27, found while fixing 24.** All are in develop too.
 Fix 17 and 18 together: both are in `handoff`, in `HandoffModal.vue`.
 
 Fix 1–10 before merging. 1–8 can fail, mislead or lose work, and 9 and 10
@@ -882,7 +884,7 @@ covers the store or the editor, as in 4.
 
 ## 24. A connection that drops kills git part-way
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git.go` (`handleGitAction`, `gitCommandIn`),
 `internal/workspace/git_handler.go` (`HandleGitAction`)
@@ -900,7 +902,39 @@ index.lock" until it is removed in a terminal.
 own timeout, whatever becomes of the request (`context.WithoutCancel`), and the host
 likewise. At a timeout, interrupt git before killing it, which lets it remove its lock.
 
-**Resolution:** —
+**Resolution:** Fixed in "Let git finish when its request goes away, and stop it by
+asking", as suggested and with more to it. The scenario was reproduced first, with git
+2.39 and with the agent in `devpad-workspace:latest`.
+
+Every git action now runs to its end, not only those that write the index or files, as
+a killed fetch, branch delete or change of remotes can leave a lock on refs or config.
+One still waiting for the repo when its request goes away never runs. A switch to a
+project branch runs to its end once its bundle has arrived; a request that goes away
+before that does nothing, as before. Seeding a workspace and making a repo from its
+files are still given up with their request, since devpad replaces the one and the
+agent removes the other. devpad waits for an action or a switch it has sent, so that a
+dropped browser doesn't make an older agent, which a running workspace keeps until it
+starts again, kill git.
+
+The timeouts turned out not to hold. Only git itself was killed, and what it had
+started kept its output, and so the repo, until it ended: a checkout held by a filter
+took 60 seconds rather than 30, and a commit whose hook reads from the terminal was
+still holding the repo, and every other action off it, after two minutes. With nothing
+but the timeout to end an action now, git runs in a process group of its own. When its
+time is up the whole group is asked to stop and then, five seconds later, killed, and
+output still held by a process that has left the group is let go. That goes for every
+git command the agent runs, so one whose request goes away, as reads and the project
+repo's routes still do, leaves no lock either.
+
+Files an action had written by its timeout stay as they are, which 27 covers.
+Checked with the agent in `devpad-workspace:latest`, before and after: a checkout and
+a pull whose connection drops, and a checkout and a hook reading the terminal that run
+out of time, each followed by another action. Tests: `TestGitActionOutlivesItsRequest`,
+`TestRepoCheckoutOutlivesItsRequest`, `TestStoppedGitRemovesItsLock` and
+`TestStoppedGitIsKilledAfterItsGrace`, on the host and in `devpad-workspace:latest`,
+and the host's `TestGitActionIsWaitedForOnceSent` and
+`TestProjectCheckoutIsWaitedForOnceSent`, all of which fail without it;
+`TestGitActionGivesUpWaitingWithItsRequest` passes before too.
 
 ## 25. A switch whose post-checkout hook fails leaves files stale
 
@@ -920,5 +954,46 @@ files show the old one's.
 
 **Fix:** after `git switch` fails, read HEAD, and answer as for a switch that worked,
 with the hook's output, if it is the branch asked for.
+
+**Resolution:** —
+
+## 26. Stopping a workspace kills git part-way
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/main.go` (`main`)
+
+Found while fixing 24, and reproduced with the agent in `devpad-workspace:latest`. The
+agent exits as soon as it is told to stop, since `ListenAndServe` returns when
+`Shutdown` begins, not when it is done, and Docker kills what is left in the container.
+
+**Scenario:** the user stops, restarts or rebuilds the workspace while a checkout is
+updating files. As in 24, some files are the new branch's, HEAD is still the old one,
+and once the workspace is back `.git/index.lock` makes every action fail.
+
+**Fix:** on SIGTERM, ask the git the agent runs to stop, as at a timeout, and wait for
+it, and so for `Shutdown`, within the 10 seconds Docker allows. Git a terminal runs is
+killed the same way and could be asked too.
+
+**Resolution:** —
+
+## 27. An action stopped at its timeout leaves files stale
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git_result.go` (`runGitAction`)
+
+Found while fixing 24, and reproduced with the agent in `devpad-workspace:latest`. A
+result says files changed if HEAD's tree or the operation in progress did, and an
+action stopped part-way may have changed only files.
+
+**Scenario:** a checkout takes over 30 seconds, as of a large branch or one with a slow
+filter, and is stopped with some files written. The result has `reloadFiles` false, so
+open editors show them as they were, and its error is "signal: terminated", which
+doesn't say it ran out of time.
+
+**Fix:** where the action's time ran out, set `reloadFiles` for one of
+`worktreeActions`, and say so with a reason of its own. A checkout, merge or commit
+may want longer than 30 seconds too, as a hook or filter runs within it.
 
 **Resolution:** —

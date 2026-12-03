@@ -20,9 +20,11 @@ type repoCheckoutResult struct {
 // the workspace does not have one, tracking devpad/<branch>, and switches
 // to the local branch. An existing local branch is never moved, so local
 // commits survive; git switch refuses rather than overwrite uncommitted
-// changes.
+// changes. Once the bundle is here the switch runs to its end, whatever
+// becomes of the request, as a git action does; a request that goes away
+// before then fails to send it.
 func handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), repoTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), repoTimeout)
 	defer cancel()
 
 	branch := r.URL.Query().Get("branch")

@@ -23,10 +23,11 @@ type recordingAgent struct {
 	mu       sync.Mutex
 	requests []string
 	bodies   map[string]string
-	// onSeed, if set, runs while a seed is in progress; gitAction, if set,
-	// answers git actions.
+	// onSeed, if set, runs while a seed is in progress; gitAction and
+	// checkout, if set, answer git actions and switches to a project branch.
 	onSeed    func()
 	gitAction http.HandlerFunc
+	checkout  http.HandlerFunc
 }
 
 func (a *recordingAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +43,7 @@ func (a *recordingAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	a.requests = append(a.requests, r.URL.Path+"?"+r.URL.RawQuery)
 	a.bodies[r.URL.Path] = string(body)
-	onSeed, gitAction := a.onSeed, a.gitAction
+	onSeed, gitAction, checkout := a.onSeed, a.gitAction, a.checkout
 	a.mu.Unlock()
 
 	switch r.URL.Path {
@@ -66,6 +67,10 @@ func (a *recordingAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/repo/fetch-base":
 		json.NewEncoder(w).Encode(map[string]string{"branch": "devpad/" + r.URL.Query().Get("branch"), "sha": "def"})
 	case "/api/repo/checkout":
+		if checkout != nil {
+			checkout(w, r)
+			return
+		}
 		branch := r.URL.Query().Get("branch")
 		json.NewEncoder(w).Encode(map[string]any{"branch": branch, "sha": "local", "upstream": "devpad/" + branch, "upstreamSha": "up", "created": true})
 	default:

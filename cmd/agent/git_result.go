@@ -136,7 +136,8 @@ func refusal(reason string, st gitRepoState, busy *gitBusy) *gitActionResult {
 // runGitAction runs one git action: refused while other work holds the
 // repo or its state blocks the action, else run, and its outcome read from
 // the repo before and after. A *gitActionError from fn is returned as the
-// error, for a 400.
+// error, for a 400. ctx is the request's, and only the wait for the lock ends
+// with it.
 func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (*gitActionResult, error) {
 	if gitWriteActions[req.Action] {
 		unlock, held := lockGitWrites(ctx, req.Action)
@@ -148,6 +149,12 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 			return refusal(reasonBusy, gitRepoState{}, busy), nil
 		}
 	}
+
+	// From here the action runs to its end or its timeout, whatever becomes
+	// of the request: a connection that drops, as when a tab closes, is no
+	// reason to stop git with half its files written.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitActionTimeout(req.Action))
+	defer cancel()
 
 	op := gitOperationInProgress(ctx)
 	st := repoStateOf(op, parseGitStatus(ctx))
@@ -178,8 +185,8 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	}
 	// An action that ran out of time leaves ctx spent, and what it left
 	// behind still has to be read.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
-	defer cancel()
+	ctx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
+	defer cancelRead()
 	after := before
 	if !indexActions[req.Action] {
 		after = readRepoSnapshot(ctx, gitOperationInProgress(ctx))
