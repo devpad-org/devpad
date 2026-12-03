@@ -1778,6 +1778,130 @@ func TestGitActionRefusedOnAnotherBranch(t *testing.T) {
 	})
 }
 
+// A rebase that would rewrite what the project has of the branch is refused
+// until the user confirms it, and one that wouldn't isn't. Each case also
+// runs the rebase, to hold the refusal to what git does.
+func TestRebaseKeepsPublishedCommits(t *testing.T) {
+	publish := func(t *testing.T, repo, branch, commit string) {
+		t.Helper()
+		runGit(t, repo, "update-ref", "refs/remotes/devpad/"+branch, commit)
+	}
+	commitOn := func(t *testing.T, repo, branch, file string) {
+		t.Helper()
+		runGit(t, repo, "checkout", "-q", branch)
+		commitFile(t, repo, file, file+"\n")
+	}
+	tests := []struct {
+		name string
+		// setup is given a repo on feature, which adds a commit to main.
+		setup   func(t *testing.T, repo string)
+		refused bool
+		// diverged: feature lacks commits the project has, so it wouldn't
+		// publish whatever the rebase does.
+		diverged bool
+	}{
+		{"the base has gone on", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			commitOn(t, repo, "main", "m.txt")
+		}, true, false},
+		{"published, then committed to, and the base has gone on", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			commitOn(t, repo, "feature", "c.txt")
+			commitOn(t, repo, "main", "m.txt")
+		}, true, false},
+		{"merged into the base, which has gone on", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			runGit(t, repo, "checkout", "-q", "main")
+			runGit(t, repo, "merge", "-q", "--no-ff", "-m", "mr", "feature")
+			commitOn(t, repo, "main", "m.txt")
+		}, false, false},
+		{"merged into the base, then committed to", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			runGit(t, repo, "checkout", "-q", "main")
+			runGit(t, repo, "merge", "-q", "--no-ff", "-m", "mr", "feature")
+			commitOn(t, repo, "feature", "c.txt")
+		}, false, false},
+		{"published before its first commit", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "main")
+			commitOn(t, repo, "main", "m.txt")
+		}, false, false},
+		{"already on top of the base", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+		}, false, false},
+		{"already on top of the base, with a commit not published", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			commitOn(t, repo, "feature", "c.txt")
+		}, false, false},
+		{"on top of the base, by a merge rebasing flattens", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			commitOn(t, repo, "main", "m.txt")
+			runGit(t, repo, "checkout", "-q", "feature")
+			runGit(t, repo, "merge", "-q", "--no-ff", "-m", "update", "main")
+			publish(t, repo, "feature", "feature")
+		}, true, false},
+		{"reset to before what the project has", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			runGit(t, repo, "reset", "-q", "--hard", "main")
+			commitOn(t, repo, "main", "m.txt")
+		}, false, true},
+		{"rebased before", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			commitOn(t, repo, "main", "m.txt")
+			runGit(t, repo, "rebase", "-q", "main", "feature")
+			commitOn(t, repo, "main", "n.txt")
+		}, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := branchedRepo(t)
+			tt.setup(t, repo)
+			runGit(t, repo, "checkout", "-q", "feature")
+			publish(t, repo, "main", "main")
+			before := runGit(t, repo, "rev-parse", "feature")
+
+			res := doGitAction(t, `{"action":"rebase","branch":"main","remote":"devpad","onBranch":"feature","keepPublished":true}`)
+			if refused := res.Outcome == outcomeRefused; refused != tt.refused {
+				t.Fatalf("refused = %v, want %v: %+v", refused, tt.refused, res)
+			}
+			if tt.refused {
+				if res.Reason != reasonPublishedCommits || res.Error == "" {
+					t.Fatalf("refusal: %+v", res)
+				}
+				if got := runGit(t, repo, "rev-parse", "feature"); got != before {
+					t.Fatalf("a refused rebase moved feature to %s", got)
+				}
+				// Once confirmed, it runs.
+				res = doGitAction(t, `{"action":"rebase","branch":"main","remote":"devpad","onBranch":"feature"}`)
+			}
+			if res.Outcome != outcomeDone && res.Outcome != outcomeUnchanged {
+				t.Fatalf("rebase: %+v", res)
+			}
+			err := gitExec(context.Background(), "merge-base", "--is-ancestor", "refs/remotes/devpad/feature", "feature")
+			if publishable := err == nil; publishable == (tt.refused || tt.diverged) {
+				t.Fatalf("publishable = %v after the rebase", publishable)
+			}
+		})
+	}
+
+	t.Run("the project's copy can't be read", func(t *testing.T) {
+		repo := branchedRepo(t)
+		publish(t, repo, "main", "main")
+		res := doGitAction(t, `{"action":"rebase","branch":"main","remote":"devpad","onBranch":"feature","keepPublished":true}`)
+		if res.Reason != reasonPublishedCommits {
+			t.Fatalf("%+v", res)
+		}
+	})
+
+	t.Run("a base that isn't there is git's to refuse", func(t *testing.T) {
+		repo := branchedRepo(t)
+		publish(t, repo, "feature", "feature")
+		res := doGitAction(t, `{"action":"rebase","branch":"gone","remote":"devpad","onBranch":"feature","keepPublished":true}`)
+		if res.Outcome != outcomeFailed {
+			t.Fatalf("%+v", res)
+		}
+	})
+}
+
 func TestMergeInProgressCanBeAborted(t *testing.T) {
 	repo := conflictingRepo(t)
 	before := runGit(t, repo, "rev-parse", "feature")

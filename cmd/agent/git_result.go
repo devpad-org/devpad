@@ -158,7 +158,7 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	if reason := blockedActions(st)[req.Action]; reason != "" {
 		return refusal(reason, st, nil), nil
 	}
-	if res := checkPreconditions(req, st); res != nil {
+	if res := checkPreconditions(ctx, req, st); res != nil {
 		return res, nil
 	}
 	if len(req.Files) == 0 {
@@ -287,8 +287,12 @@ func onlyUnmerged(ctx context.Context, branch string) bool {
 // checkPreconditions refuses an action whose outcome is already known to
 // be a failure, so the reason comes from the repo rather than from git's
 // complaint.
-func checkPreconditions(req gitActionRequest, st gitRepoState) *gitActionResult {
+func checkPreconditions(ctx context.Context, req gitActionRequest, st gitRepoState) *gitActionResult {
 	switch req.Action {
+	case "rebase":
+		if req.KeepPublished && rebaseRewritesPublished(ctx, rebaseOnto(req)) {
+			return refusal(reasonPublishedCommits, st, nil)
+		}
 	case "unstage":
 		// A conflicted file isn't staged: resetting it to HEAD would throw
 		// its conflict away, leaving its markers as an ordinary change.

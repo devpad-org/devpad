@@ -344,6 +344,9 @@ func TestGitActionDelegatesAgentRequest(t *testing.T) {
 		if req.OnBranch != "feature" {
 			t.Fatalf("OnBranch = %q, want feature", req.OnBranch)
 		}
+		if !req.KeepPublished {
+			t.Fatal("KeepPublished not passed on")
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(agent.GitActionResult{Success: true, Output: "committed"})
@@ -357,6 +360,8 @@ func TestGitActionDelegatesAgentRequest(t *testing.T) {
 		UserName:  "Dev Pad",
 		UserEmail: "devpad@example.com",
 		OnBranch:  "feature",
+
+		KeepPublished: true,
 	})
 	if err != nil {
 		t.Fatalf("git action failed: %v", err)

@@ -1150,7 +1150,7 @@ func TestHostTypesKeepEveryGitField(t *testing.T) {
 	handleGitStatus(rec, httptest.NewRequest(http.MethodGet, "/api/git/status", nil))
 	unlock()
 	status := rec.Body.Bytes()
-	for _, p := range []string{"operation.step", "busy.since", "blocked.commit", "files[].statusCode"} {
+	for _, p := range []string{"operation.step", "busy.since", "blocked.commit", "files[].statusCode", "keepsPublished"} {
 		if !jsonPaths(t, status)[p] {
 			t.Fatalf("status lacks %s, so the test can't check it: %s", p, status)
 		}

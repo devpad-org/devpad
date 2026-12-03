@@ -183,6 +183,8 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 		"operation": op,
 		"blocked":   statusBlocked(repoStateOf(op, files), busy),
 		"busy":      busy,
+		// Says a rebase takes keepPublished, which an older agent would ignore.
+		"keepsPublished": true,
 	})
 }
 
@@ -1181,6 +1183,10 @@ type gitActionRequest struct {
 	// it: the action is refused once another is checked out. One without it
 	// acts on whatever is checked out.
 	OnBranch string `json:"onBranch"`
+	// KeepPublished refuses a rebase that would rewrite commits the
+	// project's copy of the branch, devpad/<branch>, already has, until the
+	// user has confirmed it.
+	KeepPublished bool `json:"keepPublished"`
 
 	// unmerged are the conflicted paths Stage all and Unstage all leave
 	// out, filled in from the repo's state, never from the request.
@@ -1545,11 +1551,66 @@ func actionRebase(ctx context.Context, req gitActionRequest) (string, error) {
 	if req.Branch == "" {
 		return "", &gitActionError{"branch is required"}
 	}
-	onto := req.Branch
+	return gitOutput(ctx, "rebase", rebaseOnto(req))
+}
+
+// rebaseOnto is what a rebase replays the current branch's commits onto, as
+// git is given it.
+func rebaseOnto(req gitActionRequest) string {
 	if req.Remote != "" {
-		onto = req.Remote + "/" + req.Branch
+		return req.Remote + "/" + req.Branch
 	}
-	return gitOutput(ctx, "rebase", onto)
+	return req.Branch
+}
+
+// rebaseRewritesPublished reports whether rebasing the checked-out branch
+// onto another would replace commits that devpad/<branch>, the project's
+// copy of it, has. It wouldn't when onto already has all of those, as after
+// a merge request merged them, so that git replays only what the project
+// doesn't have or fast-forwards, nor when the branch is already on top of
+// onto, which git leaves as it is unless it has merge commits to flatten.
+// Where it can't tell it says it would.
+func rebaseRewritesPublished(ctx context.Context, onto string) bool {
+	out, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", onto+"^{commit}")
+	if err != nil {
+		// Git says so itself.
+		return false
+	}
+	base := strings.TrimSpace(out)
+	out, err = gitOutput(ctx, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil {
+		// A detached HEAD is no branch the project has.
+		return false
+	}
+	branch := strings.TrimPrefix(strings.TrimSpace(out), "refs/heads/")
+	out, err = gitOutput(ctx, "rev-parse", "--verify", "--quiet", "refs/remotes/"+sandboxBaseRemote+"/"+branch+"^{commit}")
+	if err != nil {
+		return true
+	}
+	published := strings.TrimSpace(out)
+
+	count := func(args ...string) (int, bool) {
+		out, err := gitOutput(ctx, append([]string{"rev-list", "--count"}, args...)...)
+		if err != nil {
+			return 0, false
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(out))
+		return n, err == nil
+	}
+	replayed, ok := count("HEAD", "^"+base)
+	if !ok {
+		return true
+	}
+	ours, ok := count("HEAD", "^"+base, "^"+published)
+	if !ok {
+		return true
+	}
+	if replayed == ours {
+		return false
+	}
+	merges, ok := count("--merges", "HEAD", "^"+base)
+	onTop := gitExec(ctx, "merge-base", "--is-ancestor", base, "HEAD") == nil
+	return !ok || merges > 0 || !onTop
 }
 
 // actionRebaseContinue commits the stopped commit as the user resolved it,

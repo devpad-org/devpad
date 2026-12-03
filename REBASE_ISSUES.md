@@ -39,7 +39,7 @@ function.
 | [12](#12-source-control-can-miss-a-change-made-as-an-action-ends) | Source Control can miss a change made as an action ends | Important | Read | 2 | Resolved |
 | [13](#13-the-agent-accepts-rebase-skip-on-a-paused-rebase) | The agent accepts rebase-skip on a paused rebase | Nit | Read | 1 | Resolved |
 | [14](#14-the-card-says-continue-while-continue-is-disabled) | The card says Continue while Continue is disabled | Nit | Read | 1 | Resolved |
-| [15](#15-the-published-branch-warning-shows-when-nothing-is-rewritten) | The published-branch warning shows when nothing is rewritten | Nit | Read | 2 | Open |
+| [15](#15-the-published-branch-warning-shows-when-nothing-is-rewritten) | The published-branch warning shows when nothing is rewritten | Nit | Read | 2 | Resolved |
 | [16](#16-the-apply-backend-still-offers-a-skip-that-keeps-the-commit) | The apply backend still offers a Skip that keeps the commit | Nit | Reproduced | 1 | Resolved |
 | [17](#17-hand-off-skips-the-publish-after-its-own-commit) | Hand off skips the publish after its own commit | Important | Reproduced | 3 | Open |
 | [18](#18-a-hand-off-that-fails-part-way-doesnt-say-why) | A hand off that fails part-way doesn't say why | Nit | Reproduced | 3 | Open |
@@ -509,7 +509,7 @@ own, for each reason, not in a browser; the agent is unchanged, and
 
 ## 15. The published-branch warning shows when nothing is rewritten
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Read
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Read
 
 **Where:** `frontend/src/components/project/ProjectBranchActions.vue:265`
 (`rebaseOntoBase`)
@@ -526,7 +526,30 @@ project's copy must be deleted first.
 **Fix:** warn only when the branch has commits its base lacks and isn't already
 on top of it, or word the warning conditionally.
 
-**Resolution:** —
+**Resolution:** Fixed in "Warn of a rebase only where it rewrites published
+commits". The scenario was reproduced first, with git 2.39 and 2.47. The
+suggested condition isn't quite what decides it: a branch on top of its base by
+a merge commit is rewritten, since rebasing flattens the merge, and one with
+commits its base lacks isn't when those are all unpublished. So Rebase is
+refused, as `published_commits`, when git would replay commits that
+devpad/<branch> has, and the card warns on that refusal only. The agent checks
+it under its lock (`rebaseRewritesPublished`), after the fetch, since the fetch
+can turn a rebase with nothing to do into one that rewrites: the card asks for
+it with `keepPublished`, and leaves that out once the user confirms. It errs
+towards asking: where the project's copy can't be read, and where a merge
+commit's flattening happens to leave the published ones be. A branch that had
+already lost commits the project has, such as one rebased before, isn't asked
+about again. The warning now comes after the fetch and after the question about
+unsaved files, which is asked again if it is confirmed with files still unsaved.
+An agent from before `keepPublished` (develop's has the rebase action) would
+ignore it and rebase with no warning, so status says it is understood
+(`keepsPublished`), and without that the card warns of any published branch, as
+it did. Tests: `TestRebaseKeepsPublishedCommits`, whose
+cases that mustn't ask fail with the old rule, on the host and in
+`devpad-workspace:latest`, and `TestGitActionDelegatesAgentRequest`. The card
+was checked in a headless browser against a fake agent, before and after: no
+warning for a fast-forward or a branch already on top, the warning and both its
+answers, unsaved files, another refusal, and an agent without `keepsPublished`.
 
 ## 16. The apply backend still offers a Skip that keeps the commit
 

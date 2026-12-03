@@ -50,7 +50,7 @@ Either can stop on a conflict: see [Conflicts](#conflicts).
 
 ### Rebasing a published branch {#rebasing-a-published-branch}
 
-A branch you haven't published publishes as usual once rebased. One you have can't be published again as it is: publishing only fast-forwards, and a rebase rewrites commits the project's copy already has, so devpad refuses it, and **Pull** would merge the old commits back in. So **Rebase** asks before it starts on a published branch, and names what would keep you from publishing it again.
+A branch you haven't published publishes as usual once rebased. One you have usually can't be published again as it is: publishing only fast-forwards, so once a rebase has rewritten commits the project's copy has, devpad refuses it, and **Pull** would merge the old commits back in. So once it has fetched, **Rebase** asks before it starts if it would rewrite commits the project's copy has, and names what would keep you from publishing the branch again. It doesn't ask where none would be, since the rebase then leaves the branch no harder to publish: when the base already has everything the project's copy has, as after a merge request merged it, so that at most commits you haven't published are replayed, or when your branch is already on top of the base.
 
 To publish it, delete the project's copy in the **Branches** dialog, then publish your branch again. Devpad won't delete a branch while it's the source of an open merge request, or while a task that isn't merged or cancelled works on it or starts from it (see [Deleting branches](#deleting-branches)). A closed merge request can't be reopened, so rebase a branch with an open merge request only if you mean to open a new one.
 

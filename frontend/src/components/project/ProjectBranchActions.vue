@@ -254,8 +254,12 @@ async function pull() {
 
 // Fetches the project's copy of the branch this one merges into, and merges
 // it into this one or replays this one's commits on top of it. One that
-// stops part-way Source Control shows in place of this card.
-async function updateFromBase(how: Update) {
+// stops part-way Source Control shows in place of this card. With
+// keepPublished, a rebase that would rewrite commits the project already has
+// asks the user first, once the agent has refused it for that: only there,
+// with what was fetched and what is checked out as git is about to run, is
+// the answer sure to hold.
+async function updateFromBase(how: Update, keepPublished = false) {
   if (store.projectId === null) return
   const start = startHere()
   const { branch } = start
@@ -274,11 +278,16 @@ async function updateFromBase(how: Update) {
         unchanged: `${branch} already has the latest ${base}`,
       })
     } else {
-      await git.run('rebase', { branch: base, remote: DEVPAD_REMOTE, onBranch: branch }, {
+      const { read, notice } = await git.run('rebase', { branch: base, remote: DEVPAD_REMOTE, onBranch: branch, keepPublished }, {
         done: `Rebased ${branch} onto the latest ${base}`,
         unchanged: `${branch} already has the latest ${base}`,
         failed: failedWords('rebase', base),
-      }, { key: 'project-rebase' })
+      }, { key: 'project-rebase', quiet: true })
+      if (read.reason === 'published_commits') {
+        await askToRewrite(start, base)
+      } else if (notice) {
+        git.notify(notice)
+      }
     }
   } catch (e) {
     if (git.workspaceId === start.workspaceId) git.notify({ tone: 'error', text: branchActionError(e, `Failed to update from ${base}`) })
@@ -288,17 +297,18 @@ async function updateFromBase(how: Update) {
   }
 }
 
-// Devpad publishes only fast-forwards, so a published branch once rebased
-// can't be published over the project's copy: that has to be deleted first,
-// which an open merge request from the branch and the tasks that use it
-// prevent, so they are named, from the project as it is now.
+// Rebases onto the base. Devpad publishes only fast-forwards, so once a
+// rebase has rewritten commits the project has, the branch can't be published
+// over the project's copy: that has to be deleted first, which an open merge
+// request from the branch and the tasks that use it prevent. So on a
+// published branch updateFromBase asks first where the rebase would.
 async function rebaseOntoBase() {
   const start = startHere()
   busy.value = 'rebase'
   // A push from the terminal may have published it since it was compared.
   // This comparison's own answer is the one to go by: the card may be waiting
   // for a later one, and still show the one before.
-  const [compared] = await Promise.all([load(), store.refresh()]).finally(() => {
+  const compared = await load().finally(() => {
     busy.value = ''
   })
   if (!stillOn(start, 'rebase', baseBranch.value)) return
@@ -306,11 +316,25 @@ async function rebaseOntoBase() {
     git.notify(gitRefusedNotice({ failed: failedWords('rebase', baseBranch.value) }, UNCOMPARED))
     return
   }
-  if (!compared.published) {
-    await updateFromBase('rebase')
+  // An agent from before keepPublished ignores it, so any published branch
+  // is asked about there.
+  if (compared.published && !git.status?.keepsPublished) {
+    await askToRewrite(start, baseBranch.value)
     return
   }
-  rebaseWarning.value = rebasePublishedText(start.branch, store.loadError !== '')
+  await updateFromBase('rebase', compared.published)
+}
+
+// Asks before a rebase that rewrites published commits, naming what else
+// uses the branch from the project as it is now.
+async function askToRewrite(start: Start, base: string) {
+  busy.value = 'rebase'
+  try {
+    await store.refresh()
+  } finally {
+    busy.value = ''
+  }
+  if (stillOn(start, 'rebase', base)) rebaseWarning.value = rebasePublishedText(start.branch, store.loadError !== '')
 }
 
 function rebasePublishedText(branch: string, unsure: boolean): string {

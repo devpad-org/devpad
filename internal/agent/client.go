@@ -623,6 +623,9 @@ type GitStatus struct {
 	Blocked map[string]string `json:"blocked,omitempty"`
 	// Busy is work holding the repo, nil when there is none.
 	Busy *GitBusy `json:"busy,omitempty"`
+	// KeepsPublished is set by an agent whose rebase takes KeepPublished,
+	// which an older one would ignore.
+	KeepsPublished bool `json:"keepsPublished,omitempty"`
 }
 
 // GitBusy is work holding a workspace repo: one of devpad's git actions,
@@ -733,6 +736,9 @@ type GitActionRequest struct {
 	// OnBranch is the branch the action was started for: the agent refuses
 	// it once another is checked out.
 	OnBranch string `json:"onBranch,omitempty"`
+	// KeepPublished refuses a rebase that would rewrite commits the
+	// project's copy of the branch already has.
+	KeepPublished bool `json:"keepPublished,omitempty"`
 }
 
 // GitSSHHostKeyPrompt describes an SSH host key that needs user approval.

@@ -24,6 +24,8 @@ export interface GitStatus {
   blocked?: Partial<Record<GitAction, GitReason>>
   // Work holding the repo, which refuses every action that writes it.
   busy?: GitBusy | null
+  // The agent's rebase takes keepPublished, which an older one ignores.
+  keepsPublished?: boolean
 }
 
 // The actions POST /git/action takes.
@@ -95,6 +97,9 @@ export interface GitActionOptions {
   // The branch the action was started for, which the agent refuses it once
   // another is checked out.
   onBranch?: string
+  // Refuse a rebase that would rewrite commits the project's copy of the
+  // branch already has, until the user has confirmed it.
+  keepPublished?: boolean
 }
 
 // Why the agent refused or failed an action.
@@ -109,6 +114,7 @@ export type GitReason =
   | 'nothing_to_commit'
   | 'dirty_worktree'
   | 'other_branch'
+  | 'published_commits'
   | 'not_fully_merged'
   | 'ssh_host_key'
 
@@ -320,6 +326,7 @@ export const gitApi = {
         fingerprint: opts.fingerprint ?? '',
         force: opts.force ?? false,
         onBranch: opts.onBranch ?? '',
+        keepPublished: opts.keepPublished ?? false,
       }
     )
   },

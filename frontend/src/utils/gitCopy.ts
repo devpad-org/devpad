@@ -70,6 +70,7 @@ export const GIT_REASON_TEXT: Record<GitReason, (c: GitReasonContext) => string>
   nothing_to_commit: () => "There's nothing staged to commit. Stage what the commit should change, or skip it.",
   dirty_worktree: () => 'You have uncommitted changes. Commit them first.',
   other_branch: () => 'Another branch is checked out now.',
+  published_commits: () => 'It would rewrite commits the project already has.',
   not_fully_merged: () => "It has commits that aren't merged.",
   ssh_host_key: () => "The server's SSH host key isn't trusted yet.",
 }
