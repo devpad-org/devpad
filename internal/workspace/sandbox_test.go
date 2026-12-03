@@ -72,7 +72,7 @@ func (a *recordingAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		branch := r.URL.Query().Get("branch")
-		json.NewEncoder(w).Encode(map[string]any{"branch": branch, "sha": "local", "upstream": "devpad/" + branch, "upstreamSha": "up", "created": true})
+		json.NewEncoder(w).Encode(map[string]any{"branch": branch, "sha": "local", "upstream": "devpad/" + branch, "upstreamSha": "up", "created": true, "hookError": "hook said"})
 	default:
 		http.NotFound(w, r)
 	}

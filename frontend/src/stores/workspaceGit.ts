@@ -19,6 +19,7 @@ import {
   gitNoticeFor,
   gitRefusedNotice,
   mayHaveRun,
+  projectCheckoutNotice,
   readGitResult,
   unansweredGitRead,
   type GitNotice,
@@ -420,7 +421,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
 
   // Switches the project workspace to a project branch through devpad,
   // which writes the workspace repo as a checkout does. Callers say what it
-  // did themselves.
+  // did themselves, but for a hook that failed, which the notice says.
   async function checkoutProjectBranch(projectId: number, branch: string, key = 'project-checkout'): Promise<CheckoutResult> {
     const why = whyNot('checkout')
     if (why) throw new Error(why)
@@ -430,7 +431,10 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     const release = begin({ action: 'checkout', key })
     try {
       const res = await projectApi.checkoutBranch(projectId, branch)
-      if (gen === generation) tell({ since }, true)
+      if (gen === generation) {
+        tell({ since }, true)
+        if (res.hookError) notify(projectCheckoutNotice(res))
+      }
       return res
     } catch (e) {
       if (!mayHaveRun(e)) throw e

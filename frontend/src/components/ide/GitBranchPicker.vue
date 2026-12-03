@@ -4,6 +4,7 @@ import { gitApi, type GitAction, type GitActionOptions, type GitBranch } from '@
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import { mergeStoppedText } from '@/utils/gitCopy'
+import { projectCheckoutNotice } from '@/utils/gitResult'
 import { branchActionError } from '@/components/project/branchErrors'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import { confirmDiscardKey } from './ideShell'
@@ -281,7 +282,7 @@ async function checkoutProjectBranch(item: Extract<Item, { kind: 'project' }>) {
   try {
     const res = await git.checkoutProjectBranch(projectId, item.name, item.key)
     if (git.workspaceId !== workspace) return
-    git.notify({ tone: 'success', text: `Switched to ${res.branch}` })
+    git.notify(projectCheckoutNotice(res))
     close()
   } catch (e) {
     if (git.workspaceId === workspace) git.notify({ tone: 'error', text: branchActionError(e, 'Failed to switch branches') })

@@ -49,9 +49,11 @@ function.
 | [22](#22-reloading-closes-every-file-it-cant-read) | Reloading closes every file it can't read | Nit | Reproduced | 3 | Resolved |
 | [23](#23-a-connection-that-drops-during-an-action-leaves-files-stale) | A connection that drops during an action leaves files stale | Important | Reproduced | 3 | Resolved |
 | [24](#24-a-connection-that-drops-kills-git-part-way) | A connection that drops kills git part-way | Important | Reproduced | 3 | Resolved |
-| [25](#25-a-switch-whose-post-checkout-hook-fails-leaves-files-stale) | A switch whose post-checkout hook fails leaves files stale | Nit | Reproduced | 3 | Open |
+| [25](#25-a-switch-whose-post-checkout-hook-fails-leaves-files-stale) | A switch whose post-checkout hook fails leaves files stale | Nit | Reproduced | 3 | Resolved |
 | [26](#26-stopping-a-workspace-kills-git-part-way) | Stopping a workspace kills git part-way | Important | Reproduced | 3 | Open |
 | [27](#27-an-action-stopped-at-its-timeout-leaves-files-stale) | An action stopped at its timeout leaves files stale | Nit | Reproduced | 3 | Open |
+| [28](#28-a-switch-a-filter-fails-part-way-leaves-files-stale) | A switch a filter fails part-way leaves files stale | Nit | Reproduced | 3 | Open |
+| [29](#29-a-checkout-whose-post-checkout-hook-fails-says-it-didnt-switch) | A checkout whose post-checkout hook fails says it didn't switch | Nit | Reproduced | 3 | Open |
 
 ## Suggested sessions
 
@@ -67,7 +69,8 @@ together: both come from `refresh` returning early while a HEAD action runs.
 
 **Session 3, found while fixing 4–7: 17–20, 21, found while fixing 17, 22,
 found while fixing 19, 23, found while fixing 22, 24 and 25, found while
-fixing 23, and 26 and 27, found while fixing 24.** All are in develop too.
+fixing 23, 26 and 27, found while fixing 24, and 28 and 29, found while fixing
+25.** All are in develop too.
 Fix 17 and 18 together: both are in `handoff`, in `HandoffModal.vue`.
 
 Fix 1–10 before merging. 1–8 can fail, mislead or lose work, and 9 and 10
@@ -938,7 +941,7 @@ and the host's `TestGitActionIsWaitedForOnceSent` and
 
 ## 25. A switch whose post-checkout hook fails leaves files stale
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/repo_checkout.go` (`handleRepoCheckout`),
 `frontend/src/stores/workspaceGit.ts` (`checkoutProjectBranch`)
@@ -955,7 +958,35 @@ files show the old one's.
 **Fix:** after `git switch` fails, read HEAD, and answer as for a switch that worked,
 with the hook's output, if it is the branch asked for.
 
-**Resolution:** —
+**Resolution:** Fixed in "Say a switch whose post-checkout hook fails has switched", as
+suggested. The scenario was reproduced first, in git 2.39 and in
+`devpad-workspace:latest`: the agent answered 409, and in the browser the open file
+stayed as it was.
+
+A switch git fails is read from HEAD, on a context of its own, as one that ran out of
+time while its hook ran has switched too. Where HEAD is the branch asked for, the
+answer is as for a switch that worked, with what the hook printed (`hookError`), or how
+it ended if it printed nothing. So files reload and views of history refresh as ever.
+Git runs with `--quiet`, so that is the hook's output without git's own.
+
+HEAD can only say so where it was on another branch before, so on the branch already
+the agent doesn't run git at all: there is nothing to switch, and git could fail there
+for reasons that aren't the hook's, such as a leftover `index.lock`, or conflicts a
+stash left. Checking out a branch you're on used to run its hook and no longer does.
+
+The store shows "Switched to x, but the post-checkout hook failed.", with the output
+beneath, in Source Control until it's dismissed, as that is where the branch picker, a
+task and the Agents panel all end up; the last two also say what they said before. A
+running workspace's agent from before this still answers 409 until it starts again.
+
+Checked in the headless browser of 23: a failed hook from the store and the picker, a
+file with edits the user agreed to lose, a switch with no failure, one that ends once
+the IDE is bound to another workspace, and the 409 as before. A task's and the Agents
+panel's buttons were not, though they call the same store function. A hook that outlasts
+the timeout was checked with the timeout shortened, on the host. Tests:
+`TestRepoCheckoutWhosePostCheckoutHookFails`, on the host and in
+`devpad-workspace:latest`, and the host's `TestProjectWorkspaceRepoOperations`, both of
+which fail without it, and the new cases of `npm run check-git-results`.
 
 ## 26. Stopping a workspace kills git part-way
 
@@ -995,5 +1026,51 @@ doesn't say it ran out of time.
 **Fix:** where the action's time ran out, set `reloadFiles` for one of
 `worktreeActions`, and say so with a reason of its own. A checkout, merge or commit
 may want longer than 30 seconds too, as a hook or filter runs within it.
+
+**Resolution:** —
+
+## 28. A switch a filter fails part-way leaves files stale
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git_result.go` (`runGitAction`),
+`cmd/agent/repo_checkout.go` (`handleRepoCheckout`)
+
+Found while fixing 25, and reproduced in git 2.39 and in `devpad-workspace:latest`, and
+with the checkout action on the host. Git gives up where a required filter fails, and
+by then it has written the files before it. HEAD is still the old branch, and those
+files are left as changes.
+
+**Scenario:** a repo uses Git LFS, whose filter is required, and its server can't be
+reached or wants a password. Checking out a branch fails, rightly, but some files are
+the new branch's, one may be gone, and open files show the old one's. The checkout
+action's result has `reloadFiles` false, as in 27, and the switch to a project branch
+is a 409, which 23 takes to have done nothing.
+
+**Fix:** with 27, set `reloadFiles` where a `worktreeActions` action that failed left
+status different from before it, and answer a switch to a project branch that did so
+with something other than a 409, such as a result that says it failed.
+
+**Resolution:** —
+
+## 29. A checkout whose post-checkout hook fails says it didn't switch
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git_result.go` (`runGitAction`)
+
+Found while fixing 25, and reproduced with the actions, on the host. 25 is the switch to
+a project branch; the `checkout` and `checkout-new` actions also fail as the hook does.
+Their results read what they did from the repo, so files reload, but the outcome is
+`failed`.
+
+**Scenario:** a repo uses Git LFS without `git-lfs`. Picking a local branch says
+"Couldn't switch to x", and creating one "Couldn't create x", and the branch is checked
+out. Where the two branches are at the same commit, as a new one is, `headBefore` and
+`headAfter` are the same too, so views of history aren't refreshed.
+
+**Fix:** where a checkout failed and HEAD names the branch it was to switch to, and
+didn't before, call it done, with a reason or a field that has the notice say the hook
+failed, as `projectCheckoutNotice` does.
 
 **Resolution:** —

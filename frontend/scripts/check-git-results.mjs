@@ -15,6 +15,8 @@
 //    conflicts to be resolved, and one git stopped on an error shows it;
 //  - a rebase that can't go on, with nothing left to resolve, says why
 //    rather than asking for Continue;
+//  - a switch to a project branch whose hook failed says it switched, and
+//    shows what the hook said until it is dismissed;
 //  - every reason has its sentence, and one this IDE predates falls back to
 //    the agent's own.
 // Run with `npm run check-git-results` (`npm run build` runs it too); exits
@@ -36,7 +38,7 @@ for (const [name, path] of [['gitCopy', 'utils/gitCopy'], ['gitResult', 'utils/g
 }
 const { GIT_REASON_TEXT, MAY_HAVE_RUN_TEXT, gitReasonText, headLabel, mergeStoppedText, operationTitle, operationWaitsText } = await import(pathToFileURL(join(dir, 'gitCopy.mjs')).href)
 const { ApiError } = await import(pathToFileURL(join(dir, 'client.mjs')).href)
-const { readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, mayHaveRun, unansweredGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
+const { readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, mayHaveRun, projectCheckoutNotice, unansweredGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
 rmSync(dir, { recursive: true, force: true })
 
 let failures = 0
@@ -162,6 +164,15 @@ const MOVED = 'b'.repeat(40)
     const read = unansweredGitRead(action, lost)
     check(read.reloadFiles === files && read.headMoved === head, `a ${action} whose answer was lost does no more than a ${action} can`)
   }
+}
+
+// Switches to a project branch.
+{
+  const res = { branch: 'task/1', sha: HEAD, upstream: 'devpad/task/1', upstreamSha: HEAD, created: false }
+  const clean = projectCheckoutNotice(res)
+  check(clean.tone === 'success' && clean.text === 'Switched to task/1' && !clean.detail, 'a switch says so')
+  const hooked = projectCheckoutNotice({ ...res, hookError: 'git-lfs was not found' })
+  check(hooked.tone === 'error' && /^Switched to task\/1\b.*hook failed/.test(hooked.text) && hooked.detail === 'git-lfs was not found', 'a switch whose hook failed says it switched, with what the hook said beneath')
 }
 
 // The sentences.

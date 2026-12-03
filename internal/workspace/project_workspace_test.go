@@ -71,7 +71,7 @@ func TestProjectWorkspaceRepoOperations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("checkout: %v", err)
 	}
-	if checkout.Branch != "task/1" || checkout.Upstream != "devpad/task/1" || !checkout.Created || ra.bodies["/api/repo/checkout"] != "task-bundle" {
+	if checkout.Branch != "task/1" || checkout.Upstream != "devpad/task/1" || !checkout.Created || checkout.HookError != "hook said" || ra.bodies["/api/repo/checkout"] != "task-bundle" {
 		t.Fatalf("unexpected checkout: %+v body=%q", checkout, ra.bodies["/api/repo/checkout"])
 	}
 

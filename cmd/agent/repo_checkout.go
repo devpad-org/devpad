@@ -13,6 +13,9 @@ type repoCheckoutResult struct {
 	Upstream    string `json:"upstream"`
 	UpstreamSHA string `json:"upstreamSha"`
 	Created     bool   `json:"created"`
+	// HookError is what the post-checkout hook said, or how it ended, where
+	// it failed once the branch was checked out.
+	HookError string `json:"hookError,omitempty"`
 }
 
 // handleRepoCheckout runs in a project workspace. It stores a bundle of a
@@ -20,9 +23,10 @@ type repoCheckoutResult struct {
 // the workspace does not have one, tracking devpad/<branch>, and switches
 // to the local branch. An existing local branch is never moved, so local
 // commits survive; git switch refuses rather than overwrite uncommitted
-// changes. Once the bundle is here the switch runs to its end, whatever
-// becomes of the request, as a git action does; a request that goes away
-// before then fails to send it.
+// changes. A post-checkout hook that fails leaves the branch checked out, so
+// it is reported beside the switch, never as its failure. Once the bundle is
+// here the switch runs to its end, whatever becomes of the request, as a git
+// action does; a request that goes away before then fails to send it.
 func handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), repoTimeout)
 	defer cancel()
@@ -69,9 +73,28 @@ func handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
 		}
 		result.Created = true
 	}
-	if out, err := gitOutput(ctx, "switch", "--no-guess", branch); err != nil {
-		writeErr(w, http.StatusConflict, "switching to "+branch+": "+strings.TrimSpace(out))
-		return
+	// On it already, there is nothing to switch. Git run anyway could fail
+	// for another reason, which HEAD couldn't tell from its hook's failure.
+	if !headIsBranch(ctx, branch) {
+		// Quiet, so that where its hook fails, what it printed is the hook's.
+		out, err := gitOutput(ctx, "switch", "--quiet", "--no-guess", branch)
+		// A switch that ran out of time leaves ctx spent, and what it left
+		// behind still has to be read.
+		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
+		defer cancelRead()
+		ctx = readCtx
+		if err != nil {
+			// Git writes the files, then HEAD, then runs the post-checkout
+			// hook and exits as it does, so one that moved HEAD has switched.
+			if !headIsBranch(ctx, branch) {
+				writeErr(w, http.StatusConflict, "switching to "+branch+": "+strings.TrimSpace(out))
+				return
+			}
+			result.HookError = strings.TrimSpace(out)
+			if result.HookError == "" {
+				result.HookError = err.Error()
+			}
+		}
 	}
 
 	out, err = gitOutput(ctx, "rev-parse", "HEAD")
@@ -81,6 +104,12 @@ func handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
 	}
 	result.SHA = strings.TrimSpace(out)
 	writeJSON(w, http.StatusOK, result)
+}
+
+// headIsBranch reports whether branch is the one checked out.
+func headIsBranch(ctx context.Context, branch string) bool {
+	out, err := gitOutput(ctx, "symbolic-ref", "--quiet", "HEAD")
+	return err == nil && strings.TrimSpace(out) == "refs/heads/"+branch
 }
 
 type repoBranchStatus struct {

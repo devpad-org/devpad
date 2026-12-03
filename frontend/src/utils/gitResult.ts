@@ -1,5 +1,6 @@
 import { ApiError } from '@/api/client'
 import type { GitAction, GitActionResult, GitOutcome, GitReason } from '@/api/git'
+import type { CheckoutResult } from '@/api/projects'
 import { MAY_HAVE_RUN_TEXT, gitReasonText, operationStoppedText } from './gitCopy'
 
 // Reads what a git action did, from the result the agent worked out of the
@@ -159,6 +160,13 @@ export function gitErrorNotice(words: GitWords, err: unknown): GitNotice {
     text: sentences(words.failed, mayHaveRun(err) ? MAY_HAVE_RUN_TEXT : undefined),
     detail: message || undefined,
   }
+}
+
+// The notice for a project branch the workspace switched to. A post-checkout
+// hook that failed leaves it checked out.
+export function projectCheckoutNotice(res: CheckoutResult): GitNotice {
+  if (!res.hookError) return { tone: 'success', text: `Switched to ${res.branch}` }
+  return { tone: 'error', text: `Switched to ${res.branch}, but the post-checkout hook failed.`, detail: res.hookError }
 }
 
 // Joins a headline and the sentence that explains it.

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -149,6 +150,63 @@ func TestRepoCheckoutKeepsLocalWork(t *testing.T) {
 	}
 	if got := runGit(t, work, "branch", "--show-current"); got != "main" {
 		t.Fatalf("expected to stay on main, got %q", got)
+	}
+}
+
+// Git switch exits as its post-checkout hook does, once it has switched. Git
+// LFS's hook fails so where git-lfs isn't installed.
+func TestRepoCheckoutWhosePostCheckoutHookFails(t *testing.T) {
+	for _, tc := range []struct{ name, script, want string }{
+		{"saying why", "echo 'git-lfs was not found' >&2\nexit 2", "git-lfs was not found"},
+		{"saying nothing", "exit 2", "exit status 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canonical := initCanonical(t)
+			agentWork := seedSandbox(t, canonical, "task/1")
+			taskSHA := commitFile(t, agentWork, "task.txt", "agent work")
+			if rec := repoRequest(t, canonical, handleRepoImport, http.MethodPost, "/api/repo/import?branch=task/1", bytes.NewReader(bundleFrom(t, agentWork, "task/1"))); rec.Code != http.StatusOK {
+				t.Fatalf("import status %d: %s", rec.Code, rec.Body)
+			}
+			work := seedSandbox(t, canonical, "main")
+			hook := filepath.Join(work, ".git", "hooks", "post-checkout")
+			if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(hook, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			// A switch git refuses never gets to its hook, and is refused.
+			if err := os.WriteFile(filepath.Join(work, "task.txt"), []byte("uncommitted"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			code, _, body := checkout(t, canonical, work, "task/1")
+			if code != http.StatusConflict || !strings.Contains(body, "would be overwritten") {
+				t.Fatalf("over uncommitted changes: %d %s", code, body)
+			}
+			if err := os.Remove(filepath.Join(work, "task.txt")); err != nil {
+				t.Fatal(err)
+			}
+
+			code, result, body := checkout(t, canonical, work, "task/1")
+			if code != http.StatusOK {
+				t.Fatalf("status %d: %s", code, body)
+			}
+			if result.SHA != taskSHA || result.HookError != tc.want {
+				t.Fatalf("unexpected result: %+v", result)
+			}
+			if got := runGit(t, work, "branch", "--show-current"); got != "task/1" {
+				t.Fatalf("on %q", got)
+			}
+			if got := runGit(t, work, "status", "--porcelain"); got != "" {
+				t.Fatalf("left changes: %s", got)
+			}
+
+			// On it already, there is no switch for the hook to follow.
+			if code, result, body := checkout(t, canonical, work, "task/1"); code != http.StatusOK || result.SHA != taskSHA || result.HookError != "" {
+				t.Fatalf("on it already: %d %s", code, body)
+			}
+		})
 	}
 }
 
