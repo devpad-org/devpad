@@ -41,10 +41,11 @@ function.
 | [14](#14-the-card-says-continue-while-continue-is-disabled) | The card says Continue while Continue is disabled | Nit | Read | 1 | Resolved |
 | [15](#15-the-published-branch-warning-shows-when-nothing-is-rewritten) | The published-branch warning shows when nothing is rewritten | Nit | Read | 2 | Resolved |
 | [16](#16-the-apply-backend-still-offers-a-skip-that-keeps-the-commit) | The apply backend still offers a Skip that keeps the commit | Nit | Reproduced | 1 | Resolved |
-| [17](#17-hand-off-skips-the-publish-after-its-own-commit) | Hand off skips the publish after its own commit | Important | Reproduced | 3 | Open |
-| [18](#18-a-hand-off-that-fails-part-way-doesnt-say-why) | A hand off that fails part-way doesn't say why | Nit | Reproduced | 3 | Open |
+| [17](#17-hand-off-skips-the-publish-after-its-own-commit) | Hand off skips the publish after its own commit | Important | Reproduced | 3 | Resolved |
+| [18](#18-a-hand-off-that-fails-part-way-doesnt-say-why) | A hand off that fails part-way doesn't say why | Nit | Reproduced | 3 | Resolved |
 | [19](#19-edits-typed-while-an-action-runs-are-lost) | Edits typed while an action runs are lost | Important | Read | 3 | Open |
 | [20](#20-the-pickers-merge-can-run-on-another-branch) | The picker's Merge can run on another branch | Nit | Read | 3 | Open |
+| [21](#21-hand-off-acts-on-what-it-read-when-it-opened) | Hand off acts on what it read when it opened | Nit | Reproduced | 3 | Open |
 
 ## Suggested sessions
 
@@ -58,8 +59,9 @@ it gives.
 together: both come from `refresh` returning early while a HEAD action runs.
 5, 6 and 7 are the checks around one action, in `ProjectBranchActions.vue`.
 
-**Session 3, found while fixing 4–7: 17–20.** All are in develop too. Fix 17 and 18
-together: both are in `handoff`, in `HandoffModal.vue`.
+**Session 3, found while fixing 4–7: 17–20, and 21, found while fixing 17.** All are
+in develop too. Fix 17 and 18 together: both are in `handoff`, in
+`HandoffModal.vue`.
 
 Fix 1–10 before merging. 1–8 can fail, mislead or lose work, and 9 and 10
 leave the user stuck.
@@ -597,7 +599,7 @@ hand with git alone, and the card not in a browser.
 
 ## 17. Hand off skips the publish after its own commit
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `frontend/src/components/project/HandoffModal.vue` (`handoff`,
 `needsPublish`)
@@ -616,11 +618,25 @@ have.
 
 **Fix:** decide the plan's steps once, before the first of them runs.
 
-**Resolution:** —
+**Resolution:** Fixed in "Decide a hand off's steps once, and keep why it failed",
+with 18, as suggested. The scenario was reproduced first, with the real dialog in a
+browser against a stand-in API, from a published branch and from a protected one;
+from a branch a sandbox owns it was the same. The dialog's plan followed the store
+too, so while it published it no longer listed the commit, and said the work moved
+to a branch from that same branch. It is worked out from the status the hand off
+began with until that ends, and what it starts from, the new branch's name and the
+commit message can't be changed meanwhile. The suggested fix alone wasn't enough
+with uncommitted changes on a branch the project's copy has moved on from: the
+plan would commit there and then publish, which the repo agent refuses (read, not
+run), as the commit makes the two diverge. So that work now moves to a new branch,
+as it did where the branch had commits of its own. Checked in that browser, before
+and after: those four, a diverged, a detached, an unpublished and a clean branch, a
+protected branch with commits and no changes, the default branch, and the dialog
+part-way. No test covers it, as in 4.
 
 ## 18. A hand off that fails part-way doesn't say why
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Reproduced
 
 **Where:** `frontend/src/components/project/HandoffModal.vue` (`handoff`, `load`)
 
@@ -632,7 +648,18 @@ to its form with no message.
 
 **Fix:** have that `load` keep the error.
 
-**Resolution:** —
+**Resolution:** Fixed in "Decide a hand off's steps once, and keep why it failed",
+with 17. The scenario was reproduced first, as in 17, and so was another way into
+it: a hand off from the default branch fails while a rebase runs, and the rebase
+ending reads the workspace again. So rather than one `load` keeping the error, what
+stopped the hand off and why the workspace couldn't be read are shown separately,
+and reading it never clears the first. The dialog also reads the workspace again
+after any failure, not only one after a git step: once the publish was done and
+starting the agent failed, its plan still said to publish, and an action that moved
+HEAD and ended during a failing hand off went unread, as in 4. Checked in that
+browser, before and after: a failed publish, commit and start, and handing off again
+after them; and after: both errors at once, and that opening the dialog again clears
+them. No test covers it, as in 4.
 
 ## 19. Edits typed while an action runs are lost
 
@@ -670,5 +697,27 @@ confirms, main is merged into `other`, and the notice says feature.
 
 **Fix:** send `onBranch` from `mergeBranch`, and check `git.workspaceId` after the
 question in both, as `GitOperationCard` does.
+
+**Resolution:** —
+
+## 21. Hand off acts on what it read when it opened
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+
+**Where:** `frontend/src/components/project/HandoffModal.vue` (`handoff`, `load`)
+
+Found while fixing 17, and reproduced in the same browser, for the first scenario;
+the second is from reading. The comparison with the project is read when the dialog
+opens, and again only after a hand off fails, files are saved from it, or an action
+of this IDE moves HEAD. Nor do its git steps name the branch they are for.
+
+**Scenario:** the dialog is open on a published, clean branch, and something in a
+terminal commits. Its plan still has nothing to publish, so the task starts from the
+project's copy, without the commit. Or a terminal checks out `other` just before
+Hand off is pressed, within the second that status trails the repo by: the changes
+are committed to `other`, and `feature` is published without them.
+
+**Fix:** read the workspace again as Hand off is pressed, and stop to show the plan
+if it has changed; send `onBranch` with its git steps.
 
 **Resolution:** —

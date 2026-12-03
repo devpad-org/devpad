@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue'
-import type { GitAction, GitActionOptions } from '@/api/git'
+import { computed, inject, ref, shallowRef, watch } from 'vue'
+import type { GitAction, GitActionOptions, GitStatus } from '@/api/git'
 import { projectApi, type WorkspaceBranchStatus } from '@/api/projects'
 import { taskApi, type Task } from '@/api/tasks'
 import { useActiveProjectStore } from '@/stores/activeProject'
@@ -45,16 +45,23 @@ const loading = ref(false)
 const busy = ref(false)
 const saving = ref(false)
 const step = ref('')
+// Why handing off failed, which stays while the workspace is read again.
 const error = ref('')
+// Why the workspace couldn't be read.
+const readError = ref('')
 // Drops a read of the workspace that ends after a later one has begun.
 let loadSeq = 0
 
+// git's status as handing off began. The plan is worked out from it until
+// that ends, so it doesn't change as its own steps run.
+const startStatus = shallowRef<GitStatus | null>(null)
+const gitStatus = computed(() => (busy.value ? startStatus.value : git.status))
 // git reports HEAD when no branch is checked out.
 const currentBranch = computed(() => {
-  const branch = git.status?.branch ?? ''
+  const branch = gitStatus.value?.branch ?? ''
   return branch === 'HEAD' ? '' : branch
 })
-const changedFiles = computed(() => git.status?.files.length ?? 0)
+const changedFiles = computed(() => gitStatus.value?.files.length ?? 0)
 const status = ref<WorkspaceBranchStatus | null>(null)
 
 const defaultBranch = computed(() => store.project?.defaultBranch ?? 'main')
@@ -69,8 +76,9 @@ const ahead = computed(() => status.value?.ahead ?? 0)
 const behind = computed(() => status.value?.behind ?? 0)
 const published = computed(() => status.value?.published ?? false)
 const sandboxOwned = computed(() => status.value?.sandboxOwned ?? false)
-const diverged = computed(() => published.value && ahead.value > 0 && behind.value > 0)
 const localWork = computed(() => dirty.value || ahead.value > 0)
+// Work still to be committed counts: its commit is one the project lacks.
+const diverged = computed(() => published.value && localWork.value && behind.value > 0)
 const unsaved = computed(() => !!shell?.unsavedFiles.value)
 
 // Work that can't be published to the branch it's on moves to a new one:
@@ -169,7 +177,7 @@ function slug(text: string): string {
 async function load() {
   const seq = ++loadSeq
   loading.value = true
-  error.value = ''
+  readError.value = ''
   status.value = null
   try {
     await Promise.all([git.refresh(), store.refreshBranches()])
@@ -180,7 +188,7 @@ async function load() {
       if (seq === loadSeq) status.value = res
     }
   } catch (e) {
-    if (seq === loadSeq) error.value = branchActionError(e, 'Failed to read your workspace')
+    if (seq === loadSeq) readError.value = branchActionError(e, 'Failed to read your workspace')
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -214,6 +222,7 @@ watch(
     commitMessage.value = `WIP: ${props.defaultTitle}`
     newBranch.value = `handoff/${slug(props.defaultTitle)}`
     step.value = ''
+    error.value = ''
     void load()
   },
   { immediate: true },
@@ -253,24 +262,27 @@ async function handoff() {
     error.value = 'A commit message is required'
     return
   }
+  // The plan as it is now: a step that has run leaves nothing to say the
+  // next is needed, as a commit does of publishing it.
+  const branch = handoffBranch.value
+  const create = needsNewBranch.value
+  const commit = needsCommit.value
+  const publish = needsPublish.value
+  const message = commitMessage.value.trim()
+  startStatus.value = git.status
   busy.value = true
   error.value = ''
-  const branch = handoffBranch.value
-  // Whatever finishes stays done; going again picks up from there.
-  let moved = false
   try {
-    if (needsNewBranch.value) {
+    if (create) {
       step.value = `Creating ${branch}…`
       await gitStep('checkout-new', { branch }, "Couldn't create the branch")
-      moved = true
     }
-    if (needsCommit.value) {
+    if (commit) {
       step.value = 'Committing your changes…'
       await gitStep('stage', {}, "Couldn't stage your changes")
-      moved = true
-      await gitStep('commit', { message: commitMessage.value.trim() }, "Couldn't commit your changes")
+      await gitStep('commit', { message }, "Couldn't commit your changes")
     }
-    if (needsPublish.value) {
+    if (publish) {
       step.value = `Publishing ${branch}…`
       const why = git.whyNotPublish()
       if (why) throw new Error(why)
@@ -293,7 +305,8 @@ async function handoff() {
     emit('created', res.task)
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to hand off'
-    if (moved) void load()
+    // Whatever finished stays done; going again picks up from there.
+    void load()
   } finally {
     busy.value = false
     step.value = ''
@@ -332,7 +345,7 @@ async function handoff() {
             <p v-if="loading" class="form-hint">Reading your workspace…</p>
             <template v-else>
               <label class="form-check">
-                <input v-model="base" type="radio" value="current" />
+                <input v-model="base" type="radio" value="current" :disabled="busy" />
                 <template v-if="currentBranch">Your work on <span class="mono">{{ currentBranch }}</span></template>
                 <template v-else>Your work in this checkout</template>
                 <span v-if="dirty" class="badge">{{ changedFiles }} uncommitted</span>
@@ -340,7 +353,7 @@ async function handoff() {
                 <span v-else-if="status && !status.published && currentBranch" class="badge">not published</span>
               </label>
               <label class="form-check">
-                <input v-model="base" type="radio" value="default" />
+                <input v-model="base" type="radio" value="default" :disabled="busy" />
                 The project's latest <span class="mono">{{ defaultBranch }}</span>
               </label>
             </template>
@@ -355,11 +368,11 @@ async function handoff() {
 
           <div v-if="needsNewBranch" class="form-group">
             <label class="form-label" for="handoff-branch">New branch for your work</label>
-            <input id="handoff-branch" v-model="newBranch" class="form-input form-mono" type="text" autocomplete="off" />
+            <input id="handoff-branch" v-model="newBranch" class="form-input form-mono" type="text" autocomplete="off" :disabled="busy" />
           </div>
           <div v-if="needsCommit" class="form-group">
             <label class="form-label" for="handoff-commit">Commit message</label>
-            <input id="handoff-commit" v-model="commitMessage" class="form-input" type="text" autocomplete="off" />
+            <input id="handoff-commit" v-model="commitMessage" class="form-input" type="text" autocomplete="off" :disabled="busy" />
             <p class="form-hint">All {{ changedFiles }} changed {{ changedFiles === 1 ? 'file is' : 'files are' }} committed, including new ones, so the agent sees them.</p>
           </div>
 
@@ -373,6 +386,7 @@ async function handoff() {
           </div>
 
           <p v-if="error" class="form-error">{{ error }}</p>
+          <p v-if="readError" class="form-error">{{ readError }}</p>
           <div class="modal-actions">
             <span v-if="step" class="step">{{ step }}</span>
             <button type="button" class="btn btn-secondary" :disabled="busy" @click="emit('close')">Cancel</button>
