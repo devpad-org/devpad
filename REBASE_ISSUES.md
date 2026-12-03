@@ -1,0 +1,380 @@
+# Rebase issues
+
+Found by a `/code-review` of `feat/rebase` on 2026-12-02. It covered the two
+commits not yet in develop: 1a9083a (Stage all) and 3cd03e7 (rebase). Line
+numbers are as of 3cd03e7 and will drift, so each issue also names its
+function.
+
+## How to use this file
+
+- **Status** is `Open`, `In progress`, `Resolved` or `Won't fix`. Change it in
+  the table and in the issue.
+- When resolving an issue, fill in its **Resolution**: the commit, what was
+  done if it differs from the suggested fix, and the test that covers it or
+  how it was checked. For `Won't fix`, say why.
+- Keep the numbers as they are, and add anything new at the end.
+- **Evidence** is `Reproduced` (the git behaviour was reproduced by the
+  reviewer in `devpad-workspace:latest`, git 2.47.3) or `Read` (from reading
+  the code, so confirm it before fixing it). Suggested fixes are untested
+  unless they say otherwise.
+- Run the `cmd/agent` tests in a `devpad-workspace:latest` container as well as
+  on the host: the host's git is 2.39 and behaves differently. Update `docs/`
+  where a fix changes what the user sees.
+
+## Index
+
+| # | Issue | Severity | Evidence | Session | Status |
+|---|-------|----------|----------|---------|--------|
+| [1](#1-stage-all-times-out-with-many-untracked-files) | Stage all times out with many untracked files | Important | Reproduced | 1 | Open |
+| [2](#2-stage-all-reports-failure-for-a-tracked-file-in-an-ignored-directory) | Stage all reports failure for a tracked file in an ignored directory | Important | Reproduced | 1 | Open |
+| [3](#3-stage-all-stages-nothing-if-a-listed-file-vanishes) | Stage all stages nothing if a listed file vanishes | Important | Reproduced | 1 | Open |
+| [4](#4-hand-off-can-publish-pre-rebase-commits) | Hand off can publish pre-rebase commits | Important | Read | 2 | Open |
+| [5](#5-edits-typed-during-the-fetch-are-lost) | Edits typed during the fetch are lost | Important | Read | 2 | Open |
+| [6](#6-an-update-can-run-on-another-branch) | An update can run on another branch | Important | Read | 2 | Open |
+| [7](#7-rebase-can-skip-its-published-branch-warning) | Rebase can skip its published-branch warning | Important | Read | 2 | Open |
+| [8](#8-skip-commit-can-keep-the-commit-it-says-it-drops) | Skip commit can keep the commit it says it drops | Important | Reproduced | 1 | Open |
+| [9](#9-a-dirty-submodule-blocks-continue-for-good) | A dirty submodule blocks Continue for good | Important | Reproduced | 1 | Open |
+| [10](#10-an-edit-at-a-break-or-failed-exec-dead-ends) | An edit at a break or failed exec dead-ends | Important | Reproduced | 1 | Open |
+| [11](#11-a-conflicted-merge-step-is-reported-as-paused) | A conflicted merge step is reported as paused | Important | Reproduced | 1 | Open |
+| [12](#12-source-control-can-miss-a-change-made-as-an-action-ends) | Source Control can miss a change made as an action ends | Important | Read | 2 | Open |
+| [13](#13-the-agent-accepts-rebase-skip-on-a-paused-rebase) | The agent accepts rebase-skip on a paused rebase | Nit | Read | 1 | Open |
+| [14](#14-the-card-says-continue-while-continue-is-disabled) | The card says Continue while Continue is disabled | Nit | Read | 1 | Open |
+| [15](#15-the-published-branch-warning-shows-when-nothing-is-rewritten) | The published-branch warning shows when nothing is rewritten | Nit | Read | 2 | Open |
+
+## Suggested sessions
+
+**Session 1, the agent and its card: 1–3, 8–11, 13, 14.** Fix 1–3 together, in
+a commit of their own: they are all in `stageAllBut`, whose commit 1a9083a
+stands alone and could go to develop first. 8 and 11 are both
+`rebasePaused`. 10 and 13 are both `blockedActions`, and 14 shows the reasons
+it gives.
+
+**Session 2, the store and the branch card: 4–7, 12, 15.** Fix 4 and 12
+together: both come from `refresh` returning early while a HEAD action runs.
+5, 6 and 7 are the checks around one action, in `ProjectBranchActions.vue`.
+
+Fix 1–10 before merging. 1–8 can fail, mislead or lose work, and 9 and 10
+leave the user stuck.
+
+---
+
+## 1. Stage all times out with many untracked files
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git.go:1298` (`stageAllBut`)
+
+During a conflict, `stageAllBut` lists every untracked file and passes each as
+a pathspec, and git's matching is quadratic in that list. On git 2.47.3, 20k
+untracked files took 5.4s against 0.27s for `git add -A`, and 50k passed the
+30s `gitTimeout`. The killed git staged nothing and left `.git/index.lock`.
+
+**Scenario:** a merge stops on a conflict in a workspace with an un-ignored
+`vendor` or `node_modules`. Stage all fails, and every later action that
+writes the index (stage, commit, abort) fails until the lock is removed by
+hand.
+
+**Fix:** collapse wholly untracked directories
+(`ls-files --others --directory --no-empty-directory`, listed apart from
+`--modified --deleted`), since one can't hold a conflicted file. Passing the
+single pathspec `v/` took 3s. Or drop pathspecs: feed the paths to
+`git update-index --add --remove -z --stdin`, which might also fix 2 and 3.
+Check nested repos, and a file replaced by a directory or the reverse, before
+choosing it.
+
+**Resolution:** —
+
+## 2. Stage all reports failure for a tracked file in an ignored directory
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git.go:1317` (`stageAllBut`)
+
+Naming such a path to `git add` prints "paths are ignored by one of your
+.gitignore files" and exits 1, which `git add -A -- .` did not.
+
+**Scenario:** `.gitignore` has `build/`, `build/x` is tracked (force-added) and
+modified, and `a.txt` conflicts. Stage all says "Couldn't stage the changes"
+although the files were staged, and again each time `build/x` changes.
+
+**Fix:** stage tracked changes apart from untracked files, with `-f`,
+`git add -u` by path, or `update-index`. Don't pass `-f` to the untracked ones
+if 1 collapses directories: `git add -f dir/` adds the ignored files in it.
+
+**Resolution:** —
+
+## 3. Stage all stages nothing if a listed file vanishes
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git.go:1317` (`stageAllBut`)
+
+Git treats a named path that matches nothing as fatal, where `git add -A -- .`
+simply didn't see it.
+
+**Scenario:** a dev server writes and deletes temp files while a merge is
+stopped. `ls-files` lists `tmp123`, which is gone when `git add` starts:
+"fatal: pathspec did not match any files", exit 128. None of the user's files
+are staged.
+
+**Fix:** list again and retry on that failure, or use a form that tolerates
+missing paths (see 1). `git add --ignore-missing` is no help: it only works
+with `--dry-run`.
+
+**Resolution:** —
+
+## 4. Hand off can publish pre-rebase commits
+
+**Status:** Open · **Severity:** Important · **Evidence:** Read
+
+**Where:** `frontend/src/stores/workspaceGit.ts:153` (`refresh`),
+`frontend/src/components/project/HandoffModal.vue` (`load`, `gitBlocked`)
+
+`refresh()` does nothing while a HEAD action runs, so the dialog's
+`git.refresh()` leaves the frozen pre-rebase status, with no operation. With a
+clean tree `gitSteps` is empty, so nothing blocks the hand off.
+
+**Scenario:** the user rebases an unpublished branch, which takes many
+seconds, and opens Hand off meanwhile. `publishBranch` bundles
+`refs/heads/feature`, which still names the old commits. Then the rebase
+finishes: the branch is published and diverged, and the task starts from the
+old commits.
+
+**Fix:** refuse Hand off, and anything else that publishes, while a HEAD action
+is in `git.runs`, or have `whyNot('push')` say busy then.
+
+**Resolution:** —
+
+## 5. Edits typed during the fetch are lost
+
+**Status:** Open · **Severity:** Important · **Evidence:** Read
+
+**Where:** `frontend/src/components/project/ProjectBranchActions.vue:221`
+(`updateFromBase`)
+
+`confirmDiscard` is asked before `syncWorkspace`. After the sync only the
+branch is checked again, and then the action reloads every open file. Merge
+does this too. The question is also skipped when `whyNot` was non-empty at
+that moment.
+
+**Scenario:** no editor has unsaved changes, so `confirmDiscard` resolves at
+once. The sync takes several seconds and the user types into an open file.
+The rebase finishes, `filesRevision` bumps, every tab is read from disk again,
+and what they typed is gone.
+
+**Fix:** ask `confirmDiscard` after the sync, right before `git.run`, and check
+`stillOn` again after it.
+
+**Resolution:** —
+
+## 6. An update can run on another branch
+
+**Status:** Open · **Severity:** Important · **Evidence:** Read
+
+**Where:** `frontend/src/components/project/ProjectBranchActions.vue:194`
+(`stillOn`)
+
+`stillOn` compares with the component's props, but `GitPanel` unmounts the
+card whenever an operation stops part-way. That freezes `props.branch`, so the
+check passes whatever is checked out.
+
+**Scenario:** on `feat` the user presses Rebase, and the unsaved-files dialog,
+which `IdeView` owns, stays open. A terminal or the assistant starts a merge
+that conflicts (the card unmounts), aborts it, and checks out `other`. The
+user confirms, and `rebase devpad/main` runs on `other`, though the
+published-branch warning was decided for `feat`.
+
+**Fix:** compare with `git.status?.branch` and `git.workspaceId`, or record
+unmounting and return false. The store's status is itself frozen while a HEAD
+action of its own runs, so check it isn't stale here.
+
+**Resolution:** —
+
+## 7. Rebase can skip its published-branch warning
+
+**Status:** Open · **Severity:** Important · **Evidence:** Read
+
+**Where:** `frontend/src/components/project/ProjectBranchActions.vue:256`
+(`rebaseOntoBase`, `load`)
+
+`rebaseOntoBase` awaits `load()` and then reads `status.value`. If another
+`load()` starts meanwhile (a `headRevision` bump, or the panel becoming
+active), `loadSeq` drops the first one's answer, and `status.value` is still
+the old comparison.
+
+**Scenario:** the card last saw the branch as unpublished, then the assistant
+runs `git push devpad feature`. The user presses Rebase, and a commit that
+ends just after starts a second load. `status.value.published` is still false,
+so the rebase runs with no warning on a branch that can no longer be
+published.
+
+**Fix:** have `load()` return its result, or have `rebaseOntoBase` request
+`workspaceBranchStatus` itself and decide from that response.
+
+**Resolution:** —
+
+## 8. Skip commit can keep the commit it says it drops
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git.go:257` (`rebasePaused`)
+
+After the user commits a conflict's resolution by hand, `rebasePaused` returns
+false: `stopped-sha` is still there and there is no `amend` file, though no
+commit is half-applied.
+
+**Scenario:** a rebase stops on commit 1 of 2, and the user or the assistant
+runs `git add` and `git commit` in a terminal. The card says "Nothing in
+commit 1 of 2 conflicts now. Continue to commit it" and offers Skip commit,
+whose dialog says the commit's changes are dropped. `git rebase --skip` then
+finishes with the hand-made commit still on the branch.
+
+**Fix:** also treat a stop as paused when `CHERRY_PICK_HEAD` is gone, nothing
+is unmerged and the index is clean. Check that against merge steps and empty
+commits.
+
+**Resolution:** —
+
+## 9. A dirty submodule blocks Continue for good
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git_guard.go:232` (`repoStateOf`)
+
+`repoStateOf` counts ` M sub` as `Unstaged`, but `git rebase --continue`
+ignores submodules, and `git add` can't stage a submodule's uncommitted
+content.
+
+**Scenario:** the repo has a submodule with a modified file in it. A rebase
+stops on a conflict, and the user resolves and stages it. Status still shows
+` M sub`, so `rebase-continue` is blocked as `unstaged_changes`, and neither
+Stage nor Discard clears it. `git rebase --continue` itself succeeds.
+
+**Fix:** compute `Unstaged` as git does
+(`git diff-files --quiet --ignore-submodules`), or skip submodule entries.
+
+**Resolution:** —
+
+## 10. An edit at a break or failed exec dead-ends
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git_guard.go:264` (`blockedActions`)
+
+`unstaged_changes` tells the user to stage first, but at a `break` or a failed
+`exec` git refuses to continue with staged changes, and Commit is blocked and
+its box hidden during a rebase.
+
+**Scenario:** `git rebase --exec 'make test'` stops on a failing test. The user
+fixes the code: Continue is greyed out with "Stage or discard them first".
+They stage it and press Continue, and git fails with "you have staged changes
+in your working tree". Only discarding the fix or using a terminal gets past
+it.
+
+**Fix:** when paused with no `amend` file, either allow commit, or block
+`rebase-continue` on staged changes with a reason that says to commit or amend
+first.
+
+**Resolution:** —
+
+## 11. A conflicted merge step is reported as paused
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git.go:260` (`rebasePaused`)
+
+`rebasePaused` takes a missing `stopped-sha` to mean nothing is half-applied,
+but git writes none when a `merge <label>` todo line without `-C` conflicts.
+
+**Scenario:** an interactive rebase has `merge main` in its todo, and it
+conflicts. Status is `UU a` and `Paused` is true. When Continue reaches such a
+step, the notice is an error saying the rebase paused with no conflicts, while
+the card lists a conflicted file and hides Skip commit.
+
+**Fix:** never set `Paused` while status has unmerged paths, for example by
+checking where the operation and the file list are combined.
+
+**Resolution:** —
+
+## 12. Source Control can miss a change made as an action ends
+
+**Status:** Open · **Severity:** Important · **Evidence:** Read
+
+**Where:** `frontend/src/stores/workspaceGit.ts:153` (`refresh`)
+
+A run stays in `runs` while its final `readStatus` is in flight, so a
+file-watcher refresh that fires then is dropped by the early return, and
+nothing schedules it again.
+
+**Scenario:** status takes over a second in a large repo. A commit finishes and
+its final status read starts, and the user or the assistant saves a file after
+git has scanned it. The debounced refresh fires, sees the commit in `runs`,
+and returns. Status shows a clean tree, and Rebase or Hand off are offered on
+it, until another file event, a Refresh click or re-opening the panel.
+
+**Fix:** record that a refresh was skipped and run it once the HEAD action is
+released, or reschedule instead of returning.
+
+**Resolution:** —
+
+## 13. The agent accepts rebase-skip on a paused rebase
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `frontend/src/components/ide/GitOperationCard.vue:127`,
+`cmd/agent/git_guard.go:249` (`blockedActions`)
+
+Only the card's `v-if` hides Skip commit on a paused rebase. CLAUDE.md wants
+such rules in `blockedActions`: "a new action or state is a line there, not a
+rule in each caller".
+
+**Scenario:** a Skip dialog opened on a conflict stays open while a terminal
+moves the rebase on to an `edit` stop. Confirming sends `rebase-skip`, which
+the agent runs: uncommitted work is reset and no commit is left out.
+
+**Fix:** block `rebase-skip` in `blockedActions` when `op.Paused`, with its own
+reason (add it to `GIT_REASON_TEXT`), and have the card ask
+`git.can('rebase-skip')`. 8 and 11 decide when `Paused` is set.
+
+**Resolution:** —
+
+## 14. The card says Continue while Continue is disabled
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `frontend/src/utils/gitCopy.ts:141` (`operationWaitsText`)
+
+`operationWaitsText` knows only the conflict count and `paused`, so with
+unstaged changes it still says "Continue to commit it and go on" or "Continue
+to go on". The reason is only in the button's title, which touch devices don't
+show.
+
+**Scenario:** the user resolves and stages a conflict, then edits the file once
+more. The card says to press Continue beside a disabled Continue, with no
+visible reason on a phone.
+
+**Fix:** when there are no conflicts and Continue is blocked, show
+`git.whyNot('rebase-continue')` as the card's detail.
+
+**Resolution:** —
+
+## 15. The published-branch warning shows when nothing is rewritten
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `frontend/src/components/project/ProjectBranchActions.vue:265`
+(`rebaseOntoBase`)
+
+`rebaseOntoBase` decides on `status.published` alone, so a branch already
+contained in its base (a fast-forward), or already on top of it, gets the full
+warning.
+
+**Scenario:** a feature branch was merged into main by a merge request, and the
+user wants main's latest. Rebase would fast-forward it and publishing would
+work, but the dialog says the rebase rewrites the project's commits and the
+project's copy must be deleted first.
+
+**Fix:** warn only when the branch has commits its base lacks and isn't already
+on top of it, or word the warning conditionally.
+
+**Resolution:** —
