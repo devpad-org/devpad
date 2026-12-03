@@ -115,6 +115,9 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   let generation = 0
   // Bumped by each status read, so only the latest is kept.
   let statusSeq = 0
+  // A refresh was put off by an action that moves HEAD running here, and no
+  // read has begun since.
+  let refreshOwed = false
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let noticeTimer: ReturnType<typeof setTimeout> | null = null
   let hostKeyAnswer: ((trusted: boolean) => void) | null = null
@@ -136,6 +139,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     error.value = ''
     loading.value = false
     runs.value = []
+    refreshOwed = false
     clearRefreshTimer()
     dismissNotice()
     answerHostKey(false)
@@ -150,9 +154,13 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   // Reads status again. While an action that moves HEAD runs here, status
   // stays as it was until the action reads what it left: half-way through a
   // rebase HEAD is detached and its files come and go, and nothing would be
-  // right for long.
+  // right for long. A refresh asked for once that last read is under way may
+  // be for something it missed, so it runs when the action is released.
   async function refresh(showLoading = false) {
-    if (status.value && headRun.value) return
+    if (status.value && headRun.value) {
+      refreshOwed = true
+      return
+    }
     await readStatus(showLoading)
   }
 
@@ -161,6 +169,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     const id = workspaceId.value
     if (!id) return
     clearRefreshTimer()
+    refreshOwed = false
     const seq = ++statusSeq
     if (showLoading) loading.value = true
     try {
@@ -229,14 +238,17 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   }
 
   // Marks an action running until the returned release is called, which
-  // does nothing once the store is bound elsewhere.
+  // runs a refresh the action put off, and does nothing once the store is
+  // bound elsewhere.
   function begin(run: GitRun): () => void {
     const gen = generation
     runs.value = [...runs.value, run]
     // A read already under way could answer half-way through the action.
     if (status.value && HEAD_ACTIONS.has(run.action)) statusSeq++
     return () => {
-      if (gen === generation) runs.value = runs.value.filter((r) => r !== run)
+      if (gen !== generation) return
+      runs.value = runs.value.filter((r) => r !== run)
+      if (refreshOwed) void refresh()
     }
   }
 

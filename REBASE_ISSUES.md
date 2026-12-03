@@ -36,7 +36,7 @@ function.
 | [9](#9-a-dirty-submodule-blocks-continue-for-good) | A dirty submodule blocks Continue for good | Important | Reproduced | 1 | Resolved |
 | [10](#10-an-edit-at-a-break-or-failed-exec-dead-ends) | An edit at a break or failed exec dead-ends | Important | Reproduced | 1 | Resolved |
 | [11](#11-a-conflicted-merge-step-is-reported-as-paused) | A conflicted merge step is reported as paused | Important | Reproduced | 1 | Resolved |
-| [12](#12-source-control-can-miss-a-change-made-as-an-action-ends) | Source Control can miss a change made as an action ends | Important | Read | 2 | Open |
+| [12](#12-source-control-can-miss-a-change-made-as-an-action-ends) | Source Control can miss a change made as an action ends | Important | Read | 2 | Resolved |
 | [13](#13-the-agent-accepts-rebase-skip-on-a-paused-rebase) | The agent accepts rebase-skip on a paused rebase | Nit | Read | 1 | Resolved |
 | [14](#14-the-card-says-continue-while-continue-is-disabled) | The card says Continue while Continue is disabled | Nit | Read | 1 | Resolved |
 | [15](#15-the-published-branch-warning-shows-when-nothing-is-rewritten) | The published-branch warning shows when nothing is rewritten | Nit | Read | 2 | Open |
@@ -186,8 +186,8 @@ nothing: the agent refuses a push during a rebase. Refusing alone left another
 way to go wrong: the dialog kept the comparison it read before the rebase, so a
 published branch was handed off afterwards without the rebased commits. It now
 reads the workspace again once a HEAD action ends, and drops a read that a
-later one has overtaken. 12, the same early return, is still open. Checked in
-that browser, before and after: the dialog with an unpublished and a published
+later one has overtaken. 12, the same early return, is fixed on its own. Checked
+in that browser, before and after: the dialog with an unpublished and a published
 branch, the card, its merge request form and the modal's banner; and after: the
 dialog from the default branch, and a late read. No test covers it: the
 frontend has no component tests.
@@ -411,7 +411,7 @@ for the untracked file's) and the nested merges of
 
 ## 12. Source Control can miss a change made as an action ends
 
-**Status:** Open · **Severity:** Important · **Evidence:** Read
+**Status:** Resolved · **Severity:** Important · **Evidence:** Read
 
 **Where:** `frontend/src/stores/workspaceGit.ts:153` (`refresh`)
 
@@ -428,7 +428,19 @@ it, until another file event, a Refresh click or re-opening the panel.
 **Fix:** record that a refresh was skipped and run it once the HEAD action is
 released, or reschedule instead of returning.
 
-**Resolution:** —
+**Resolution:** Fixed in "Run the status refresh an action put off", with the
+first suggested fix: `refresh` records that it was put off, any status read that
+begins clears that, and releasing the action runs the refresh if it is still
+owed. So what happens while the action itself runs is covered by its closing
+read, as before, and only what comes during that read takes another. The action
+isn't held until then: files that keep changing could hold it for good. The
+scenario was reproduced first, as in 4, and so were three more ways into it: a
+project branch checked out, Refresh pressed, and a push that ends during the
+closing read, which left its commits showing as unpushed. Checked in that
+browser, before and after, with the store and the real Source Control panel; and
+after: no read while the action runs and one when it ends, a push that ends
+mid-rebase, files written throughout, another action begun at once, and the store
+bound elsewhere meanwhile. No test covers it, as in 4.
 
 ## 13. The agent accepts rebase-skip on a paused rebase
 
