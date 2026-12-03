@@ -67,6 +67,7 @@ export const GIT_REASON_TEXT: Record<GitReason, (c: GitReasonContext) => string>
   conflict_markers: () => 'It still has conflict markers.',
   unstaged_changes: () => "Some changes aren't staged. Stage or discard them first.",
   nothing_to_skip: () => "The rebase has paused with no commit half-applied, so there's none to skip.",
+  nothing_to_commit: () => "There's nothing staged to commit. Stage what the commit should change, or skip it.",
   dirty_worktree: () => 'You have uncommitted changes. Commit them first.',
   not_fully_merged: () => "It has commits that aren't merged.",
   ssh_host_key: () => "The server's SSH host key isn't trusted yet.",

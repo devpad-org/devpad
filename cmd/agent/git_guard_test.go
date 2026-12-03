@@ -55,6 +55,8 @@ func TestBlockedActions(t *testing.T) {
 	rebase := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2}
 	atEdit := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true}
 	atBreak := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, CommitFirst: true}
+	apply := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, apply: true}
+	applyMoved := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, apply: true}
 	merge := &gitOperation{Kind: "merge"}
 	tests := []struct {
 		name string
@@ -110,6 +112,26 @@ func TestBlockedActions(t *testing.T) {
 		}},
 		{"rebase stopped on a conflict with changes not staged", gitRepoState{Operation: rebase, Conflicted: []string{"a.txt"}, Unstaged: true}, map[string]string{
 			"merge-abort": no, "commit": op, "rebase-continue": conflicts,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"apply rebase with nothing staged", gitRepoState{Operation: apply}, map[string]string{
+			"merge-abort": no, "commit": op, "rebase-continue": reasonNothingToCommit,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"apply rebase with changes staged", gitRepoState{Operation: apply, Staged: true}, map[string]string{
+			"merge-abort": no, "commit": op,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"apply rebase with changes not staged", gitRepoState{Operation: apply, Unstaged: true}, map[string]string{
+			"merge-abort": no, "commit": op, "rebase-continue": reasonUnstagedChanges,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"apply rebase stopped on a conflict", gitRepoState{Operation: apply, Conflicted: []string{"a.txt"}}, map[string]string{
+			"merge-abort": no, "commit": op, "rebase-continue": conflicts,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"apply rebase committed by hand", gitRepoState{Operation: applyMoved}, map[string]string{
+			"merge-abort": no, "commit": op, "rebase-skip": skip,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
 		{"merge with changes not staged", gitRepoState{Operation: merge, Unstaged: true}, map[string]string{

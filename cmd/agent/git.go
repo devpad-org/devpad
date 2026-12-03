@@ -200,6 +200,9 @@ type gitOperation struct {
 	// or a failed exec, or where Continue would amend a commit that HEAD has
 	// moved on from, or in the middle of a merge or cherry-pick.
 	CommitFirst bool `json:"commitFirst,omitempty"`
+	// apply is set for a rebase on git's apply backend, which goes on only
+	// by committing what's staged.
+	apply bool
 }
 
 // gitOperationInProgress reads the state git keeps while a rebase, merge,
@@ -230,9 +233,11 @@ func gitOperationInProgress(ctx context.Context) *gitOperation {
 			Step:  readGitStateInt(filepath.Join(dir, backend.step)),
 			Total: readGitStateInt(filepath.Join(dir, backend.total)),
 		}
-		// Only the merge backend runs interactive rebases.
 		if backend.dir == "rebase-merge" {
 			op.Paused, op.CommitFirst = rebaseStop(ctx, gitDir, dir)
+		} else {
+			op.apply = true
+			op.Paused = headMovedInApply(ctx, dir)
 		}
 		if head, err := os.ReadFile(filepath.Join(dir, "head-name")); err == nil {
 			op.Branch = strings.TrimPrefix(strings.TrimSpace(string(head)), "refs/heads/")
@@ -287,6 +292,21 @@ func rebaseStop(ctx context.Context, gitDir, dir string) (paused, commitFirst bo
 			gitExec(ctx, "rev-parse", "--verify", "--quiet", "CHERRY_PICK_HEAD") == nil
 	}
 	return paused, commitFirst
+}
+
+// headMovedInApply reports whether HEAD has moved since the rebase on the
+// apply backend whose state dir holds started on the commit it stopped at:
+// the user has committed it by hand. Git notes HEAD in abort-safety before
+// each commit. This backend runs no interactive steps to pause at, so until
+// HEAD moves, skipping leaves that commit out, whether or not git could
+// start on it.
+func headMovedInApply(ctx context.Context, dir string) bool {
+	before, err := os.ReadFile(filepath.Join(dir, "abort-safety"))
+	if err != nil {
+		return false
+	}
+	head, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
+	return err == nil && strings.TrimSpace(head) != strings.TrimSpace(string(before))
 }
 
 // sequencerKind reads what a cherry-pick or revert of several commits still
@@ -1523,9 +1543,25 @@ func actionRebase(ctx context.Context, req gitActionRequest) (string, error) {
 }
 
 // actionRebaseContinue commits the stopped commit as the user resolved it,
-// with its own message (GIT_EDITOR is true), and replays the rest.
+// with its own message (GIT_EDITOR is true), and replays the rest. The apply
+// backend won't go on from a commit made by hand with nothing more staged,
+// and skipping is git's only way past it, which then leaves nothing out.
 func actionRebaseContinue(ctx context.Context, _ gitActionRequest) (string, error) {
+	if op := gitOperationInProgress(ctx); op != nil && op.apply && op.Paused && nothingToLose(ctx) {
+		return gitOutput(ctx, "rebase", "--skip")
+	}
 	return gitOutput(ctx, "rebase", "--continue")
+}
+
+// nothingToLose reports whether the reset a rebase's skip starts with has
+// nothing to drop: no change to a tracked file, staged or not, and no merge
+// still to be committed. It leaves submodules' work trees as they are. The
+// state was checked before the action ran, but git is asked again, since
+// files can have been saved since and a check that fails must not skip.
+func nothingToLose(ctx context.Context) bool {
+	return gitExec(ctx, "diff", "--no-ext-diff", "--quiet", "--cached", "--ignore-submodules=none") == nil &&
+		gitExec(ctx, "diff", "--no-ext-diff", "--quiet", "--ignore-submodules=all") == nil &&
+		gitExec(ctx, "rev-parse", "--quiet", "--verify", "MERGE_HEAD") != nil
 }
 
 func actionRebaseSkip(ctx context.Context, _ gitActionRequest) (string, error) {

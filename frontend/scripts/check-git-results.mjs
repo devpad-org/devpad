@@ -169,6 +169,7 @@ const MOVED = 'b'.repeat(40)
   // Continue greyed out, in each state where nothing conflicts.
   for (const [reason, states] of [
     ['unstaged_changes', [{}, { paused: true }]],
+    ['nothing_to_commit', [{}]],
     ['dirty_worktree', [{ commitFirst: true }, { paused: true, commitFirst: true }]],
   ]) {
     const why = GIT_REASON_TEXT[reason]({})

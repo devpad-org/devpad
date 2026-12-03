@@ -40,7 +40,7 @@ function.
 | [13](#13-the-agent-accepts-rebase-skip-on-a-paused-rebase) | The agent accepts rebase-skip on a paused rebase | Nit | Read | 1 | Resolved |
 | [14](#14-the-card-says-continue-while-continue-is-disabled) | The card says Continue while Continue is disabled | Nit | Read | 1 | Resolved |
 | [15](#15-the-published-branch-warning-shows-when-nothing-is-rewritten) | The published-branch warning shows when nothing is rewritten | Nit | Read | 2 | Open |
-| [16](#16-the-apply-backend-still-offers-a-skip-that-keeps-the-commit) | The apply backend still offers a Skip that keeps the commit | Nit | Reproduced | 1 | Open |
+| [16](#16-the-apply-backend-still-offers-a-skip-that-keeps-the-commit) | The apply backend still offers a Skip that keeps the commit | Nit | Reproduced | 1 | Resolved |
 
 ## Suggested sessions
 
@@ -473,7 +473,7 @@ on top of it, or word the warning conditionally.
 
 ## 16. The apply backend still offers a Skip that keeps the commit
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git.go` (`gitOperationInProgress`)
 
@@ -492,4 +492,25 @@ commit, and only Skip gets past either.
 committed. Hiding Skip then isn't enough, since Continue fails: have
 `rebase-continue` run `git rebase --skip` when nothing is staged there.
 
-**Resolution:** —
+**Resolution:** Fixed in "Go on from a commit made by hand on the apply backend".
+The scenario was reproduced first, with git 2.39 and 2.47. A rebase on the apply
+backend is paused once HEAD differs from `abort-safety`, so Skip commit is
+refused, and Continue runs `git rebase --skip` there. The second half of the
+suggested fix, doing so whenever nothing is staged, would lose commits: nothing
+is staged either when an untracked file is in a commit's way or an
+`applypatch-msg` hook fails, where the commit was never applied and git, unlike
+on the merge backend, won't try it again. Nothing git keeps tells those from a
+resolution that leaves nothing to commit (the index's resolve-undo outlasts the
+step it is from). So until HEAD has moved, Continue with nothing staged is
+blocked as `nothing_to_commit`, which the card says, and Skip commit, which then
+does leave the commit out, is the way on. Skip starts with a reset, so Continue
+asks git again, just before, that no tracked file has changes and no merge waits
+to be committed; failing that it runs `git rebase --continue`, which refuses.
+Submodules' work trees are left alone, with `submodule.recurse` too, but a
+change hidden by `update-index --assume-unchanged` is reset, as Skip and Abort
+do. Tests: `TestRebaseOnTheApplyBackend` (its cases of a commit made by hand,
+then more staged, of a resolution to nothing and of an untracked file failed
+before; those of an unstaged change and of a merge fail with their check taken
+out) and `TestBlockedActions`, on the host and in `devpad-workspace:latest`; the
+sentence in `check-git-results`. Submodules and hidden changes were checked by
+hand with git alone, and the card not in a browser.

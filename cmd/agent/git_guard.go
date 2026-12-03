@@ -44,6 +44,7 @@ const (
 	reasonConflictMarkers     = "conflict_markers"
 	reasonUnstagedChanges     = "unstaged_changes"
 	reasonNothingToSkip       = "nothing_to_skip"
+	reasonNothingToCommit     = "nothing_to_commit"
 	reasonDirtyWorktree       = "dirty_worktree"
 	reasonNotFullyMerged      = "not_fully_merged"
 	reasonSSHHostKey          = "ssh_host_key"
@@ -275,6 +276,11 @@ func blockedActions(st gitRepoState) map[string]string {
 			blocked["rebase-continue"] = reasonDirtyWorktree
 		} else if st.Unstaged {
 			blocked["rebase-continue"] = reasonUnstagedChanges
+		} else if op.apply && !op.Paused && !st.Staged {
+			// Git won't go on with nothing to commit, and getting past it
+			// would leave the commit out, though it may be one git couldn't
+			// start on rather than one resolved to nothing.
+			blocked["rebase-continue"] = reasonNothingToCommit
 		}
 		// Git's skip would reset what isn't committed and leave no commit
 		// out.
@@ -350,6 +356,8 @@ func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
 		return "Some changes aren't staged. Stage or discard them first."
 	case reasonNothingToSkip:
 		return "The rebase has paused with no commit half-applied, so there's none to skip."
+	case reasonNothingToCommit:
+		return "There's nothing staged to commit. Stage what the commit should change, or skip it."
 	case reasonDirtyWorktree:
 		return "You have uncommitted changes. Commit or stash them first."
 	}

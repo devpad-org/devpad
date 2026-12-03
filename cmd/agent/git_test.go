@@ -1468,6 +1468,170 @@ func TestRebaseLeavesSubmodulesOutOfAccount(t *testing.T) {
 	})
 }
 
+// A rebase on git's apply backend goes on only by committing what's staged,
+// so where nothing is, git rebase --continue fails and only its skip gets
+// past the stop. Devpad's Continue does that for a commit made by hand, and
+// never where it would leave one out.
+func TestRebaseOnTheApplyBackend(t *testing.T) {
+	// stopped rebases feature, whose first commit conflicts.
+	stopped := func(t *testing.T) string {
+		t.Helper()
+		repo := conflictingRepo(t)
+		runGit(t, repo, "config", "rebase.backend", "apply")
+		if res := doGitAction(t, `{"action":"rebase","branch":"main"}`); res.Outcome != outcomeStopped || res.Operation == nil || res.Operation.Paused {
+			t.Fatalf("rebase: %+v, operation %+v", res, res.Operation)
+		}
+		return repo
+	}
+	resolve := func(t *testing.T, repo, content string) {
+		t.Helper()
+		writeWorkspaceFile(t, "a.txt", content)
+		runGit(t, repo, "add", "a.txt")
+	}
+	commitByHand := func(t *testing.T) string {
+		t.Helper()
+		repo := stopped(t)
+		resolve(t, repo, "both\n")
+		runGit(t, repo, "commit", "-q", "-m", "by hand")
+		return repo
+	}
+	commits := func(t *testing.T, repo string) string {
+		t.Helper()
+		return runGit(t, repo, "log", "--format=%s", "main..feature")
+	}
+
+	t.Run("a conflict resolved", func(t *testing.T) {
+		repo := stopped(t)
+		resolve(t, repo, "both\n")
+		if st := readGitStatus(t); st.Operation == nil || st.Operation.Paused || st.Blocked["rebase-continue"] != "" || st.Blocked["rebase-skip"] != "" {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if got := commits(t, repo); got != "add b.txt\nadd a.txt" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+	})
+
+	t.Run("a conflict committed by hand", func(t *testing.T) {
+		repo := commitByHand(t)
+		if st := readGitStatus(t); st.Operation == nil || !st.Operation.Paused || st.Blocked["rebase-skip"] != reasonNothingToSkip || st.Blocked["rebase-continue"] != "" {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-skip"}`); res.Outcome != outcomeRefused || res.Reason != reasonNothingToSkip {
+			t.Fatalf("rebase-skip: %+v", res)
+		}
+		writeWorkspaceFile(t, "untracked.txt", "mine\n")
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone || !res.Success || res.Operation != nil {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if got := commits(t, repo); got != "add b.txt\nby hand" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+		if b, err := os.ReadFile(filepath.Join(repo, "untracked.txt")); err != nil || string(b) != "mine\n" {
+			t.Fatalf("untracked.txt = %q, %v", b, err)
+		}
+	})
+
+	t.Run("a conflict committed by hand, then more staged", func(t *testing.T) {
+		repo := commitByHand(t)
+		writeWorkspaceFile(t, "c.txt", "c\n")
+		runGit(t, repo, "add", "c.txt")
+		if st := readGitStatus(t); st.Operation == nil || !st.Operation.Paused || st.Blocked["rebase-continue"] != "" {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		// Git commits it with the message of the commit it stopped at.
+		if got := commits(t, repo); got != "add b.txt\nadd a.txt\nby hand" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+	})
+
+	// Git's skip resets what isn't committed.
+	t.Run("a conflict committed by hand, then a change not staged", func(t *testing.T) {
+		repo := commitByHand(t)
+		writeWorkspaceFile(t, "a.txt", "both, better\n")
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonUnstagedChanges {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		// Nor does the action skip over a change made since it was checked.
+		if out, err := actionRebaseContinue(context.Background(), gitActionRequest{}); err == nil {
+			t.Fatalf("rebase went on: %s", out)
+		}
+		if b, err := os.ReadFile(filepath.Join(repo, "a.txt")); err != nil || string(b) != "both, better\n" {
+			t.Fatalf("a.txt = %q, %v", b, err)
+		}
+	})
+
+	// Skipping would drop the merge, which git has yet to commit.
+	t.Run("a conflict committed by hand, then a merge resolved to nothing", func(t *testing.T) {
+		repo := commitByHand(t)
+		runGit(t, repo, "merge", "-q", "--no-commit", "--no-ff", "-s", "ours", "feature")
+		if len(readGitStatus(t).Files) != 0 {
+			t.Fatal("the merge changed something")
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Success {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		runGit(t, repo, "rev-parse", "--verify", "MERGE_HEAD")
+	})
+
+	t.Run("a conflict resolved to nothing", func(t *testing.T) {
+		repo := stopped(t)
+		runGit(t, repo, "checkout", "--ours", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		if st := readGitStatus(t); st.Operation == nil || st.Operation.Paused || st.Blocked["rebase-continue"] != reasonNothingToCommit || st.Blocked["rebase-skip"] != "" {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonNothingToCommit || res.Error == "" {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if res := doGitAction(t, `{"action":"rebase-skip"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-skip: %+v", res)
+		}
+		if got := commits(t, repo); got != "add b.txt" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+	})
+
+	// Nothing is staged here either, though nothing has been resolved:
+	// going on would leave the commit out without a word.
+	t.Run("an untracked file in a commit's way", func(t *testing.T) {
+		repo := branchedRepo(t)
+		runGit(t, repo, "config", "rebase.backend", "apply")
+		commitFile(t, repo, "c.txt", "c\n")
+		runGit(t, repo, "rm", "-q", "c.txt")
+		runGit(t, repo, "commit", "-q", "-m", "drop c.txt")
+		runGit(t, repo, "checkout", "-q", "main")
+		commitFile(t, repo, "m.txt", "m\n")
+		runGit(t, repo, "checkout", "-q", "feature")
+		writeWorkspaceFile(t, "c.txt", "mine\n")
+		if res := doGitAction(t, `{"action":"rebase","branch":"main"}`); res.Outcome != outcomeStopped {
+			t.Fatalf("rebase: %+v", res)
+		}
+		if err := os.Remove(filepath.Join(repo, "c.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if st := readGitStatus(t); st.Operation == nil || st.Operation.Paused || st.Blocked["rebase-continue"] != reasonNothingToCommit || st.Blocked["rebase-skip"] != "" {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonNothingToCommit {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		// Applied by hand, the commit keeps its own message.
+		runGit(t, repo, "cherry-pick", "--no-commit", "REBASE_HEAD")
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if got := commits(t, repo); got != "drop c.txt\nadd c.txt\nadd b.txt" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+	})
+}
+
 func TestRebaseAbortAndSkip(t *testing.T) {
 	t.Run("abort puts the branch back", func(t *testing.T) {
 		repo := conflictingRepo(t)
