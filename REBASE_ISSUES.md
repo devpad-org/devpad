@@ -37,7 +37,7 @@ function.
 | [10](#10-an-edit-at-a-break-or-failed-exec-dead-ends) | An edit at a break or failed exec dead-ends | Important | Reproduced | 1 | Resolved |
 | [11](#11-a-conflicted-merge-step-is-reported-as-paused) | A conflicted merge step is reported as paused | Important | Reproduced | 1 | Resolved |
 | [12](#12-source-control-can-miss-a-change-made-as-an-action-ends) | Source Control can miss a change made as an action ends | Important | Read | 2 | Open |
-| [13](#13-the-agent-accepts-rebase-skip-on-a-paused-rebase) | The agent accepts rebase-skip on a paused rebase | Nit | Read | 1 | Open |
+| [13](#13-the-agent-accepts-rebase-skip-on-a-paused-rebase) | The agent accepts rebase-skip on a paused rebase | Nit | Read | 1 | Resolved |
 | [14](#14-the-card-says-continue-while-continue-is-disabled) | The card says Continue while Continue is disabled | Nit | Read | 1 | Open |
 | [15](#15-the-published-branch-warning-shows-when-nothing-is-rewritten) | The published-branch warning shows when nothing is rewritten | Nit | Read | 2 | Open |
 | [16](#16-the-apply-backend-still-offers-a-skip-that-keeps-the-commit) | The apply backend still offers a Skip that keeps the commit | Nit | Reproduced | 1 | Open |
@@ -387,7 +387,7 @@ released, or reschedule instead of returning.
 
 ## 13. The agent accepts rebase-skip on a paused rebase
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Read
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Read
 
 **Where:** `frontend/src/components/ide/GitOperationCard.vue:127`,
 `cmd/agent/git_guard.go:249` (`blockedActions`)
@@ -404,7 +404,19 @@ the agent runs: uncommitted work is reset and no commit is left out.
 reason (add it to `GIT_REASON_TEXT`), and have the card ask
 `git.can('rebase-skip')`. 8 and 11 decide when `Paused` is set.
 
-**Resolution:** —
+**Resolution:** Fixed in "Refuse to skip a commit on a paused rebase", as
+suggested: `blockedActions` blocks `rebase-skip` as `nothing_to_skip` while
+`op.Paused`, and the card no longer decides for itself. Skip commit is now
+always there on a rebase, greyed out with the reason on a paused one, where it
+was hidden. The scenario was reproduced first, with git 2.39 and 2.47: the
+uncommitted change was lost and the commit kept. A dialog left open still
+confirms, and is then refused with the reason. On 2.47 nothing is left out by
+skipping at a commit that couldn't be made (signing or a hook failing) or one an
+untracked file is in the way of; where it would be, after a `git reset` at a
+conflict, discarding the changes and Continue leaves the commit out. Tests: the
+new case of `TestRebaseAbortAndSkip` (failed before) and `TestBlockedActions`,
+on the host and in `devpad-workspace:latest`. The card's buttons were checked by
+rendering the component on its own, not in a browser.
 
 ## 14. The card says Continue while Continue is disabled
 

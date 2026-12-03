@@ -43,6 +43,7 @@ const (
 	reasonConflictsUnresolved = "conflicts_unresolved"
 	reasonConflictMarkers     = "conflict_markers"
 	reasonUnstagedChanges     = "unstaged_changes"
+	reasonNothingToSkip       = "nothing_to_skip"
 	reasonDirtyWorktree       = "dirty_worktree"
 	reasonNotFullyMerged      = "not_fully_merged"
 	reasonSSHHostKey          = "ssh_host_key"
@@ -275,6 +276,11 @@ func blockedActions(st gitRepoState) map[string]string {
 		} else if st.Unstaged {
 			blocked["rebase-continue"] = reasonUnstagedChanges
 		}
+		// Git's skip would reset what isn't committed and leave no commit
+		// out.
+		if op.Paused {
+			blocked["rebase-skip"] = reasonNothingToSkip
+		}
 	}
 	if len(st.Conflicted) > 0 {
 		// A conflicted file is resolved by staging it; until then git
@@ -342,6 +348,8 @@ func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
 		return "These files still have conflict markers. Resolve them before staging."
 	case reasonUnstagedChanges:
 		return "Some changes aren't staged. Stage or discard them first."
+	case reasonNothingToSkip:
+		return "The rebase has paused with no commit half-applied, so there's none to skip."
 	case reasonDirtyWorktree:
 		return "You have uncommitted changes. Commit or stash them first."
 	}

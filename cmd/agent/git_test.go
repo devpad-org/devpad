@@ -1501,6 +1501,39 @@ func TestRebaseAbortAndSkip(t *testing.T) {
 			t.Fatalf("a.txt = %q, want main's", got)
 		}
 	})
+
+	// A Skip asked for on a conflict can reach the agent once a terminal has
+	// moved the rebase on. Git would reset what isn't committed and leave no
+	// commit out.
+	t.Run("skip is refused once a terminal has moved on to an edit", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		interactiveRebase(t, "sed -i '2s/^pick/edit/'", "main")
+		if st := readGitStatus(t); st.Blocked["rebase-skip"] != "" {
+			t.Fatalf("blocked on the conflict = %v", st.Blocked)
+		}
+		runGit(t, repo, "checkout", "--theirs", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		runGit(t, repo, "-c", "core.editor=true", "rebase", "--continue")
+		writeWorkspaceFile(t, "b.txt", "mine\n")
+		head := runGit(t, repo, "rev-parse", "HEAD")
+
+		if st := readGitStatus(t); st.Operation == nil || !st.Operation.Paused || st.Blocked["rebase-skip"] != reasonNothingToSkip {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-skip"}`); res.Outcome != outcomeRefused || res.Reason != reasonNothingToSkip || res.Error == "" {
+			t.Fatalf("rebase-skip: %+v", res)
+		}
+		if got := runGit(t, repo, "rev-parse", "HEAD"); got != head {
+			t.Fatalf("HEAD moved to %s", got)
+		}
+		if b, err := os.ReadFile(filepath.Join(repo, "b.txt")); err != nil || string(b) != "mine\n" {
+			t.Fatalf("b.txt = %q, %v", b, err)
+		}
+		runGit(t, repo, "checkout", "b.txt")
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+	})
 }
 
 func TestRebaseOfABranchAlreadyOnTop(t *testing.T) {

@@ -51,8 +51,9 @@ func branchedRepo(t *testing.T) string {
 }
 
 func TestBlockedActions(t *testing.T) {
-	no, op, conflicts := reasonNoOperation, reasonOperationInProgress, reasonConflictsUnresolved
+	no, op, conflicts, skip := reasonNoOperation, reasonOperationInProgress, reasonConflictsUnresolved, reasonNothingToSkip
 	rebase := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2}
+	atEdit := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true}
 	atBreak := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, CommitFirst: true}
 	merge := &gitOperation{Kind: "merge"}
 	tests := []struct {
@@ -71,7 +72,11 @@ func TestBlockedActions(t *testing.T) {
 			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no, "merge-abort": no,
 			"rebase": reasonDirtyWorktree,
 		}},
-		{"rebase stopped at an edit", gitRepoState{Operation: rebase}, map[string]string{
+		{"rebase stopped at an edit", gitRepoState{Operation: atEdit}, map[string]string{
+			"merge-abort": no, "commit": op, "rebase-skip": skip,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"rebase with every conflict resolved to nothing", gitRepoState{Operation: rebase}, map[string]string{
 			"merge-abort": no, "commit": op,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
@@ -88,19 +93,19 @@ func TestBlockedActions(t *testing.T) {
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
 		{"rebase stopped at a break", gitRepoState{Operation: atBreak}, map[string]string{
-			"merge-abort": no,
-			"checkout":    op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+			"merge-abort": no, "rebase-skip": skip,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
 		{"rebase stopped at a break with changes staged", gitRepoState{Operation: atBreak, Staged: true}, map[string]string{
-			"merge-abort": no, "rebase-continue": reasonDirtyWorktree,
+			"merge-abort": no, "rebase-continue": reasonDirtyWorktree, "rebase-skip": skip,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
 		{"rebase stopped at a break with changes not staged", gitRepoState{Operation: atBreak, Unstaged: true}, map[string]string{
-			"merge-abort": no, "rebase-continue": reasonDirtyWorktree,
+			"merge-abort": no, "rebase-continue": reasonDirtyWorktree, "rebase-skip": skip,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
 		{"rebase stopped at a break with a conflict", gitRepoState{Operation: atBreak, Conflicted: []string{"a.txt"}}, map[string]string{
-			"merge-abort": no, "commit": conflicts, "rebase-continue": conflicts,
+			"merge-abort": no, "commit": conflicts, "rebase-continue": conflicts, "rebase-skip": skip,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
 		{"rebase stopped on a conflict with changes not staged", gitRepoState{Operation: rebase, Conflicted: []string{"a.txt"}, Unstaged: true}, map[string]string{

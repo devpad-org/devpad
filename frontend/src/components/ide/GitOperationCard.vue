@@ -125,7 +125,6 @@ async function run(step: Step) {
         Abort
       </button>
       <button
-        v-if="!operation.paused"
         type="button"
         class="op-btn"
         :disabled="!git.can('rebase-skip')"

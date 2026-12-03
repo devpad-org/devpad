@@ -102,6 +102,7 @@ export type GitReason =
   | 'conflicts_unresolved'
   | 'conflict_markers'
   | 'unstaged_changes'
+  | 'nothing_to_skip'
   | 'dirty_worktree'
   | 'not_fully_merged'
   | 'ssh_host_key'
