@@ -38,7 +38,9 @@ const title = computed(() => operationTitle(props.operation, props.branch))
 // Git at work in a terminal or another window, which the steps wait for.
 const busy = computed(() => (git.runs.length === 0 ? git.status?.busy : null))
 const detail = computed(() =>
-  busy.value ? GIT_REASON_TEXT.busy({ busy: busy.value }) : operationWaitsText(props.operation, props.conflicts),
+  busy.value
+    ? GIT_REASON_TEXT.busy({ busy: busy.value })
+    : operationWaitsText(props.operation, props.conflicts, git.whyBlocked('rebase-continue')),
 )
 
 const CONFIRM: Record<Exclude<Step, 'rebase-continue'>, { title: string; label: string; message: () => string }> = {

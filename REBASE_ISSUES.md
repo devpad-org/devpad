@@ -38,7 +38,7 @@ function.
 | [11](#11-a-conflicted-merge-step-is-reported-as-paused) | A conflicted merge step is reported as paused | Important | Reproduced | 1 | Resolved |
 | [12](#12-source-control-can-miss-a-change-made-as-an-action-ends) | Source Control can miss a change made as an action ends | Important | Read | 2 | Open |
 | [13](#13-the-agent-accepts-rebase-skip-on-a-paused-rebase) | The agent accepts rebase-skip on a paused rebase | Nit | Read | 1 | Resolved |
-| [14](#14-the-card-says-continue-while-continue-is-disabled) | The card says Continue while Continue is disabled | Nit | Read | 1 | Open |
+| [14](#14-the-card-says-continue-while-continue-is-disabled) | The card says Continue while Continue is disabled | Nit | Read | 1 | Resolved |
 | [15](#15-the-published-branch-warning-shows-when-nothing-is-rewritten) | The published-branch warning shows when nothing is rewritten | Nit | Read | 2 | Open |
 | [16](#16-the-apply-backend-still-offers-a-skip-that-keeps-the-commit) | The apply backend still offers a Skip that keeps the commit | Nit | Reproduced | 1 | Open |
 
@@ -420,7 +420,7 @@ rendering the component on its own, not in a browser.
 
 ## 14. The card says Continue while Continue is disabled
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Read
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Read
 
 **Where:** `frontend/src/utils/gitCopy.ts:141` (`operationWaitsText`)
 
@@ -436,7 +436,19 @@ visible reason on a phone.
 **Fix:** when there are no conflicts and Continue is blocked, show
 `git.whyNot('rebase-continue')` as the card's detail.
 
-**Resolution:** —
+**Resolution:** Fixed in "Say why Continue waits on a stopped rebase". The
+scenario was reproduced first, by rendering the card on its own; a paused rebase
+said the same, at an `edit` with unstaged changes and at a `break` with
+uncommitted ones. `operationWaitsText` takes the reason and, with no conflicts
+left, says it in place of "Continue to …", after where the rebase is. The reason
+isn't `whyNot`'s, which also covers actions running here, so the text would
+change each time a file is staged: the store's new `whyBlocked` is the part of
+`whyNot` that status gives. That also covers a rebase running in a terminal
+while a fetch runs here, where the card said to Continue too. While devpad's own
+Continue runs, the card says what it said before. Tests: the new cases of
+`check-git-results` (failed before). The card was checked by rendering it on its
+own, for each reason, not in a browser; the agent is unchanged, and
+`TestRebaseContinueWaitsForUnstagedChanges` covers the reason it gives.
 
 ## 15. The published-branch warning shows when nothing is rewritten
 

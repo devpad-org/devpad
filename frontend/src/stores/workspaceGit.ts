@@ -185,11 +185,18 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   }
 
   // Why action can't run now, or '' when it can: an action running here
-  // holds it up, or the agent's status says the repo's state or the work
-  // holding it blocks the action. A per-file action names its file.
+  // holds it up, or status says it's blocked. A per-file action names its
+  // file.
   function whyNot(action: GitAction, path?: string): string {
     const holder = runs.value.find((r) => holds(r, action, path))
     if (holder) return GIT_REASON_TEXT.busy({ busy: { action: holder.action } })
+    return whyBlocked(action)
+  }
+
+  // Why the agent's status says the repo's state, or the work holding it,
+  // blocks action, or '' when neither does. Text that stays up reads this,
+  // so that it doesn't come and go with each action running here.
+  function whyBlocked(action: GitAction): string {
     const s = status.value
     if (!s) return ''
     const reason = s.blocked?.[action]
@@ -381,6 +388,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     bind,
     refresh,
     whyNot,
+    whyBlocked,
     can,
     running,
     run,

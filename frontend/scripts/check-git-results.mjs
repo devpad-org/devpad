@@ -11,6 +11,8 @@
 //    caller's words;
 //  - a rebase that paused, with no commit half-applied, never asks for
 //    conflicts to be resolved, and one git stopped on an error shows it;
+//  - a rebase that can't go on, with nothing left to resolve, says why
+//    rather than asking for Continue;
 //  - every reason has its sentence, and one this IDE predates falls back to
 //    the agent's own.
 // Run with `npm run check-git-results` (`npm run build` runs it too); exits
@@ -163,6 +165,23 @@ const MOVED = 'b'.repeat(40)
     const text = operationWaitsText({ kind: 'rebase', paused: true, commitFirst: true, step: 2, total: 3 }, conflicts)
     check(/[Cc]ommit .*Continue/.test(text), `a rebase that won't go on until changes are committed asks for that first: ${text}`)
     check(!/commit 2 of 3/i.test(text), `a paused rebase's conflicts aren't put down to a commit of its own: ${text}`)
+  }
+  // Continue greyed out, in each state where nothing conflicts.
+  for (const [reason, states] of [
+    ['unstaged_changes', [{}, { paused: true }]],
+    ['dirty_worktree', [{ commitFirst: true }, { paused: true, commitFirst: true }]],
+  ]) {
+    const why = GIT_REASON_TEXT[reason]({})
+    for (const state of states) {
+      const op = { kind: 'rebase', step: 2, total: 3, ...state }
+      const text = operationWaitsText(op, 0, why)
+      check(text.endsWith(` ${why}`) && text.includes('2 of 3'), `a rebase that can't go on says where it is and why: ${text}`)
+      check(!/Continue/.test(text), `a rebase that can't go on doesn't ask for Continue: ${text}`)
+      check(operationWaitsText(op, 1, GIT_REASON_TEXT.conflicts_unresolved({})) === operationWaitsText(op, 1), 'a rebase that conflicts asks for its conflicts whatever blocks Continue')
+    }
+  }
+  for (const kind of ['merge', 'cherry-pick', 'revert']) {
+    check(operationWaitsText({ kind }, 0, GIT_REASON_TEXT.no_operation({})) === operationWaitsText({ kind }, 0), `a ${kind} doesn't wait for a rebase's Continue`)
   }
   check(headLabel({ branch: 'HEAD', operation: { kind: 'rebase', branch: 'feature' } }) === 'Rebasing feature', 'a rebase is named by its branch, not its detached HEAD')
   check(headLabel({ branch: 'main', operation: { kind: 'merge' } }) === 'main' && headLabel({ branch: 'HEAD' }) === 'Detached HEAD', 'any other branch is named as it is')

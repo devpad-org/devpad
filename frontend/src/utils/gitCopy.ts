@@ -128,8 +128,10 @@ export function operationTitle(operation: GitOperation, branch: string): string 
 }
 
 // What an operation stopped part-way waits for, with conflicts files still
-// conflicting.
-export function operationWaitsText(operation: GitOperation, conflicts: number): string {
+// conflicting. blocked is why a rebase can't go on now, as status says, or
+// '': once nothing conflicts, the rebase waits for that rather than for
+// Continue, which is greyed out.
+export function operationWaitsText(operation: GitOperation, conflicts: number, blocked = ''): string {
   const files = conflicts === 1 ? '1 file' : `${conflicts} files`
   const resolve = conflicts === 1 ? 'Resolve it and stage it' : 'Resolve them and stage each one'
   switch (operation.kind) {
@@ -140,13 +142,13 @@ export function operationWaitsText(operation: GitOperation, conflicts: number): 
         const then = operation.commitFirst ? 'commit and Continue' : 'Continue'
         if (conflicts > 0) return `${files} ${conflicts === 1 ? 'conflicts' : 'conflict'}. ${resolve}, then ${then}.`
         const changes = operation.commitFirst ? 'Commit any changes you make, then ' : ''
-        return `Paused${at('step', operation)}, with no conflicts to resolve. ${changes}Continue to go on.`
+        return `Paused${at('step', operation)}, with no conflicts to resolve. ${blocked || `${changes}Continue to go on.`}`
       }
       if (conflicts > 0) {
         const commit = rebaseCommit(operation)
         return `${commit.charAt(0).toUpperCase()}${commit.slice(1)} conflicts in ${files}. ${resolve}, then Continue.`
       }
-      return `Nothing in ${rebaseCommit(operation)} conflicts now. Continue to commit it and go on.`
+      return `Nothing in ${rebaseCommit(operation)} conflicts now. ${blocked || 'Continue to commit it and go on.'}`
     }
     case 'merge':
       if (conflicts > 0) return `${files} ${conflicts === 1 ? 'conflicts' : 'conflict'}. ${resolve}, then commit to finish the merge.`
