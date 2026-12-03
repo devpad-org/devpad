@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref, reactive, watch, nextTick, onUnmounted } from 'vue'
+import { ApiError } from '@/api/client'
 import { workspaceApi } from '@/api/workspaces'
 import { useMonacoEditor } from '@/composables/useMonacoEditor'
 import { useIsMobile } from '@/composables/useMediaQuery'
@@ -10,6 +11,34 @@ import { confirmDiscardKey } from './ideShell'
 interface Tab {
   id: string
   name: string
+  // How many times it has been read again since it opened.
+  reads: number
+}
+
+// What reading a file again found: what disk holds, that it holds no such
+// file, or, when the read itself failed, neither.
+type DiskRead = { content: string } | 'removed' | 'unread'
+
+// Why an open file may not be what disk holds: its edits were kept over one
+// that changed or was removed as they were made, or it couldn't be read.
+type Outdated = 'changed' | 'removed' | 'unread'
+
+const OUTDATED_TEXT: Record<Outdated, { title: string; text: string; reload: boolean }> = {
+  changed: {
+    title: 'Git changed this file while you were editing it',
+    text: 'Git changed this file while you were editing it. Your edits are kept, and saving them replaces what git left.',
+    reload: true,
+  },
+  removed: {
+    title: 'This file was removed while you were editing it',
+    text: 'This file was removed while you were editing it. Your edits are kept, and saving them writes it again.',
+    reload: false,
+  },
+  unread: {
+    title: "This file couldn't be read again from disk",
+    text: "This file couldn't be read again from disk, where git may have changed it. It's shown as it was, and saving it replaces what git left.",
+    reload: true,
+  },
 }
 
 const props = defineProps<{
@@ -33,9 +62,11 @@ const error = ref<string | null>(null)
 const saving = ref(false)
 const isMobile = useIsMobile()
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
-// The open files whose edits were kept over what git did to the file
-// meanwhile, until they're saved or given up.
-const outdated = reactive(new Map<string, 'changed' | 'removed'>())
+// The open files that may not be what disk holds, until they're saved or
+// reloaded.
+const outdated = reactive(new Map<string, Outdated>())
+// The files the user is having reloaded.
+const reloading = reactive(new Set<string>())
 
 const {
   editor,
@@ -81,6 +112,7 @@ function removeTab(id: string) {
   openTabs.splice(idx, 1)
   closeFile(id)
   outdated.delete(id)
+  reloading.delete(id)
 
   if (activeTab.value === id) {
     // Switch to an adjacent tab, preferring the one to the left
@@ -143,10 +175,10 @@ function repoPath(id: string): string {
 
 // Re-reads what a git action rewrote from disk: every open file, such as
 // after the workspace switched branches, or only the files it names and the
-// files beneath them. Files that no longer exist are closed. Unsaved edits
-// are dropped, which the user agreed to, but in a file edited since the
-// action began: that keeps them, and says so if the file is no longer the
-// one they were made on.
+// files beneath them. Files that no longer exist are closed, and one that
+// can't be read stays as it is and says so. Unsaved edits are dropped, which
+// the user agreed to, but in a file edited since the action began: that keeps
+// them, and says so if the file is no longer the one they were made on.
 async function reloadFiles({ files: paths, since }: FilesRewrite) {
   const dirs = paths?.map((p) => p.replace(/\/$/, ''))
   const within = (id: string) => {
@@ -154,33 +186,63 @@ async function reloadFiles({ files: paths, since }: FilesRewrite) {
     const path = repoPath(id)
     return dirs.some((dir) => path === dir || path.startsWith(`${dir}/`))
   }
-  const files = openTabs.map((t) => t.id).filter(within)
-  await Promise.all(files.map(async (path) => {
-    const content = await workspaceApi.readFile(props.workspaceId, path).catch(() => null)
-    if (editedSince(path, since)) {
-      if (keepEdits(path, content)) outdated.set(path, content === null ? 'removed' : 'changed')
-      else outdated.delete(path)
-    } else if (content === null) {
-      removeTab(path)
-    } else {
-      reloadFile(path, content)
-      outdated.delete(path)
-    }
+  await Promise.all(openTabs.filter((t) => within(t.id)).map(async (tab) => {
+    const disk = await readAgain(tab)
+    if (disk) showDisk(tab.id, disk, editedSince(tab.id, since))
   }))
 }
 
-const activeOutdated = computed(() => (activeTab.value === null ? undefined : outdated.get(activeTab.value)))
-
-// Gives up the edits kept in the active file for what git left on disk.
-async function reloadActiveFile() {
-  const path = activeTab.value
-  if (path === null) return
-  if (!(await confirmDiscard(`Reloading ${tabName(path)} from disk loses your unsaved changes to it.`))) return
+// Reads an open file again, or returns null if it was closed meanwhile or a
+// later read of it has begun, which is the one to go by.
+async function readAgain(tab: Tab): Promise<DiskRead | null> {
+  const nth = ++tab.reads
+  let disk: DiskRead
   try {
-    reloadFile(path, await workspaceApi.readFile(props.workspaceId, path))
-    outdated.delete(path)
+    disk = { content: await workspaceApi.readFile(props.workspaceId, tab.id) }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to load file'
+    disk = e instanceof ApiError && e.status === 404 ? 'removed' : 'unread'
+  }
+  return openTabs.includes(tab) && tab.reads === nth ? disk : null
+}
+
+// Shows what disk holds of an open file in place of what's in it, or keeps
+// its edits over that.
+function showDisk(path: string, disk: DiskRead, keep: boolean) {
+  if (disk === 'removed' && !keep) {
+    removeTab(path)
+  } else if (disk === 'removed' || disk === 'unread') {
+    if (keep) keepEdits(path, null)
+    outdated.set(path, disk)
+  } else if (keep && keepEdits(path, disk.content)) {
+    outdated.set(path, 'changed')
+  } else {
+    if (!keep) reloadFile(path, disk.content)
+    outdated.delete(path)
+  }
+}
+
+function outdatedText(path: string | null) {
+  const why = path === null ? undefined : outdated.get(path)
+  return why && OUTDATED_TEXT[why]
+}
+
+const activeOutdated = computed(() => outdatedText(activeTab.value))
+const activeReloading = computed(() => activeTab.value !== null && reloading.has(activeTab.value))
+
+// Gives up what's in the active file, edits and all, for what's on disk.
+async function reloadActiveFile() {
+  const tab = openTabs.find((t) => t.id === activeTab.value)
+  if (!tab || reloading.has(tab.id)) return
+  const path = tab.id
+  if (isFileDirty(path) && !(await confirmDiscard(`Reloading ${tab.name} from disk loses your unsaved changes to it.`))) return
+  const since = performance.now()
+  reloading.add(path)
+  try {
+    const disk = await readAgain(tab)
+    // Edits the user gave up for what's on disk stay if nothing is there.
+    if (disk) showDisk(path, disk, editedSince(path, since) || (disk === 'removed' && isFileDirty(path)))
+  } finally {
+    reloading.delete(path)
   }
 }
 
@@ -227,7 +289,7 @@ watch(() => props.filePath, async (newPath) => {
   try {
     const content = await workspaceApi.readFile(props.workspaceId, newPath, signal)
     if (signal.aborted) return
-    openTabs.push({ id: newPath, name: tabName(newPath) })
+    openTabs.push({ id: newPath, name: tabName(newPath), reads: 0 })
     activeTab.value = newPath
     await nextTick()
     setContent(content, newPath)
@@ -256,7 +318,7 @@ onUnmounted(() => {
         :key="tab.id"
         class="editor-tab"
         :class="{ active: tab.id === activeTab, outdated: outdated.has(tab.id) }"
-        :title="outdated.has(tab.id) ? 'Git changed this file while you were editing it' : undefined"
+        :title="outdatedText(tab.id)?.title"
         @click="selectTab(tab.id)"
       >
         <span class="tab-icon">
@@ -273,9 +335,14 @@ onUnmounted(() => {
     </div>
 
     <div v-if="activeOutdated && !loading && !error" class="editor-outdated" role="status">
-      <span v-if="activeOutdated === 'changed'" class="outdated-text">Git changed this file while you were editing it. Your edits are kept, and saving them replaces what git left.</span>
-      <span v-else class="outdated-text">Git may have removed this file while you were editing it: it can't be read from disk. Your edits are kept, and saving them writes it again.</span>
-      <button v-if="activeOutdated === 'changed'" type="button" class="outdated-reload" @click="reloadActiveFile">Reload from disk</button>
+      <span class="outdated-text">{{ activeOutdated.text }}</span>
+      <button
+        v-if="activeOutdated.reload"
+        type="button"
+        class="outdated-reload"
+        :disabled="activeReloading"
+        @click="reloadActiveFile"
+      >{{ activeReloading ? 'Reloading…' : 'Reload from disk' }}</button>
     </div>
 
     <!-- Monaco editor container -->
@@ -431,8 +498,13 @@ onUnmounted(() => {
   transition: background var(--transition-fast);
 }
 
-.outdated-reload:hover {
+.outdated-reload:hover:not(:disabled) {
   background: var(--bg-hover);
+}
+
+.outdated-reload:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 /* Monaco container */

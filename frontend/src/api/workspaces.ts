@@ -1,4 +1,4 @@
-import { apiClient } from './client'
+import { ApiError, apiClient } from './client'
 
 export interface Workspace {
   id: number
@@ -132,7 +132,7 @@ export const workspaceApi = {
   async readFile(id: number, path: string, signal?: AbortSignal): Promise<string> {
     const res = await fetch(`/api/workspaces/${id}/file?path=${encodeURIComponent(path)}`, { signal })
     if (!res.ok) {
-      throw new Error(`Failed to read file: ${res.status}`)
+      throw new ApiError(`Failed to read file: ${res.status}`, res.status, null)
     }
     return res.text()
   },

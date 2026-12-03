@@ -46,7 +46,8 @@ function.
 | [19](#19-edits-typed-while-an-action-runs-are-lost) | Edits typed while an action runs are lost | Important | Read | 3 | Resolved |
 | [20](#20-the-pickers-merge-can-run-on-another-branch) | The picker's Merge can run on another branch | Nit | Read | 3 | Resolved |
 | [21](#21-hand-off-acts-on-what-it-read-when-it-opened) | Hand off acts on what it read when it opened | Nit | Reproduced | 3 | Resolved |
-| [22](#22-reloading-closes-every-file-it-cant-read) | Reloading closes every file it can't read | Nit | Reproduced | 3 | Open |
+| [22](#22-reloading-closes-every-file-it-cant-read) | Reloading closes every file it can't read | Nit | Reproduced | 3 | Resolved |
+| [23](#23-a-connection-that-drops-during-an-action-leaves-files-stale) | A connection that drops during an action leaves files stale | Important | Reproduced | 3 | Open |
 
 ## Suggested sessions
 
@@ -60,9 +61,9 @@ it gives.
 together: both come from `refresh` returning early while a HEAD action runs.
 5, 6 and 7 are the checks around one action, in `ProjectBranchActions.vue`.
 
-**Session 3, found while fixing 4–7: 17–20, 21, found while fixing 17, and 22,
-found while fixing 19.** All are in develop too. Fix 17 and 18 together: both
-are in `handoff`, in `HandoffModal.vue`.
+**Session 3, found while fixing 4–7: 17–20, 21, found while fixing 17, 22,
+found while fixing 19, and 23, found while fixing 22.** All are in develop too.
+Fix 17 and 18 together: both are in `handoff`, in `HandoffModal.vue`.
 
 Fix 1–10 before merging. 1–8 can fail, mislead or lose work, and 9 and 10
 leave the user stuck.
@@ -775,7 +776,7 @@ taken out.
 
 ## 22. Reloading closes every file it can't read
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Reproduced
 
 **Where:** `frontend/src/components/ide/EditorPanel.vue` (`reloadFiles`)
 
@@ -788,5 +789,57 @@ removed the file.
 
 **Fix:** close a tab only on a 404, and leave others as they are. `readFile` throws a
 plain `Error`, so it needs the status, as `ApiError` has.
+
+**Resolution:** Fixed in "Keep open files a reload can't read, and say so", as
+suggested and with two things it doesn't cover. The scenario was reproduced first, as
+in 19, with a 502 and with the connection dropped, and for one open file of two.
+
+The agent answered 400, not 404, for a file whose directory is gone too, whose path
+leads through what is now a file, that is now a directory itself, or that is a
+symlink to nothing, so closing on a 404 alone would have left their tabs open after
+a switch of branches. `handleReadFile` answers 404 for those; a path outside
+`/workspace` or a symlink loop is still a 400. A running workspace with an older
+agent leaves those tabs open, marked as below, until it starts again.
+
+A file left as it was shows what it held before git ran, so editing and saving it
+would undo what git did without a word. Its tab is marked, and 19's bar says it
+couldn't be read and that saving it replaces what git left, whether it has edits or
+not. **Reload from disk** reads it again, asks first only if it has edits, and keeps
+what is typed while it reads. A read that fails there leaves the file and the bar,
+where it used to put an error in place of the editor, and one that finds the file
+gone closes it, or keeps its edits. A read overtaken by a later one of the same file,
+or whose tab has been closed, no longer counts, so one that fails late doesn't mark a
+file read since, nor does a late success put old content back.
+
+19's bar for a removed file no longer says "may". Checked in that browser, before and
+after: the scenario, a removed file, unsaved edits the user agreed to lose, and all
+of 19's, whose only differences are the bar's words and the other tab of its failed
+read staying open; and after: the button in each case, saving, closing, the next
+action, late reads, a failed discard, and the bar's look in two themes and on a
+phone. Test: `TestHandleReadFileSaysWhenThereIsNoFile`, on the host and in
+`devpad-workspace:latest`, which fails without the agent's change. No test covers the
+editor, as in 4.
+
+## 23. A connection that drops during an action leaves files stale
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `frontend/src/utils/gitResult.ts` (`unreachedGitRead`),
+`frontend/src/stores/workspaceGit.ts` (`runSince`, `checkoutProjectBranch`)
+
+Found while fixing 22, and reproduced in the same browser, for a pull; the switch to
+a project branch is from reading. An action whose request fails is taken not to have
+reached the agent, so no file is reloaded and HEAD counts as unmoved, but the
+connection may have dropped once git had begun, or finished.
+
+**Scenario:** the connection drops, or a proxy times out, while a pull runs, and the
+pull changes an open file. The notice says only that the pull failed, the editor
+shows the file as it was with nothing to say so, and editing and saving it undoes
+what the pull did to it.
+
+**Fix:** treat a request that failed other than by a 4xx the agent or devpad answered
+as one that may have run: reload files and bump `headRevision`, as for an action
+that did. `checkoutProjectBranch` needs the same where it throws. With 22 fixed, a
+file that can't be read for the same reason stays and says so.
 
 **Resolution:** —

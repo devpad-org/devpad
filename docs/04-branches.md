@@ -46,7 +46,7 @@ When the branch you're merging into has moved on, **Update from &lt;base&gt;**, 
 
 Both reload your open files, so if any has unsaved changes once the fetch is done, devpad asks before it goes on. Neither runs if another branch has been checked out meanwhile.
 
-What you type in an open file while git works, here or in a pull, a merge from the branch picker or a switch of branches, is kept. If git changed that file too, its tab is marked and the editor says so above it: saving it replaces what git left, and **Reload from disk** gives up your unsaved changes for it.
+What you type in an open file while git works, here or in a pull, a merge from the branch picker or a switch of branches, is kept. If git changed that file too, its tab is marked and the editor says so above it: saving it replaces what git left, and **Reload from disk** gives up your unsaved changes for it. An open file devpad can't read again once git is done, such as when the connection drops, stays open as it was and says so in the same way; one that git removed closes, unless you've typed in it meanwhile.
 
 Either can stop on a conflict: see [Conflicts](#conflicts).
 

@@ -290,9 +290,10 @@ export function useMonacoEditor(
   }
 
   /**
-   * Keep an open file's edits over what disk now holds, null when the file is
-   * gone. Returns whether saving them would replace something else: what
-   * disk holds is neither what they were made on nor what they come to.
+   * Keep an open file's edits over what disk now holds, null when that's
+   * nothing or isn't known. Returns whether saving them would replace
+   * something else: what disk holds is neither what they were made on nor
+   * what they come to.
    */
   function keepEdits(filePath: string, onDisk: string | null): boolean {
     const model = models.get(filePath)
