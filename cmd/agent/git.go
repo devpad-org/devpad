@@ -115,6 +115,16 @@ type gitStatusEntry struct {
 	submodule bool
 }
 
+// statusBranch is the checked-out branch as status names it: "HEAD" while
+// HEAD is detached, and empty before the first commit.
+func statusBranch(ctx context.Context) string {
+	out, err := gitOutput(ctx, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
 func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), gitTimeout)
 	defer cancel()
@@ -132,11 +142,7 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Current branch
-	branch := ""
-	if out, err := gitOutput(ctx, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
-		branch = strings.TrimSpace(out)
-	}
+	branch := statusBranch(ctx)
 
 	// Ahead/behind
 	ahead, behind := 0, 0
@@ -1171,6 +1177,10 @@ type gitActionRequest struct {
 	// Force stages conflicted files that still hold conflict markers,
 	// once the user has confirmed it.
 	Force bool `json:"force"`
+	// OnBranch is the branch the action was started for, as status names
+	// it: the action is refused once another is checked out. One without it
+	// acts on whatever is checked out.
+	OnBranch string `json:"onBranch"`
 
 	// unmerged are the conflicted paths Stage all and Unstage all leave
 	// out, filled in from the repo's state, never from the request.

@@ -46,6 +46,8 @@ const busy = ref(false)
 const saving = ref(false)
 const step = ref('')
 const error = ref('')
+// Drops a read of the workspace that ends after a later one has begun.
+let loadSeq = 0
 
 // git reports HEAD when no branch is checked out.
 const currentBranch = computed(() => {
@@ -138,6 +140,13 @@ const gitBlocked = computed(() => {
   if (base.value === 'current' && operation) {
     return `${GIT_REASON_TEXT.operation_in_progress({ operation })} Or start from the project's ${defaultBranch.value}.`
   }
+  // Whatever the plan publishes, an action running here may be about to
+  // replace, such as a rebase, and the dialog reads the workspace again
+  // once it has.
+  if (base.value === 'current') {
+    const why = git.whyNotPublish()
+    if (why) return why
+  }
   for (const action of gitSteps.value) {
     const why = git.whyNot(action)
     if (why) return why
@@ -158,19 +167,22 @@ function slug(text: string): string {
 }
 
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   status.value = null
   try {
     await Promise.all([git.refresh(), store.refreshBranches()])
+    if (seq !== loadSeq) return
     if (!git.status) throw new Error(git.error || 'Failed to read your workspace')
     if (currentBranch.value) {
-      status.value = await projectApi.workspaceBranchStatus(props.projectId, currentBranch.value)
+      const res = await projectApi.workspaceBranchStatus(props.projectId, currentBranch.value)
+      if (seq === loadSeq) status.value = res
     }
   } catch (e) {
-    error.value = branchActionError(e, 'Failed to read your workspace')
+    if (seq === loadSeq) error.value = branchActionError(e, 'Failed to read your workspace')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -205,6 +217,16 @@ watch(
     void load()
   },
   { immediate: true },
+)
+
+// An action that moved HEAD has ended, and the workspace isn't as the dialog
+// read it: the commits a rebase made are not those it found. The plan's own
+// steps are left to the plan.
+watch(
+  () => git.headRun,
+  (run) => {
+    if (!run && props.show && !busy.value) void load()
+  },
 )
 
 // Runs one of the plan's git steps, throwing what stopped it.
@@ -250,6 +272,8 @@ async function handoff() {
     }
     if (needsPublish.value) {
       step.value = `Publishing ${branch}…`
+      const why = git.whyNotPublish()
+      if (why) throw new Error(why)
       try {
         await projectApi.publishBranch(props.projectId, branch)
       } catch (e) {

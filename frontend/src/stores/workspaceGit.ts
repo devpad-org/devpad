@@ -94,6 +94,8 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   const runs = shallowRef<readonly GitRun[]>([])
   // The files per-file actions are running on.
   const busyPaths = computed<ReadonlySet<string>>(() => new Set(runs.value.flatMap((r) => (r.path === undefined ? [] : [r.path]))))
+  // The action running here that can move HEAD, or null.
+  const headRun = computed(() => runs.value.find((r) => HEAD_ACTIONS.has(r.action)) ?? null)
   const notice = ref<GitNotice | null>(null)
   // Bumped when an action rewrote files on disk, so open editors reload.
   const filesRevision = ref(0)
@@ -150,7 +152,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   // rebase HEAD is detached and its files come and go, and nothing would be
   // right for long.
   async function refresh(showLoading = false) {
-    if (status.value && runs.value.some((r) => HEAD_ACTIONS.has(r.action))) return
+    if (status.value && headRun.value) return
     await readStatus(showLoading)
   }
 
@@ -205,6 +207,16 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     // the repo is busy.
     if (s.busy && !Object.values(s.blocked ?? {}).includes('busy')) return GIT_REASON_TEXT.busy({ busy: s.busy })
     return ''
+  }
+
+  // Why none of the workspace's branches can be published now, or '' when
+  // they can. Publishing takes a branch's commits as they are, and while an
+  // action that moves HEAD runs here they may be about to change, such as
+  // those a rebase is replacing, with status not yet saying so. A stopped
+  // operation holds it back as it does a push.
+  function whyNotPublish(): string {
+    if (headRun.value) return GIT_REASON_TEXT.busy({ busy: { action: headRun.value.action } })
+    return whyBlocked('push')
   }
 
   function can(action: GitAction, path?: string): boolean {
@@ -377,6 +389,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     loading,
     error,
     runs,
+    headRun,
     busyPaths,
     notice,
     filesRevision,
@@ -389,6 +402,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     refresh,
     whyNot,
     whyBlocked,
+    whyNotPublish,
     can,
     running,
     run,

@@ -92,6 +92,9 @@ export interface GitActionOptions {
   fingerprint?: string
   // Stage conflicted files that still hold conflict markers.
   force?: boolean
+  // The branch the action was started for, which the agent refuses it once
+  // another is checked out.
+  onBranch?: string
 }
 
 // Why the agent refused or failed an action.
@@ -105,6 +108,7 @@ export type GitReason =
   | 'nothing_to_skip'
   | 'nothing_to_commit'
   | 'dirty_worktree'
+  | 'other_branch'
   | 'not_fully_merged'
   | 'ssh_host_key'
 
@@ -315,6 +319,7 @@ export const gitApi = {
         keyType: opts.keyType ?? '',
         fingerprint: opts.fingerprint ?? '',
         force: opts.force ?? false,
+        onBranch: opts.onBranch ?? '',
       }
     )
   },

@@ -151,6 +151,10 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 
 	op := gitOperationInProgress(ctx)
 	st := repoStateOf(op, parseGitStatus(ctx))
+	// A rebase stopped part-way detaches HEAD and has its own reason below.
+	if op == nil && req.OnBranch != "" && statusBranch(ctx) != req.OnBranch {
+		return refusal(reasonOtherBranch, st, nil), nil
+	}
 	if reason := blockedActions(st)[req.Action]; reason != "" {
 		return refusal(reason, st, nil), nil
 	}

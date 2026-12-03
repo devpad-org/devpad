@@ -28,10 +28,10 @@ function.
 | [1](#1-stage-all-times-out-with-many-untracked-files) | Stage all times out with many untracked files | Important | Reproduced | 1 | Resolved |
 | [2](#2-stage-all-reports-failure-for-a-tracked-file-in-an-ignored-directory) | Stage all reports failure for a tracked file in an ignored directory | Important | Reproduced | 1 | Resolved |
 | [3](#3-stage-all-stages-nothing-if-a-listed-file-vanishes) | Stage all stages nothing if a listed file vanishes | Important | Reproduced | 1 | Resolved |
-| [4](#4-hand-off-can-publish-pre-rebase-commits) | Hand off can publish pre-rebase commits | Important | Read | 2 | Open |
-| [5](#5-edits-typed-during-the-fetch-are-lost) | Edits typed during the fetch are lost | Important | Read | 2 | Open |
-| [6](#6-an-update-can-run-on-another-branch) | An update can run on another branch | Important | Read | 2 | Open |
-| [7](#7-rebase-can-skip-its-published-branch-warning) | Rebase can skip its published-branch warning | Important | Read | 2 | Open |
+| [4](#4-hand-off-can-publish-pre-rebase-commits) | Hand off can publish pre-rebase commits | Important | Read | 2 | Resolved |
+| [5](#5-edits-typed-during-the-fetch-are-lost) | Edits typed during the fetch are lost | Important | Read | 2 | Resolved |
+| [6](#6-an-update-can-run-on-another-branch) | An update can run on another branch | Important | Read | 2 | Resolved |
+| [7](#7-rebase-can-skip-its-published-branch-warning) | Rebase can skip its published-branch warning | Important | Read | 2 | Resolved |
 | [8](#8-skip-commit-can-keep-the-commit-it-says-it-drops) | Skip commit can keep the commit it says it drops | Important | Reproduced | 1 | Resolved |
 | [9](#9-a-dirty-submodule-blocks-continue-for-good) | A dirty submodule blocks Continue for good | Important | Reproduced | 1 | Resolved |
 | [10](#10-an-edit-at-a-break-or-failed-exec-dead-ends) | An edit at a break or failed exec dead-ends | Important | Reproduced | 1 | Resolved |
@@ -41,6 +41,10 @@ function.
 | [14](#14-the-card-says-continue-while-continue-is-disabled) | The card says Continue while Continue is disabled | Nit | Read | 1 | Resolved |
 | [15](#15-the-published-branch-warning-shows-when-nothing-is-rewritten) | The published-branch warning shows when nothing is rewritten | Nit | Read | 2 | Open |
 | [16](#16-the-apply-backend-still-offers-a-skip-that-keeps-the-commit) | The apply backend still offers a Skip that keeps the commit | Nit | Reproduced | 1 | Resolved |
+| [17](#17-hand-off-skips-the-publish-after-its-own-commit) | Hand off skips the publish after its own commit | Important | Reproduced | 3 | Open |
+| [18](#18-a-hand-off-that-fails-part-way-doesnt-say-why) | A hand off that fails part-way doesn't say why | Nit | Reproduced | 3 | Open |
+| [19](#19-edits-typed-while-an-action-runs-are-lost) | Edits typed while an action runs are lost | Important | Read | 3 | Open |
+| [20](#20-the-pickers-merge-can-run-on-another-branch) | The picker's Merge can run on another branch | Nit | Read | 3 | Open |
 
 ## Suggested sessions
 
@@ -53,6 +57,9 @@ it gives.
 **Session 2, the store and the branch card: 4–7, 12, 15.** Fix 4 and 12
 together: both come from `refresh` returning early while a HEAD action runs.
 5, 6 and 7 are the checks around one action, in `ProjectBranchActions.vue`.
+
+**Session 3, found while fixing 4–7: 17–20.** All are in develop too. Fix 17 and 18
+together: both are in `handoff`, in `HandoffModal.vue`.
 
 Fix 1–10 before merging. 1–8 can fail, mislead or lose work, and 9 and 10
 leave the user stuck.
@@ -149,7 +156,7 @@ the host and in `devpad-workspace:latest`.
 
 ## 4. Hand off can publish pre-rebase commits
 
-**Status:** Open · **Severity:** Important · **Evidence:** Read
+**Status:** Resolved · **Severity:** Important · **Evidence:** Read
 
 **Where:** `frontend/src/stores/workspaceGit.ts:153` (`refresh`),
 `frontend/src/components/project/HandoffModal.vue` (`load`, `gitBlocked`)
@@ -167,11 +174,27 @@ old commits.
 **Fix:** refuse Hand off, and anything else that publishes, while a HEAD action
 is in `git.runs`, or have `whyNot('push')` say busy then.
 
-**Resolution:** —
+**Resolution:** Fixed in "Check a branch update and a publish where they run",
+with 5–7. The scenario was reproduced first, with the real dialog and branch
+card in a browser against a stand-in API. The store's `whyNotPublish` is the
+first suggested fix: it says busy while a HEAD action runs here, and otherwise
+what `push` is blocked by. `whyNot('push')` couldn't say busy, since a push
+runs beside a commit. Hand off from the current branch, Publish on the branch
+card, and Publish and open wait for it, as does Publish in the merge request
+modal, which a stopped rebase didn't hold back either. Graph's Push needs
+nothing: the agent refuses a push during a rebase. Refusing alone left another
+way to go wrong: the dialog kept the comparison it read before the rebase, so a
+published branch was handed off afterwards without the rebased commits. It now
+reads the workspace again once a HEAD action ends, and drops a read that a
+later one has overtaken. 12, the same early return, is still open. Checked in
+that browser, before and after: the dialog with an unpublished and a published
+branch, the card, its merge request form and the modal's banner; and after: the
+dialog from the default branch, and a late read. No test covers it: the
+frontend has no component tests.
 
 ## 5. Edits typed during the fetch are lost
 
-**Status:** Open · **Severity:** Important · **Evidence:** Read
+**Status:** Resolved · **Severity:** Important · **Evidence:** Read
 
 **Where:** `frontend/src/components/project/ProjectBranchActions.vue:221`
 (`updateFromBase`)
@@ -189,11 +212,16 @@ and what they typed is gone.
 **Fix:** ask `confirmDiscard` after the sync, right before `git.run`, and check
 `stillOn` again after it.
 
-**Resolution:** —
+**Resolution:** Fixed in "Check a branch update and a publish where they run",
+as suggested, for Merge and Rebase. The scenario was reproduced first, as in 4,
+for both. The card shows its spinner while the question is up, and declining
+leaves only the fetch done. Checked in that browser, before and after, with the
+question accepted and declined. What is typed while the action itself runs is
+still lost: 19.
 
 ## 6. An update can run on another branch
 
-**Status:** Open · **Severity:** Important · **Evidence:** Read
+**Status:** Resolved · **Severity:** Important · **Evidence:** Read
 
 **Where:** `frontend/src/components/project/ProjectBranchActions.vue:194`
 (`stillOn`)
@@ -212,11 +240,24 @@ published-branch warning was decided for `feat`.
 unmounting and return false. The store's status is itself frozen while a HEAD
 action of its own runs, so check it isn't stale here.
 
-**Resolution:** —
+**Resolution:** Fixed in "Check a branch update and a publish where they run".
+The scenario was reproduced first, as in 4. `stillOn` asks the store, for the
+workspace and branch the action was started in. That isn't enough: status
+trails the repo by a second, and by longer while something keeps writing files,
+and reading it again after the question would reopen 5. So the action also
+names its branch (`onBranch`), and the agent refuses it, as `other_branch`,
+once another is checked out: it checks under its lock, right before git runs.
+Pull has the same checks. What is refused now says "Another branch is checked
+out now", where the card's own check said nothing. An agent from before
+`onBranch` ignores it, which leaves `stillOn`. Tests:
+`TestGitActionRefusedOnAnotherBranch` (its merge and rebase cases fail with the
+check taken out), on the host and in `devpad-workspace:latest`, and
+`TestGitActionDelegatesAgentRequest`. The card was checked in that browser,
+before and after, also with status not yet caught up.
 
 ## 7. Rebase can skip its published-branch warning
 
-**Status:** Open · **Severity:** Important · **Evidence:** Read
+**Status:** Resolved · **Severity:** Important · **Evidence:** Read
 
 **Where:** `frontend/src/components/project/ProjectBranchActions.vue:256`
 (`rebaseOntoBase`, `load`)
@@ -235,7 +276,11 @@ published.
 **Fix:** have `load()` return its result, or have `rebaseOntoBase` request
 `workspaceBranchStatus` itself and decide from that response.
 
-**Resolution:** —
+**Resolution:** Fixed in "Check a branch update and a publish where they run",
+as suggested: `load` resolves to its own answer, which `rebaseOntoBase` decides
+from, and a comparison that fails refuses the rebase even if a later one
+worked. The scenario was reproduced first, as in 4. Checked in that browser,
+before and after, and with a comparison that fails.
 
 ## 8. Skip commit can keep the commit it says it drops
 
@@ -514,3 +559,81 @@ before; those of an unstaged change and of a merge fail with their check taken
 out) and `TestBlockedActions`, on the host and in `devpad-workspace:latest`; the
 sentence in `check-git-results`. Submodules and hidden changes were checked by
 hand with git alone, and the card not in a browser.
+
+## 17. Hand off skips the publish after its own commit
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `frontend/src/components/project/HandoffModal.vue` (`handoff`,
+`needsPublish`)
+
+Found while fixing 4, and reproduced as it was, on 47fdb0a. `handoff` reads
+`needsPublish` after its git steps, and by then the store has read status again:
+the tree is clean, while the comparison with the project is the one from before
+the commit. So nothing seems left to publish.
+
+**Scenario:** a published branch that is up to date with the project has
+uncommitted changes. The plan says commit, publish, start an agent; Hand off
+commits and starts the agent, and publishes nothing. The task starts from the
+project's copy, without the changes. From a protected branch, the new branch is
+never published, so the task is asked to start from a branch the project doesn't
+have.
+
+**Fix:** decide the plan's steps once, before the first of them runs.
+
+**Resolution:** —
+
+## 18. A hand off that fails part-way doesn't say why
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+
+**Where:** `frontend/src/components/project/HandoffModal.vue` (`handoff`, `load`)
+
+Found while fixing 4, and reproduced as it was, on 47fdb0a. When a step fails
+after another has run, `handoff` sets `error` and calls `load`, which clears it.
+
+**Scenario:** Hand off commits, and publishing then fails. The dialog goes back
+to its form with no message.
+
+**Fix:** have that `load` keep the error.
+
+**Resolution:** —
+
+## 19. Edits typed while an action runs are lost
+
+**Status:** Open · **Severity:** Important · **Evidence:** Read
+
+**Where:** `frontend/src/views/IdeView.vue` (the `filesRevision` watcher),
+`frontend/src/components/ide/EditorPanel.vue` (`reloadFiles`)
+
+Found while fixing 5, which only covers the fetch before the action. Unsaved
+changes are asked about before an action starts, and every open file is read from
+disk when it ends, whatever was typed between.
+
+**Scenario:** Pull in the Git Graph contacts a slow server, or a rebase replays
+many commits. The user types into an open file meanwhile, and what they typed is
+gone when it ends.
+
+**Fix:** have `reloadFiles` keep a tab edited since the action began, saying so, or
+make the editors read-only while an action that reloads files runs.
+
+**Resolution:** —
+
+## 20. The picker's Merge can run on another branch
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `frontend/src/components/ide/GitBranchPicker.vue` (`runBranchAction`,
+`mergeBranch`), `frontend/src/components/ide/GitGraphPanel.vue` (`doAction`)
+
+Found while fixing 6. Both ask about unsaved files and then run whatever the
+answer took, checking neither the branch nor the workspace again.
+
+**Scenario:** Merge main into feature is pressed in the branch picker, with
+unsaved files. While the question is up, a terminal checks out `other`. The user
+confirms, main is merged into `other`, and the notice says feature.
+
+**Fix:** send `onBranch` from `mergeBranch`, and check `git.workspaceId` after the
+question in both, as `GitOperationCard` does.
+
+**Resolution:** —

@@ -341,6 +341,9 @@ func TestGitActionDelegatesAgentRequest(t *testing.T) {
 		if req.UserName != "Dev Pad" || req.UserEmail != "devpad@example.com" {
 			t.Fatalf("unexpected git user fields: %+v", req)
 		}
+		if req.OnBranch != "feature" {
+			t.Fatalf("OnBranch = %q, want feature", req.OnBranch)
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(agent.GitActionResult{Success: true, Output: "committed"})
@@ -353,6 +356,7 @@ func TestGitActionDelegatesAgentRequest(t *testing.T) {
 		Message:   "ship it",
 		UserName:  "Dev Pad",
 		UserEmail: "devpad@example.com",
+		OnBranch:  "feature",
 	})
 	if err != nil {
 		t.Fatalf("git action failed: %v", err)

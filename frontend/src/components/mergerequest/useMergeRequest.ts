@@ -26,6 +26,7 @@ import { taskApi } from '@/api/tasks'
 import { branchActionError } from '@/components/project/branchErrors'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useAiModelStore } from '@/stores/aiModels'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import type { Pipeline } from '@/api/pipelines'
 import { PIPELINE_COPY } from '@/components/pipeline/pipelineCopy'
 import { STRATEGIES, authorName, autoMergeReason, dirName, errorText, plural, type Author, type Tone } from './format'
@@ -85,6 +86,7 @@ export interface Check {
 // up its modal. The modal creates it and provides it to its children.
 export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number>) {
   const projectStore = useActiveProjectStore()
+  const git = useWorkspaceGitStore()
   const aiModelStore = useAiModelStore()
 
   const mr = ref<MergeRequestDetail | null>(null)
@@ -262,6 +264,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   // Publishing only fast-forwards, so a workspace branch that also lacks
   // some of the project's commits must merge them first.
   const workspaceDiverged = computed(() => unpublishedCommits.value > 0 && (workspaceBranch.value?.behind ?? 0) > 0)
+  // Why the workspace's commits can't be published now, or ''.
+  const publishBlocked = computed(() => git.whyNotPublish())
 
   // The task's budget, when its agent and the reviews of this merge request
   // have spent it.
@@ -903,6 +907,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     if (!branch) return
     void act(async () => {
       let sha: string
+      if (publishBlocked.value) throw new Error(publishBlocked.value)
       try {
         sha = (await projectApi.publishBranch(projectId.value, branch)).sha
       } catch (e) {
@@ -1079,6 +1084,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     canSendBack,
     sendBackReviews,
     workspaceBranch,
+    publishBlocked,
     unpublishedCommits,
     workspaceDiverged,
     latestAgentReview,

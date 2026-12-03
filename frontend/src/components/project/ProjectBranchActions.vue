@@ -7,13 +7,14 @@ import DocLink from '@/components/DocLink.vue'
 import SelectMenu from '@/components/SelectMenu.vue'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
-import { mergeStoppedText } from '@/utils/gitCopy'
-import type { GitWords } from '@/utils/gitResult'
+import { GIT_REASON_TEXT, mergeStoppedText } from '@/utils/gitCopy'
+import { gitRefusedNotice, type GitWords } from '@/utils/gitResult'
 import { branchActionError } from './branchErrors'
 import { confirmDiscardKey } from '@/components/ide/ideShell'
 
 const REFRESH_INTERVAL_MS = 10000
 const DEVPAD_REMOTE = 'devpad'
+const UNCOMPARED = "Couldn't compare with the project, so devpad can't tell whether the branch is published."
 
 // How the project workspace's branch stands against the project's copy, and
 // the one thing to do about it: publish, pull, or start a branch. Below it,
@@ -68,10 +69,18 @@ const mergeBlocked = computed(() => git.whyNot('merge'))
 // Why this branch can't be rebased now. Until the comparison with the project
 // has loaded, whether it is published, and so needs a warning, is unknown.
 const rebaseBlocked = computed(() => {
-  if (!status.value) return statusError.value ? "Couldn't compare with the project, so devpad can't tell whether the branch is published." : 'Comparing with the project…'
+  if (!status.value) return statusError.value ? UNCOMPARED : 'Comparing with the project…'
   return git.whyNot('rebase')
 })
-const primaryBlocked = computed(() => (view.value.primary === 'pull' ? mergeBlocked.value : ''))
+// Why the branch can't be published now.
+const publishBlocked = computed(() => git.whyNotPublish())
+const primaryBlocked = computed(() => {
+  switch (view.value.primary) {
+    case 'pull': return mergeBlocked.value
+    case 'publish': return publishBlocked.value
+    default: return ''
+  }
+})
 
 type Tone = 'neutral' | 'pending' | 'synced' | 'attention'
 type Primary = 'publish' | 'pull' | 'branch' | null
@@ -128,26 +137,33 @@ const canStartMr = computed(() => !detached.value && mrTargets.value.length > 0 
 // A protected branch can't be published, so its merge request proposes the
 // project's copy as it is.
 const publishForMr = computed(() => !onProtected.value && (!status.value?.published || ahead.value > 0))
+const mrBlocked = computed(() => (publishForMr.value ? publishBlocked.value : ''))
 const showUpdate = computed(() => !detached.value && !onProtected.value && !status.value?.sandboxOwned)
 
-async function load() {
+// Compares the branch with the project. The card keeps only the latest
+// comparison, but each resolves to its own answer, or null when it has none.
+async function load(): Promise<WorkspaceBranchStatus | null> {
   if (detached.value) {
     status.value = null
     statusError.value = ''
-    return
+    return null
   }
-  if (store.projectId === null) return
+  if (store.projectId === null) return null
   const seq = ++loadSeq
   const branch = props.branch
   try {
     const res = await projectApi.workspaceBranchStatus(store.projectId, branch)
-    if (seq !== loadSeq) return
-    status.value = res
-    statusError.value = ''
+    if (seq === loadSeq) {
+      status.value = res
+      statusError.value = ''
+    }
+    return res
   } catch (e) {
-    if (seq !== loadSeq) return
-    status.value = null
-    statusError.value = branchActionError(e, 'Failed to compare with the project')
+    if (seq === loadSeq) {
+      status.value = null
+      statusError.value = branchActionError(e, 'Failed to compare with the project')
+    }
+    return null
   }
 }
 
@@ -157,6 +173,7 @@ function begin(action: typeof busy.value) {
 
 async function publishCurrent() {
   if (store.projectId === null) return
+  if (publishBlocked.value) throw new Error(publishBlocked.value)
   const res = await projectApi.publishBranch(store.projectId, props.branch)
   git.notify({ tone: 'success', text: `Published ${res.branch} to the project (${res.sha.slice(0, 7)})` })
 }
@@ -174,34 +191,58 @@ async function publish() {
   }
 }
 
-// Merges devpad/<branch> into the local branch; on the default branch that
-// fast-forwards it. A merge that stops on conflicts hasn't failed: Source
-// Control shows it until the user commits or aborts it.
-function mergeFromProject(branch: string, words: Omit<GitWords, 'stopped' | 'failed'>) {
-  return git.run('merge', { branch, remote: DEVPAD_REMOTE }, {
+type Update = 'merge' | 'rebase'
+
+function failedWords(how: Update, branch: string): string {
+  return how === 'merge' ? `Couldn't merge ${DEVPAD_REMOTE}/${branch}` : `Couldn't rebase onto ${DEVPAD_REMOTE}/${branch}`
+}
+
+// Merges devpad/<branch> into the local branch onBranch; on the default
+// branch that fast-forwards it. A merge that stops on conflicts hasn't
+// failed: Source Control shows it until the user commits or aborts it.
+function mergeFromProject(branch: string, onBranch: string, words: Omit<GitWords, 'stopped' | 'failed'>) {
+  return git.run('merge', { branch, remote: DEVPAD_REMOTE, onBranch }, {
     ...words,
     stopped: mergeStoppedText(`Merging ${DEVPAD_REMOTE}/${branch}`),
-    failed: `Couldn't merge ${DEVPAD_REMOTE}/${branch}`,
+    failed: failedWords('merge', branch),
   }, { key: 'project-merge' })
 }
 
+const PULL_WARNING = 'Pulling reloads your open files from disk, so their unsaved changes will be lost.'
 const MERGE_WARNING = 'Merging reloads your open files from disk, so their unsaved changes will be lost.'
 const REBASE_WARNING = 'Rebasing reloads your open files from disk, so their unsaved changes will be lost.'
 
-// Whether the branch an action was started for is still the one checked out
-// here, checked after each wait: the IDE may have moved to another branch or
-// workspace meanwhile, which the action must not run in.
-function stillOn(branch: string): boolean {
-  return git.workspaceId === props.workspaceId && props.branch === branch
+// Where an action was started.
+interface Start {
+  workspaceId: number
+  branch: string
+}
+
+function startHere(): Start {
+  return { workspaceId: props.workspaceId, branch: props.branch }
+}
+
+// Whether the branch an action was started for is still the one checked out,
+// checked after each wait, saying so when another is: the IDE may have moved
+// to another branch or workspace meanwhile, which the action must not run
+// in. It asks the store, since this card goes, its props as they were, when
+// something stops part-way. What status hasn't caught up with, the agent
+// refuses (onBranch).
+function stillOn(start: Start, how: Update, from: string): boolean {
+  if (git.workspaceId !== start.workspaceId || !git.status) return false
+  if (git.status.branch === start.branch) return true
+  git.notify(gitRefusedNotice({ failed: failedWords(how, from) }, git.whyNot(how) || GIT_REASON_TEXT.other_branch({})))
+  return false
 }
 
 async function pull() {
-  const branch = props.branch
-  if (!mergeBlocked.value && !(await confirmDiscard('Pulling reloads your open files from disk, so their unsaved changes will be lost.'))) return
-  if (!stillOn(branch)) return
+  const start = startHere()
+  const { branch } = start
+  if (!mergeBlocked.value && !(await confirmDiscard(PULL_WARNING))) return
+  if (!stillOn(start, 'merge', branch)) return
   begin('pull')
   try {
-    await mergeFromProject(branch, {
+    await mergeFromProject(branch, branch, {
       done: `Pulled the project's ${branch}`,
       unchanged: `${branch} already has the project's commits`,
     })
@@ -214,30 +255,33 @@ async function pull() {
 // Fetches the project's copy of the branch this one merges into, and merges
 // it into this one or replays this one's commits on top of it. One that
 // stops part-way Source Control shows in place of this card.
-async function updateFromBase(how: 'merge' | 'rebase') {
+async function updateFromBase(how: Update) {
   if (store.projectId === null) return
-  const branch = props.branch
+  const start = startHere()
+  const { branch } = start
   const base = baseBranch.value
-  if (!git.whyNot(how) && !(await confirmDiscard(how === 'merge' ? MERGE_WARNING : REBASE_WARNING))) return
-  if (!stillOn(branch)) return
   begin(how === 'merge' ? 'update' : 'rebase')
   try {
     await projectApi.syncWorkspace(store.projectId, base)
-    if (!stillOn(branch)) return
+    if (!stillOn(start, how, base)) return
+    // Asked only once the fetch is done, which can take a while: files
+    // edited meanwhile are asked about too.
+    if (!git.whyNot(how) && !(await confirmDiscard(how === 'merge' ? MERGE_WARNING : REBASE_WARNING))) return
+    if (!stillOn(start, how, base)) return
     if (how === 'merge') {
-      await mergeFromProject(base, {
+      await mergeFromProject(base, branch, {
         done: `Merged the latest ${base} into ${branch}`,
         unchanged: `${branch} already has the latest ${base}`,
       })
     } else {
-      await git.run('rebase', { branch: base, remote: DEVPAD_REMOTE }, {
+      await git.run('rebase', { branch: base, remote: DEVPAD_REMOTE, onBranch: branch }, {
         done: `Rebased ${branch} onto the latest ${base}`,
         unchanged: `${branch} already has the latest ${base}`,
-        failed: `Couldn't rebase onto ${DEVPAD_REMOTE}/${base}`,
+        failed: failedWords('rebase', base),
       }, { key: 'project-rebase' })
     }
   } catch (e) {
-    if (stillOn(branch)) git.notify({ tone: 'error', text: branchActionError(e, `Failed to update from ${base}`) })
+    if (git.workspaceId === start.workspaceId) git.notify({ tone: 'error', text: branchActionError(e, `Failed to update from ${base}`) })
   } finally {
     busy.value = ''
     void load()
@@ -249,24 +293,24 @@ async function updateFromBase(how: 'merge' | 'rebase') {
 // which an open merge request from the branch and the tasks that use it
 // prevent, so they are named, from the project as it is now.
 async function rebaseOntoBase() {
-  const branch = props.branch
+  const start = startHere()
   busy.value = 'rebase'
-  try {
-    // A push from the terminal may have published it since it was compared.
-    await Promise.all([load(), store.refresh()])
-  } finally {
+  // A push from the terminal may have published it since it was compared.
+  // This comparison's own answer is the one to go by: the card may be waiting
+  // for a later one, and still show the one before.
+  const [compared] = await Promise.all([load(), store.refresh()]).finally(() => {
     busy.value = ''
-  }
-  if (!stillOn(branch)) return
-  if (!status.value) {
-    git.notify({ tone: 'error', text: `Couldn't rebase onto ${DEVPAD_REMOTE}/${baseBranch.value}. ${rebaseBlocked.value}` })
+  })
+  if (!stillOn(start, 'rebase', baseBranch.value)) return
+  if (!compared) {
+    git.notify(gitRefusedNotice({ failed: failedWords('rebase', baseBranch.value) }, UNCOMPARED))
     return
   }
-  if (!status.value.published) {
+  if (!compared.published) {
     await updateFromBase('rebase')
     return
   }
-  rebaseWarning.value = rebasePublishedText(branch, store.loadError !== '')
+  rebaseWarning.value = rebasePublishedText(start.branch, store.loadError !== '')
 }
 
 function rebasePublishedText(branch: string, unsure: boolean): string {
@@ -440,7 +484,14 @@ onUnmounted(stopTimer)
       <input id="git-mr-title" ref="mrInput" v-model="mrTitle" class="mr-input" type="text" placeholder="Title" />
       <div class="mr-actions">
         <button type="button" class="mr-btn" @click="showMrForm = false">Cancel</button>
-        <button type="submit" class="mr-btn mr-btn--primary" :disabled="!!busy || !mrTitle.trim()">{{ mrSubmitLabel }}</button>
+        <button
+          type="submit"
+          class="mr-btn mr-btn--primary"
+          :disabled="!!busy || !mrTitle.trim() || !!mrBlocked"
+          :title="mrBlocked || undefined"
+        >
+          {{ mrSubmitLabel }}
+        </button>
       </div>
     </form>
 

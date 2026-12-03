@@ -44,6 +44,8 @@ When the branch you're merging into has moved on, **Update from &lt;base&gt;**, 
 - **Merge** merges it into your branch. Your commits stay as they are, so the branch publishes as usual.
 - **Rebase** replays your branch's commits on top of it, as `git rebase devpad/<base>` does, so the branch reads as if you'd started it from the latest &lt;base&gt;. The replayed commits are new ones: read [Rebasing a published branch](#rebasing-a-published-branch) before you rebase a branch the project already has. Rebase needs your changes committed first, and waits until devpad has compared your branch with the project.
 
+Both reload your open files, so if any has unsaved changes once the fetch is done, devpad asks before it goes on. Neither runs if another branch has been checked out meanwhile.
+
 Either can stop on a conflict: see [Conflicts](#conflicts).
 
 ### Rebasing a published branch {#rebasing-a-published-branch}
@@ -65,9 +67,9 @@ A rebase can also pause with nothing to resolve: at an `edit` or `break` step of
 
 At an `edit`, Continue adds what you've staged to that commit. After a `break` or a failed `exec`, or once you've made a commit of your own at an `edit`, git has no commit to put your changes in and won't go on with them uncommitted, so Source Control lets you commit: commit the changes to tracked files there, or discard them, then **Continue**.
 
-Until the merge or rebase is finished or aborted, devpad won't switch branches, start a new branch, merge, rebase, pull or push: each would leave it half done. During a rebase you can't commit from Source Control either, since Continue does, except where a paused rebase needs your changes committed first. Their buttons are greyed out, and say why when you point at them. The same goes for a cherry-pick or revert that stops part-way in a terminal, including one of several commits whose stopped commit you've committed: finish it (`git cherry-pick --continue` or `git revert --continue`) or abort it there first.
+Until the merge or rebase is finished or aborted, devpad won't switch branches, start a new branch, merge, rebase, pull, push or publish: each would leave it half done, or miss what it's about to change. During a rebase you can't commit from Source Control either, since Continue does, except where a paused rebase needs your changes committed first. Their buttons are greyed out, and say why when you point at them. The same goes for a cherry-pick or revert that stops part-way in a terminal, including one of several commits whose stopped commit you've committed: finish it (`git cherry-pick --continue` or `git revert --continue`) or abort it there first.
 
-Devpad also runs one git action at a time in your workspace. Staging, unstaging, discarding and committing wait a few seconds for one another, so you can stage one file after another. Anything else that would change your files waits while another action runs, or while a rebase, merge, cherry-pick, revert, `am` or pull runs in a terminal: its button is greyed out until that finishes. Fetching, pushing and deleting branches don't change your files, so they go on beside other actions, and git running in a terminal doesn't hold them up.
+Devpad also runs one git action at a time in your workspace. Staging, unstaging, discarding and committing wait a few seconds for one another, so you can stage one file after another. Anything else that would change your files waits while another action runs, or while a rebase, merge, cherry-pick, revert, `am` or pull runs in a terminal: its button is greyed out until that finishes. Fetching, pushing and deleting branches don't change your files, so they go on beside other actions, and git running in a terminal doesn't hold them up. Publishing takes your branch's commits as they are, so **Publish**, wherever it's offered, waits while devpad commits, merges, rebases, pulls or switches branches in your workspace.
 
 ## Deleting branches {#deleting-branches}
 

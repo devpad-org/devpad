@@ -46,6 +46,7 @@ const (
 	reasonNothingToSkip       = "nothing_to_skip"
 	reasonNothingToCommit     = "nothing_to_commit"
 	reasonDirtyWorktree       = "dirty_worktree"
+	reasonOtherBranch         = "other_branch"
 	reasonNotFullyMerged      = "not_fully_merged"
 	reasonSSHHostKey          = "ssh_host_key"
 )
@@ -360,6 +361,8 @@ func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
 		return "There's nothing staged to commit. Stage what the commit should change, or skip it."
 	case reasonDirtyWorktree:
 		return "You have uncommitted changes. Commit or stash them first."
+	case reasonOtherBranch:
+		return "Another branch is checked out now."
 	}
 	return "Git refused the action."
 }

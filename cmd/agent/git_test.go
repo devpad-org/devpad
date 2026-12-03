@@ -1713,6 +1713,71 @@ func TestRebaseOfABranchAlreadyOnTop(t *testing.T) {
 	}
 }
 
+// An action names the branch it was started for, which a terminal can switch
+// away from before the action reaches the agent.
+func TestGitActionRefusedOnAnotherBranch(t *testing.T) {
+	refused := func(t *testing.T, repo, body, reason string) {
+		t.Helper()
+		head := runGit(t, repo, "rev-parse", "HEAD")
+		if res := doGitAction(t, body); res.Outcome != outcomeRefused || res.Reason != reason || res.Error == "" {
+			t.Fatalf("%s: %+v", body, res)
+		}
+		if got := runGit(t, repo, "rev-parse", "HEAD"); got != head {
+			t.Fatalf("%s: HEAD moved to %s", body, got)
+		}
+	}
+	for _, action := range []string{"rebase", "merge"} {
+		body := `{"action":"` + action + `","branch":"main","onBranch":"feature"}`
+		t.Run(action, func(t *testing.T) {
+			repo := branchedRepo(t)
+			withWorkspaceRoot(t, repo)
+			runGit(t, repo, "checkout", "-q", "main")
+			commitFile(t, repo, "c.txt", "c\n")
+			runGit(t, repo, "checkout", "-q", "-b", "other", "feature")
+			refused(t, repo, body, reasonOtherBranch)
+
+			// What's uncommitted on the other branch isn't the reason.
+			writeWorkspaceFile(t, "a.txt", "changed\n")
+			refused(t, repo, body, reasonOtherBranch)
+			runGit(t, repo, "checkout", "-q", "a.txt")
+
+			runGit(t, repo, "checkout", "-q", "--detach")
+			refused(t, repo, body, reasonOtherBranch)
+
+			runGit(t, repo, "checkout", "-q", "feature")
+			if res := doGitAction(t, body); res.Outcome != outcomeDone {
+				t.Fatalf("on its own branch: %+v", res)
+			}
+			runGit(t, repo, "merge-base", "--is-ancestor", "main", "feature")
+		})
+	}
+
+	t.Run("an action that names none runs on any branch", func(t *testing.T) {
+		repo := branchedRepo(t)
+		withWorkspaceRoot(t, repo)
+		runGit(t, repo, "checkout", "-q", "-b", "other", "main")
+		if res := doGitAction(t, `{"action":"merge","branch":"feature"}`); res.Outcome != outcomeDone {
+			t.Fatalf("merge: %+v", res)
+		}
+	})
+
+	t.Run("a branch named as a tag is matched as status names it", func(t *testing.T) {
+		repo := branchedRepo(t)
+		withWorkspaceRoot(t, repo)
+		runGit(t, repo, "tag", "feature", "main")
+		branch := readGitStatus(t).Branch
+		if res := doGitAction(t, `{"action":"merge","branch":"main","onBranch":"`+branch+`"}`); res.Outcome == outcomeRefused {
+			t.Fatalf("merge on %s: %+v", branch, res)
+		}
+	})
+
+	t.Run("a stopped rebase is the reason", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		postGitAction(t, `{"action":"rebase","branch":"main"}`)
+		refused(t, repo, `{"action":"merge","branch":"main","onBranch":"feature"}`, reasonOperationInProgress)
+	})
+}
+
 func TestMergeInProgressCanBeAborted(t *testing.T) {
 	repo := conflictingRepo(t)
 	before := runGit(t, repo, "rev-parse", "feature")

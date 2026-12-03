@@ -730,6 +730,9 @@ type GitActionRequest struct {
 	// Force stages conflicted files that still hold conflict markers,
 	// once the user has confirmed it.
 	Force bool `json:"force,omitempty"`
+	// OnBranch is the branch the action was started for: the agent refuses
+	// it once another is checked out.
+	OnBranch string `json:"onBranch,omitempty"`
 }
 
 // GitSSHHostKeyPrompt describes an SSH host key that needs user approval.
