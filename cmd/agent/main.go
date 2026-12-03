@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -152,27 +153,23 @@ func main() {
 	addr := ":" + port
 	log.Printf("devpad-agent listening on %s (workspace: %s)", addr, workspaceRoot)
 
-	srv := &http.Server{Addr: addr, Handler: mux}
-
-	bridgeSrv, err := serveGitBridgeSocket(bridge, gitBridgeSocketPath())
-	if err != nil {
+	srv := &http.Server{Handler: mux, BaseContext: requestBaseContext}
+	var servers []*http.Server
+	if bridgeSrv, err := serveGitBridgeSocket(bridge, gitBridgeSocketPath()); err != nil {
 		log.Printf("git bridge unavailable: %v", err)
+	} else {
+		servers = append(servers, bridgeSrv)
 	}
 
-	// Graceful shutdown: close the filesystem watcher and HTTP server on SIGINT/SIGTERM.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
-	go func() {
-		<-sigCh
-		log.Println("shutting down agent...")
-		fsWatcher.Close()
-		if bridgeSrv != nil {
-			bridgeSrv.Shutdown(context.Background())
-		}
-		srv.Shutdown(context.Background())
-	}()
-
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("server error: %v", err)
+	}
+	err = serveUntil(sigCh, ln, srv, servers...)
+	fsWatcher.Close()
+	if err != nil {
 		log.Fatalf("server error: %v", err)
 	}
 }

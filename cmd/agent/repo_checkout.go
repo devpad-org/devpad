@@ -28,7 +28,7 @@ type repoCheckoutResult struct {
 // here the switch runs to its end, whatever becomes of the request, as a git
 // action does; a request that goes away before then fails to send it.
 func handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), repoTimeout)
+	ctx, cancel := outliveRequest(r.Context(), repoTimeout)
 	defer cancel()
 
 	branch := r.URL.Query().Get("branch")
@@ -78,8 +78,8 @@ func handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
 	if !headIsBranch(ctx, branch) {
 		// Quiet, so that where its hook fails, what it printed is the hook's.
 		out, err := gitOutput(ctx, "switch", "--quiet", "--no-guess", branch)
-		// A switch that ran out of time leaves ctx spent, and what it left
-		// behind still has to be read.
+		// A switch that ran out of time, or that the agent stopped, leaves ctx
+		// spent, and what it left behind still has to be read.
 		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
 		defer cancelRead()
 		ctx = readCtx

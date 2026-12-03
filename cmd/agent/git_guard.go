@@ -129,6 +129,23 @@ func lockGitWrites(ctx context.Context, action string) (unlock func(), held *git
 	}
 }
 
+// waitGitWrites waits until nothing holds the workspace repo, or ctx ends.
+func waitGitWrites(ctx context.Context) {
+	for {
+		gitWrites.mu.Lock()
+		held, freed := gitWrites.running != nil, gitWrites.freed
+		gitWrites.mu.Unlock()
+		if !held {
+			return
+		}
+		select {
+		case <-freed:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 // currentGitBusy reports what holds the workspace repo, or nil. It never
 // waits for the lock, so status stays quick while a long action runs.
 func currentGitBusy() *gitBusy {
@@ -156,41 +173,57 @@ var longGitSubcommands = map[string]bool{
 }
 
 // terminalGitOperation finds git running one of longGitSubcommands in the
-// workspace repo outside devpad's actions, or returns nil. Terminals and
-// the assistant's commands run in the agent's container as its user, so
-// procRoot shows their command lines and working directories. Git told to
-// work elsewhere, with -C or a work tree, moves there before it runs, so
-// its working directory is the repo it works on.
+// workspace repo outside devpad's actions, or returns nil. Git told to work
+// elsewhere, with -C or a work tree, moves there before it runs, so its
+// working directory is the repo it works on.
 func terminalGitOperation() *gitBusy {
 	root, err := filepath.EvalSymlinks(workspaceRoot)
 	if err != nil {
 		return nil
 	}
+	for _, g := range runningGit() {
+		if !longGitSubcommands[g.subcommand] {
+			continue
+		}
+		cwd, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(g.pid), "cwd"))
+		if err != nil || (cwd != root && !strings.HasPrefix(cwd, root+"/")) {
+			continue
+		}
+		return &gitBusy{Action: g.subcommand, Terminal: true}
+	}
+	return nil
+}
+
+// gitProcess is git running some subcommand.
+type gitProcess struct {
+	pid        int
+	subcommand string
+}
+
+// runningGit lists the git that is running. Terminals and the assistant's
+// commands run in the agent's container as its user, so procRoot shows their
+// command lines and working directories.
+func runningGit() []gitProcess {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
 		return nil
 	}
-	self := os.Getpid()
+	var running []gitProcess
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid == self {
+		if err != nil || pid == os.Getpid() {
 			continue
 		}
+		// Empty for a process that has ended, though nothing has reaped it.
 		cmdline, err := os.ReadFile(filepath.Join(procRoot, e.Name(), "cmdline"))
 		if err != nil || len(cmdline) == 0 {
 			continue
 		}
-		sub := gitSubcommand(strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00"))
-		if !longGitSubcommands[sub] {
-			continue
+		if sub := gitSubcommand(strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")); sub != "" {
+			running = append(running, gitProcess{pid: pid, subcommand: sub})
 		}
-		cwd, err := os.Readlink(filepath.Join(procRoot, e.Name(), "cwd"))
-		if err != nil || (cwd != root && !strings.HasPrefix(cwd, root+"/")) {
-			continue
-		}
-		return &gitBusy{Action: sub, Terminal: true}
 	}
-	return nil
+	return running
 }
 
 // gitSubcommand returns the subcommand of a git command line, skipping

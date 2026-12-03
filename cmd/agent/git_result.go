@@ -153,7 +153,7 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	// From here the action runs to its end or its timeout, whatever becomes
 	// of the request: a connection that drops, as when a tab closes, is no
 	// reason to stop git with half its files written.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitActionTimeout(req.Action))
+	ctx, cancel := outliveRequest(ctx, gitActionTimeout(req.Action))
 	defer cancel()
 
 	op := gitOperationInProgress(ctx)
@@ -183,8 +183,8 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	if errors.As(err, &actionErr) {
 		return nil, err
 	}
-	// An action that ran out of time leaves ctx spent, and what it left
-	// behind still has to be read.
+	// An action that ran out of time, or that the agent stopped, leaves ctx
+	// spent, and what it left behind still has to be read.
 	ctx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
 	defer cancelRead()
 	after := before

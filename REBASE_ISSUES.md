@@ -50,10 +50,11 @@ function.
 | [23](#23-a-connection-that-drops-during-an-action-leaves-files-stale) | A connection that drops during an action leaves files stale | Important | Reproduced | 3 | Resolved |
 | [24](#24-a-connection-that-drops-kills-git-part-way) | A connection that drops kills git part-way | Important | Reproduced | 3 | Resolved |
 | [25](#25-a-switch-whose-post-checkout-hook-fails-leaves-files-stale) | A switch whose post-checkout hook fails leaves files stale | Nit | Reproduced | 3 | Resolved |
-| [26](#26-stopping-a-workspace-kills-git-part-way) | Stopping a workspace kills git part-way | Important | Reproduced | 3 | Open |
+| [26](#26-stopping-a-workspace-kills-git-part-way) | Stopping a workspace kills git part-way | Important | Reproduced | 3 | Resolved |
 | [27](#27-an-action-stopped-at-its-timeout-leaves-files-stale) | An action stopped at its timeout leaves files stale | Nit | Reproduced | 3 | Open |
 | [28](#28-a-switch-a-filter-fails-part-way-leaves-files-stale) | A switch a filter fails part-way leaves files stale | Nit | Reproduced | 3 | Open |
 | [29](#29-a-checkout-whose-post-checkout-hook-fails-says-it-didnt-switch) | A checkout whose post-checkout hook fails says it didn't switch | Nit | Reproduced | 3 | Open |
+| [30](#30-a-stop-whose-connection-drops-leaves-the-workspace-shown-as-running) | A stop whose connection drops leaves the workspace shown as running | Nit | Read | 3 | Open |
 
 ## Suggested sessions
 
@@ -69,8 +70,8 @@ together: both come from `refresh` returning early while a HEAD action runs.
 
 **Session 3, found while fixing 4–7: 17–20, 21, found while fixing 17, 22,
 found while fixing 19, 23, found while fixing 22, 24 and 25, found while
-fixing 23, 26 and 27, found while fixing 24, and 28 and 29, found while fixing
-25.** All are in develop too.
+fixing 23, 26 and 27, found while fixing 24, 28 and 29, found while fixing
+25, and 30, found while fixing 26.** All are in develop too.
 Fix 17 and 18 together: both are in `handoff`, in `HandoffModal.vue`.
 
 Fix 1–10 before merging. 1–8 can fail, mislead or lose work, and 9 and 10
@@ -990,7 +991,7 @@ which fail without it, and the new cases of `npm run check-git-results`.
 
 ## 26. Stopping a workspace kills git part-way
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/main.go` (`main`)
 
@@ -1006,7 +1007,42 @@ and once the workspace is back `.git/index.lock` makes every action fail.
 it, and so for `Shutdown`, within the 10 seconds Docker allows. Git a terminal runs is
 killed the same way and could be asked too.
 
-**Resolution:** —
+**Resolution:** Fixed in "Stop git by asking as the agent stops, and wait for it", as
+suggested and with more to it. The scenario was reproduced first with the agent in
+`devpad-workspace:latest`, as were the same with git run by a command, in a terminal
+and in tmux.
+
+Asking git to stop only saves its lock, as git doesn't put back the files it has
+switched. So what holds the workspace repo first gets two seconds to finish, and a
+checkout that does comes back on the branch asked for with nothing left over. Then every request's context ends, and the contexts of actions that outlive
+theirs (`outliveRequest`), which stops their git as a timeout does, and the agent waits
+for its requests, and so for what they read and tidy up after git. Nothing new starts:
+the agent takes no requests from the moment it is told to stop.
+
+Once those are done it stops the git that is left below it, as in a terminal or an
+assistant's command, waiting for no such git to be left rather than for the shells and
+servers that run there. The whole group is asked, so a script doesn't go on as if git
+had finished. An interactive shell gives each job a group of its own and did go on to
+what followed on the line, so what runs git from another group is hung up first. Git
+outside the agent's own processes is left alone, as is git run as root, which it can't
+ask. Such git gets no time to finish: the agent can't tell a checkout from a `git log`
+in a pager.
+
+It all ends within 9.5 seconds. A stop with no git running takes as long as before,
+0.2 seconds, and one whose filter ignores being asked takes 7.6. A stop while `git
+fetch devpad` waited for devpad used to wait for it without end, so Docker killed the
+agent after ten seconds; it now takes 0.25.
+
+Files a stopped checkout had written stay changed, as 27 says of a timeout. A container
+keeps its agent until it starts again, so a stop of one from before this still kills git.
+
+Checked with the agent in `devpad-workspace:latest` and `docker stop`, before and after:
+a checkout by an action that finishes in time, one that doesn't and one whose filter
+ignores being asked, one by a command, in a terminal, followed by another command and in
+tmux, a fetch from devpad, and an idle agent with a poll open. Restarting and rebuilding
+from the app were not, but ask Docker for the same stop. Tests: `TestStoppingAgent*`, on
+the host and in `devpad-workspace:latest`, at least one of which fails with each part of
+the fix taken out.
 
 ## 27. An action stopped at its timeout leaves files stale
 
@@ -1072,5 +1108,26 @@ out. Where the two branches are at the same commit, as a new one is, `headBefore
 **Fix:** where a checkout failed and HEAD names the branch it was to switch to, and
 didn't before, call it done, with a reason or a field that has the notice say the hook
 failed, as `projectCheckoutNotice` does.
+
+**Resolution:** —
+
+## 30. A stop whose connection drops leaves the workspace shown as running
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `internal/workspace/lifecycle.go` (`Stop`), `internal/workspace/handler.go`
+(`HandleStop`)
+
+Found while fixing 26. A stop runs under its request's context. Docker finishes a stop
+whose request goes away (checked with `curl` and a container that ignores SIGTERM), but
+devpad gives up on it, and nothing reads the container's state again later. It isn't
+new, but 26 has a stop wait for git, up to 9.5 seconds where it took 0.2.
+
+**Scenario:** the user stops a workspace while git runs there and closes the tab before
+it has stopped. The container stops, but the workspace is still shown as running, so
+starting it does nothing, and its services keep running. Stopping it again puts it right.
+
+**Fix:** stop on a context of its own, as a rebuild does from `RebuildWorkspace`. A
+restart has the same shape: Docker finishes it, but devpad skips what it does after.
 
 **Resolution:** —
