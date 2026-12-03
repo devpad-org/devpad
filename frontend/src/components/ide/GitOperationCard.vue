@@ -11,7 +11,8 @@ import { confirmDiscardKey } from './ideShell'
 // A rebase, merge, cherry-pick or revert that stopped part-way, shown in
 // Source Control in place of the branch's card until it is finished or
 // aborted: what it waits for, and the steps that move it on. A rebase goes
-// on with Continue; a merge ends with a commit from the box below; a
+// on with Continue, which commits what's staged but where it must be
+// committed first; a merge ends with a commit from the box below; a
 // cherry-pick or revert was started in a terminal and ends there. Its steps
 // run through the workspace git store, which says what each is blocked by.
 const props = defineProps<{

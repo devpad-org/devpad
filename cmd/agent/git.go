@@ -110,6 +110,9 @@ type gitStatusEntry struct {
 	StatusCode string `json:"statusCode"`
 	Status     string `json:"status"`
 	Staged     bool   `json:"staged"`
+	// submodule is set for a change to a submodule that isn't staged, which
+	// git leaves out of account when asked to start or go on with a rebase.
+	submodule bool
 }
 
 func handleGitStatus(w http.ResponseWriter, r *http.Request) {
@@ -189,9 +192,14 @@ type gitOperation struct {
 	Total int `json:"total,omitempty"`
 	// Paused is set when a rebase waits with no commit half-applied: at an
 	// edit or break step of an interactive one, after an exec that failed,
-	// or before a commit it couldn't start on. Nothing conflicts, and git's
-	// skip would leave no commit out.
+	// before a commit it couldn't start on, or once the one it stopped at
+	// has been committed by hand. Git's skip would leave no commit out.
 	Paused bool `json:"paused,omitempty"`
+	// CommitFirst is set when git won't commit what's staged as a rebase
+	// goes on, and refuses to go on until it has been committed: at a break
+	// or a failed exec, or where Continue would amend a commit that HEAD has
+	// moved on from, or in the middle of a merge or cherry-pick.
+	CommitFirst bool `json:"commitFirst,omitempty"`
 }
 
 // gitOperationInProgress reads the state git keeps while a rebase, merge,
@@ -221,8 +229,10 @@ func gitOperationInProgress(ctx context.Context) *gitOperation {
 			Kind:  "rebase",
 			Step:  readGitStateInt(filepath.Join(dir, backend.step)),
 			Total: readGitStateInt(filepath.Join(dir, backend.total)),
-			// Only the merge backend runs interactive rebases.
-			Paused: backend.dir == "rebase-merge" && rebasePaused(dir),
+		}
+		// Only the merge backend runs interactive rebases.
+		if backend.dir == "rebase-merge" {
+			op.Paused, op.CommitFirst = rebaseStop(ctx, gitDir, dir)
 		}
 		if head, err := os.ReadFile(filepath.Join(dir, "head-name")); err == nil {
 			op.Branch = strings.TrimPrefix(strings.TrimSpace(string(head)), "refs/heads/")
@@ -247,42 +257,36 @@ func gitOperationInProgress(ctx context.Context) *gitOperation {
 	return nil
 }
 
-// rebasePaused reports whether the rebase whose state dir holds waits with
-// no commit half-applied. Git names the commit it stopped at in stopped-sha,
-// which a break or a failed exec has none of. A commit it couldn't start on,
-// such as one an untracked file is in the way of, goes back to the head of
-// the list of those to do. At an edit the commit is already made, and amend
-// says Continue adds to it; a fixup that conflicts leaves amend too, with
-// the fixups it was part of.
-func rebasePaused(dir string) bool {
-	b, _ := os.ReadFile(filepath.Join(dir, "stopped-sha"))
-	stopped := strings.TrimSpace(string(b))
-	if stopped == "" {
-		return true
-	}
-	if _, next, _ := strings.Cut(nextRebaseCommand(dir), " "); strings.HasPrefix(next, stopped) {
-		return true
-	}
-	exists := func(name string) bool {
-		_, err := os.Stat(filepath.Join(dir, name))
+// rebaseStop reads how the rebase whose state dir holds has stopped, as
+// gitOperation's Paused and CommitFirst.
+//
+// Git keeps the message of the step it stopped at in message, and needs it
+// to commit what's staged. A break, a failed exec, and a step it couldn't
+// start on, such as one an untracked file is in the way of, have none. From
+// when a step starts to change the index until it is committed, by git or by
+// hand, its message is in MERGE_MSG too, whether or not it conflicts: only
+// what is half-applied has both. At an edit the commit is already made, and
+// amend names it, for Continue to add to while HEAD is still there; a fixup
+// that conflicts leaves amend too, with the fixups it is one of.
+func rebaseStop(ctx context.Context, gitDir, dir string) (paused, commitFirst bool) {
+	exists := func(path ...string) bool {
+		_, err := os.Stat(filepath.Join(path...))
 		return err == nil
 	}
-	return exists("amend") && !exists("current-fixups")
-}
-
-// nextRebaseCommand returns the first command a rebase still has to do, such
-// as "pick <commit> <subject>", or "".
-func nextRebaseCommand(dir string) string {
-	b, err := os.ReadFile(filepath.Join(dir, "git-rebase-todo"))
-	if err != nil {
-		return ""
+	if !exists(dir, "message") {
+		return true, true
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
-			return line
+	paused = !exists(gitDir, "MERGE_MSG")
+	if amend, err := os.ReadFile(filepath.Join(dir, "amend")); err == nil {
+		if !exists(dir, "current-fixups") {
+			paused = true
 		}
+		head, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
+		commitFirst = err == nil && strings.TrimSpace(head) != strings.TrimSpace(string(amend)) ||
+			exists(gitDir, "MERGE_HEAD") ||
+			gitExec(ctx, "rev-parse", "--verify", "--quiet", "CHERRY_PICK_HEAD") == nil
 	}
-	return ""
+	return paused, commitFirst
 }
 
 // sequencerKind reads what a cherry-pick or revert of several commits still
@@ -1876,7 +1880,7 @@ func actionRemoteSetURL(ctx context.Context, req gitActionRequest) (string, erro
 // optional locks, so refreshing the index never holds .git/index.lock
 // while an action under the agent's lock needs it.
 func parseGitStatus(ctx context.Context) []gitStatusEntry {
-	cmd := gitCommand(ctx, "--no-optional-locks", "status", "--porcelain=v1", "-z")
+	cmd := gitCommand(ctx, "--no-optional-locks", "status", "--porcelain=v2", "-z")
 	out, err := cmd.Output()
 	if err != nil {
 		return []gitStatusEntry{}
@@ -1902,86 +1906,76 @@ func statusLabel(b byte) string {
 	}
 }
 
-// unmergedStatusCodes are the porcelain codes of a path a merge or rebase
-// left conflicted.
-var unmergedStatusCodes = map[string]bool{
-	"DD": true, "AU": true, "UD": true, "UA": true, "DU": true, "AA": true, "UU": true,
-}
+// submoduleMode is the mode git gives a submodule, which it keeps as the
+// commit checked out in it.
+const submoduleMode = "160000"
 
-// parseGitStatusOutput parses the output of `git status --porcelain=v1 -z`
+// parseGitStatusOutput parses the output of `git status --porcelain=v2 -z`
 // into structured entries. When a file has changes in both the index and the
 // work-tree (e.g. "MM"), two entries are emitted: one staged and one unstaged.
+// StatusCode is the code as version 1 of the format and git status --short
+// write it, with a space for the side that has no change.
 func parseGitStatusOutput(out string) []gitStatusEntry {
 	entries := []gitStatusEntry{}
-	fields := strings.Split(out, "\x00")
-	for i := 0; i < len(fields); i++ {
-		field := fields[i]
-		if len(field) < 4 {
+	records := strings.Split(out, "\x00")
+	for i := 0; i < len(records); i++ {
+		kind, rest, ok := strings.Cut(records[i], " ")
+		if !ok {
 			continue
 		}
-		xy := field[:2]
-		path := field[3:]
-
-		// A rename or copy names the new path, then the one it came from
-		// as a field of its own.
-		if strings.ContainsAny(xy, "RC") {
+		// What comes before the path, which may have spaces of its own:
+		// XY, submodule state, modes of HEAD, the index and the work tree,
+		// names of HEAD's and the index's blobs, and a rename's score. An
+		// unmerged path has the modes and blobs of three stages instead.
+		var before int
+		switch kind {
+		case "?":
+			entries = append(entries, gitStatusEntry{Path: rest, StatusCode: "??", Status: "untracked"})
+			continue
+		case "!":
+			entries = append(entries, gitStatusEntry{Path: rest, StatusCode: "!!", Status: "ignored"})
+			continue
+		case "1":
+			before = 7
+		case "2":
+			before = 8
+			// A rename or copy names the new path, then the one it came
+			// from as a record of its own.
 			i++
-		}
-
-		indexStatus := xy[0]
-		workTreeStatus := xy[1]
-
-		// Special cases: untracked and ignored
-		if xy == "??" {
-			entries = append(entries, gitStatusEntry{
-				Path:       path,
-				StatusCode: xy,
-				Status:     "untracked",
-				Staged:     false,
-			})
+		case "u":
+			before = 9
+		default:
 			continue
 		}
-		if xy == "!!" {
-			entries = append(entries, gitStatusEntry{
-				Path:       path,
-				StatusCode: xy,
-				Status:     "ignored",
-				Staged:     false,
-			})
+		fields := strings.SplitN(rest, " ", before+1)
+		if len(fields) != before+1 || len(fields[0]) != 2 {
 			continue
 		}
+		xy := strings.ReplaceAll(fields[0], ".", " ")
+		path := fields[before]
+
 		// An unmerged path is one entry, unstaged until the user stages
 		// it to mark it resolved.
-		if unmergedStatusCodes[xy] {
-			entries = append(entries, gitStatusEntry{
-				Path:       path,
-				StatusCode: xy,
-				Status:     "conflicted",
-				Staged:     false,
-			})
+		if kind == "u" {
+			entries = append(entries, gitStatusEntry{Path: path, StatusCode: xy, Status: "conflicted"})
 			continue
 		}
-
-		hasIndexChange := indexStatus != ' ' && indexStatus != '?'
-		hasWorkTreeChange := workTreeStatus != ' ' && workTreeStatus != '?'
-
 		// Emit a staged entry for the index change
-		if hasIndexChange {
+		if xy[0] != ' ' {
 			entries = append(entries, gitStatusEntry{
 				Path:       path,
 				StatusCode: xy,
-				Status:     statusLabel(indexStatus),
+				Status:     statusLabel(xy[0]),
 				Staged:     true,
 			})
 		}
-
 		// Emit an unstaged entry for the work-tree change
-		if hasWorkTreeChange {
+		if xy[1] != ' ' {
 			entries = append(entries, gitStatusEntry{
 				Path:       path,
 				StatusCode: xy,
-				Status:     statusLabel(workTreeStatus),
-				Staged:     false,
+				Status:     statusLabel(xy[1]),
+				submodule:  fields[3] == submoduleMode,
 			})
 		}
 	}

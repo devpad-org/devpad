@@ -97,9 +97,12 @@ const operation = computed(() => status.value?.operation ?? null)
 // A merge stopped part-way, which a commit finishes: even one whose
 // resolution leaves nothing that differs from HEAD, so no files are listed.
 const merging = computed(() => operation.value?.kind === 'merge')
-// A rebase stopped part-way, with HEAD detached: its commits are made by
-// Continue, so the branch picker and the commit box step aside.
+// A rebase stopped part-way, with HEAD detached, so the branch picker steps
+// aside.
 const rebasing = computed(() => operation.value?.kind === 'rebase')
+// Continue makes a rebase's commits, so the commit box steps aside too, but
+// where the rebase won't go on until changes are committed.
+const continueCommits = computed(() => rebasing.value && !operation.value?.commitFirst)
 const conflictedCount = computed(() => unstagedFiles.value.filter((f) => f.status === 'conflicted').length)
 const committing = computed(() => git.running('commit'))
 const commitsAll = computed(() => stagedFiles.value.length === 0 && unstagedFiles.value.length > 0)
@@ -485,7 +488,7 @@ watch(
 
         <!-- The working tree -->
         <template v-else>
-          <div v-if="(hasChanges || merging) && !rebasing" class="git-composer">
+          <div v-if="(hasChanges || merging) && !continueCommits" class="git-composer">
             <textarea
               v-model="commitMsg"
               class="git-input git-composer-input"

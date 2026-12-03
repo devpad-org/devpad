@@ -128,8 +128,11 @@ export interface GitOperation {
   step?: number
   total?: number
   // A rebase that waits with no commit half-applied, as at an edit step of
-  // an interactive one: nothing conflicts, and there is no commit to skip.
+  // an interactive one: there is no commit to skip.
   paused?: boolean
+  // A rebase that won't go on until what's staged has been committed, as at
+  // a break step of an interactive one, rather than Continue committing it.
+  commitFirst?: boolean
 }
 
 export interface GitCommit {

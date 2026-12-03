@@ -53,6 +53,7 @@ func branchedRepo(t *testing.T) string {
 func TestBlockedActions(t *testing.T) {
 	no, op, conflicts := reasonNoOperation, reasonOperationInProgress, reasonConflictsUnresolved
 	rebase := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2}
+	atBreak := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, CommitFirst: true}
 	merge := &gitOperation{Kind: "merge"}
 	tests := []struct {
 		name string
@@ -62,7 +63,11 @@ func TestBlockedActions(t *testing.T) {
 		{"nothing in progress", gitRepoState{}, map[string]string{
 			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no, "merge-abort": no,
 		}},
-		{"tracked changes", gitRepoState{Dirty: true}, map[string]string{
+		{"changes staged", gitRepoState{Staged: true}, map[string]string{
+			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no, "merge-abort": no,
+			"rebase": reasonDirtyWorktree,
+		}},
+		{"changes not staged", gitRepoState{Unstaged: true}, map[string]string{
 			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no, "merge-abort": no,
 			"rebase": reasonDirtyWorktree,
 		}},
@@ -74,15 +79,35 @@ func TestBlockedActions(t *testing.T) {
 			"merge-abort": no, "commit": op, "rebase-continue": conflicts,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
-		{"rebase with changes not staged", gitRepoState{Operation: rebase, Dirty: true, Unstaged: true}, map[string]string{
+		{"rebase with changes staged", gitRepoState{Operation: rebase, Staged: true}, map[string]string{
+			"merge-abort": no, "commit": op,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"rebase with changes not staged", gitRepoState{Operation: rebase, Unstaged: true}, map[string]string{
 			"merge-abort": no, "commit": op, "rebase-continue": reasonUnstagedChanges,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
-		{"rebase stopped on a conflict with changes not staged", gitRepoState{Operation: rebase, Conflicted: []string{"a.txt"}, Dirty: true, Unstaged: true}, map[string]string{
+		{"rebase stopped at a break", gitRepoState{Operation: atBreak}, map[string]string{
+			"merge-abort": no,
+			"checkout":    op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"rebase stopped at a break with changes staged", gitRepoState{Operation: atBreak, Staged: true}, map[string]string{
+			"merge-abort": no, "rebase-continue": reasonDirtyWorktree,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"rebase stopped at a break with changes not staged", gitRepoState{Operation: atBreak, Unstaged: true}, map[string]string{
+			"merge-abort": no, "rebase-continue": reasonDirtyWorktree,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"rebase stopped at a break with a conflict", gitRepoState{Operation: atBreak, Conflicted: []string{"a.txt"}}, map[string]string{
+			"merge-abort": no, "commit": conflicts, "rebase-continue": conflicts,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"rebase stopped on a conflict with changes not staged", gitRepoState{Operation: rebase, Conflicted: []string{"a.txt"}, Unstaged: true}, map[string]string{
 			"merge-abort": no, "commit": op, "rebase-continue": conflicts,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
-		{"merge with changes not staged", gitRepoState{Operation: merge, Dirty: true, Unstaged: true}, map[string]string{
+		{"merge with changes not staged", gitRepoState{Operation: merge, Unstaged: true}, map[string]string{
 			"rebase-continue": no, "rebase-skip": no, "rebase-abort": no,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
@@ -422,7 +447,7 @@ func TestStatusBlockedWhileBusy(t *testing.T) {
 			}
 		})
 	}
-	if blocked := statusBlocked(gitRepoState{Conflicted: []string{"a.txt"}, Dirty: true}, nil); blocked["commit"] != reasonConflictsUnresolved {
+	if blocked := statusBlocked(gitRepoState{Conflicted: []string{"a.txt"}}, nil); blocked["commit"] != reasonConflictsUnresolved {
 		t.Errorf("free: %v", blocked)
 	}
 }
@@ -1108,7 +1133,7 @@ func TestHostTypesKeepEveryGitField(t *testing.T) {
 	result, err := json.Marshal(gitActionResult{
 		Success: true, Outcome: outcomeStopped, Reason: reasonBusy, Output: "o", Error: "e",
 		HeadBefore: "a", HeadAfter: "b", ReloadFiles: true, Commit: "c", Paths: []string{"p"},
-		Operation:  &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true},
+		Operation:  &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, CommitFirst: true},
 		SSHHostKey: &sshHostKeyPrompt{Host: "h", KeyType: "k", Fingerprint: "f", RawOutput: "r"},
 	})
 	if err != nil {

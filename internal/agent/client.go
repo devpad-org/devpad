@@ -647,6 +647,9 @@ type GitOperation struct {
 	// Paused is set when a rebase waits with no commit half-applied, as at
 	// an edit step of an interactive one.
 	Paused bool `json:"paused,omitempty"`
+	// CommitFirst is set when a rebase won't go on until what's staged has
+	// been committed, as at a break step of an interactive one.
+	CommitFirst bool `json:"commitFirst,omitempty"`
 }
 
 // GitFileStatus represents a single file in git status.

@@ -90,7 +90,7 @@ export function operationStoppedText(operation: GitOperation | null | undefined)
   switch (operation?.kind) {
     case 'rebase':
       return operation.paused
-        ? `The rebase paused${at('step', operation)}, with no conflicts to resolve. Continue or abort it.`
+        ? `The rebase paused${at('step', operation)}. Continue or abort it.`
         : `The rebase stopped${at('commit', operation)}. Resolve each conflicted file and stage it, then Continue.`
     case 'cherry-pick':
     case 'revert':
@@ -133,11 +133,18 @@ export function operationWaitsText(operation: GitOperation, conflicts: number): 
   const resolve = conflicts === 1 ? 'Resolve it and stage it' : 'Resolve them and stage each one'
   switch (operation.kind) {
     case 'rebase': {
+      if (operation.paused) {
+        // What conflicts isn't the rebase's own, such as a stash popped at
+        // a break.
+        const then = operation.commitFirst ? 'commit and Continue' : 'Continue'
+        if (conflicts > 0) return `${files} ${conflicts === 1 ? 'conflicts' : 'conflict'}. ${resolve}, then ${then}.`
+        const changes = operation.commitFirst ? 'Commit any changes you make, then ' : ''
+        return `Paused${at('step', operation)}, with no conflicts to resolve. ${changes}Continue to go on.`
+      }
       if (conflicts > 0) {
         const commit = rebaseCommit(operation)
         return `${commit.charAt(0).toUpperCase()}${commit.slice(1)} conflicts in ${files}. ${resolve}, then Continue.`
       }
-      if (operation.paused) return `Paused${at('step', operation)}, with no conflicts to resolve. Continue to go on.`
       return `Nothing in ${rebaseCommit(operation)} conflicts now. Continue to commit it and go on.`
     }
     case 'merge':

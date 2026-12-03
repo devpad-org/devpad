@@ -32,19 +32,20 @@ function.
 | [5](#5-edits-typed-during-the-fetch-are-lost) | Edits typed during the fetch are lost | Important | Read | 2 | Open |
 | [6](#6-an-update-can-run-on-another-branch) | An update can run on another branch | Important | Read | 2 | Open |
 | [7](#7-rebase-can-skip-its-published-branch-warning) | Rebase can skip its published-branch warning | Important | Read | 2 | Open |
-| [8](#8-skip-commit-can-keep-the-commit-it-says-it-drops) | Skip commit can keep the commit it says it drops | Important | Reproduced | 1 | Open |
-| [9](#9-a-dirty-submodule-blocks-continue-for-good) | A dirty submodule blocks Continue for good | Important | Reproduced | 1 | Open |
-| [10](#10-an-edit-at-a-break-or-failed-exec-dead-ends) | An edit at a break or failed exec dead-ends | Important | Reproduced | 1 | Open |
-| [11](#11-a-conflicted-merge-step-is-reported-as-paused) | A conflicted merge step is reported as paused | Important | Reproduced | 1 | Open |
+| [8](#8-skip-commit-can-keep-the-commit-it-says-it-drops) | Skip commit can keep the commit it says it drops | Important | Reproduced | 1 | Resolved |
+| [9](#9-a-dirty-submodule-blocks-continue-for-good) | A dirty submodule blocks Continue for good | Important | Reproduced | 1 | Resolved |
+| [10](#10-an-edit-at-a-break-or-failed-exec-dead-ends) | An edit at a break or failed exec dead-ends | Important | Reproduced | 1 | Resolved |
+| [11](#11-a-conflicted-merge-step-is-reported-as-paused) | A conflicted merge step is reported as paused | Important | Reproduced | 1 | Resolved |
 | [12](#12-source-control-can-miss-a-change-made-as-an-action-ends) | Source Control can miss a change made as an action ends | Important | Read | 2 | Open |
 | [13](#13-the-agent-accepts-rebase-skip-on-a-paused-rebase) | The agent accepts rebase-skip on a paused rebase | Nit | Read | 1 | Open |
 | [14](#14-the-card-says-continue-while-continue-is-disabled) | The card says Continue while Continue is disabled | Nit | Read | 1 | Open |
 | [15](#15-the-published-branch-warning-shows-when-nothing-is-rewritten) | The published-branch warning shows when nothing is rewritten | Nit | Read | 2 | Open |
+| [16](#16-the-apply-backend-still-offers-a-skip-that-keeps-the-commit) | The apply backend still offers a Skip that keeps the commit | Nit | Reproduced | 1 | Open |
 
 ## Suggested sessions
 
-**Session 1, the agent and its card: 1–3, 8–11, 13, 14.** Fix 1–3 together, in
-a commit of their own: they are all in `stageAllBut`, whose commit 1a9083a
+**Session 1, the agent and its card: 1–3, 8–11, 13, 14, 16.** Fix 1–3 together,
+in a commit of their own: they are all in `stageAllBut`, whose commit 1a9083a
 stands alone and could go to develop first. 8 and 11 are both
 `rebasePaused`. 10 and 13 are both `blockedActions`, and 14 shows the reasons
 it gives.
@@ -238,7 +239,7 @@ published.
 
 ## 8. Skip commit can keep the commit it says it drops
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git.go:257` (`rebasePaused`)
 
@@ -256,11 +257,22 @@ finishes with the hand-made commit still on the branch.
 is unmerged and the index is clean. Check that against merge steps and empty
 commits.
 
-**Resolution:** —
+**Resolution:** Fixed in "Read a stopped rebase as git's continue and skip do".
+The suggested test can't work: git sets no `CHERRY_PICK_HEAD` when a rebase's
+pick conflicts, only when it becomes empty. `rebaseStop`, which replaces
+`rebasePaused`, reads `MERGE_MSG` instead: git writes it before every step's
+commit (a pick, fixup, merge or empty commit, conflicting or not) and
+committing removes it, so a step is half-applied only while both it and
+`rebase-merge/message` exist. That also covers a fixup or merge step committed
+by hand, and a reword whose `commit-msg` hook failed, whose commit is already
+made: Skip kept all three. A `git reset` at a conflict counts as paused too,
+though Skip would still drop what it left; the card then offers no Skip. Tests:
+the new cases of `TestRebasePausedBetweenCommits` (failed before), on the host
+and in `devpad-workspace:latest`. The apply backend is 16.
 
 ## 9. A dirty submodule blocks Continue for good
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git_guard.go:232` (`repoStateOf`)
 
@@ -276,11 +288,20 @@ Stage nor Discard clears it. `git rebase --continue` itself succeeds.
 **Fix:** compute `Unstaged` as git does
 (`git diff-files --quiet --ignore-submodules`), or skip submodule entries.
 
-**Resolution:** —
+**Resolution:** Fixed in "Read a stopped rebase as git's continue and skip do":
+status is read as `--porcelain=v2`, which gives each side's mode, and an
+unstaged change to a submodule no longer sets `Unstaged`. The same entries also
+blocked Rebase as `dirty_worktree`, though git starts one over them, so `Dirty`
+is now derived from `Staged`, `Unstaged` and `Conflicted`, without them.
+Skipping every submodule entry would be wrong: git refuses to start over a
+submodule staged at another commit, and to go on past one at a break, so staged
+ones count. Tests: `TestRebaseLeavesSubmodulesOutOfAccount` (failed before, but
+for the staged one) and the submodule case of `TestParseGitStatusOutput`, on
+the host and in `devpad-workspace:latest`.
 
 ## 10. An edit at a break or failed exec dead-ends
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git_guard.go:264` (`blockedActions`)
 
@@ -298,11 +319,25 @@ it.
 `rebase-continue` on staged changes with a reason that says to commit or amend
 first.
 
-**Resolution:** —
+**Resolution:** Fixed in "Read a stopped rebase as git's continue and skip do",
+with both suggested fixes: status's operation has `commitFirst`, set when git
+won't commit what's staged as it goes on. There Commit is allowed and Source
+Control shows its box, and Continue is blocked as `dirty_worktree` ("Commit
+them first") while a tracked file has changes. "No `amend` file" isn't the
+test: git commits a resolved conflict without one, and refuses with one. It is
+no `rebase-merge/message` (a break, a failed exec, a commit that couldn't be
+made, as when signing fails), or an `amend` that HEAD has moved on from (a
+commit made at an edit, an edit being split, a fixup committed by hand) or that
+a merge or cherry-pick in progress keeps git from amending. Tests:
+`TestRebaseCommitsFirstWhereContinueWont` (failed before, but for the plain
+edit; its merge and cherry-pick at an edit were added after, and fail with
+their check taken out) and `TestBlockedActions`, on the host and in
+`devpad-workspace:latest`; the sentences in `check-git-results`. The commit box
+was type-checked, not tried in a browser.
 
 ## 11. A conflicted merge step is reported as paused
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git.go:260` (`rebasePaused`)
 
@@ -317,7 +352,17 @@ the card lists a conflicted file and hides Skip commit.
 **Fix:** never set `Paused` while status has unmerged paths, for example by
 checking where the operation and the file list are combined.
 
-**Resolution:** —
+**Resolution:** Fixed with 8, in "Read a stopped rebase as git's continue and
+skip do": such a step has `MERGE_MSG` and `rebase-merge/message`, so it isn't
+paused. Looking at unmerged paths, as suggested, would have called it paused
+again once they were staged, though Skip still leaves the merge out. Paths can
+also be unmerged with nothing half-applied (a stash popped at a break, a merge
+an exec ran), where Skip would drop no commit: that stays paused, and its
+sentences no longer say nothing conflicts or put it down to a commit. Tests:
+the merge step cases of `TestRebasePausedBetweenCommits` (failed before, but
+for the untracked file's) and the nested merges of
+`TestRebaseCommitsFirstWhereContinueWont`, on the host and in
+`devpad-workspace:latest`.
 
 ## 12. Source Control can miss a change made as an action ends
 
@@ -399,5 +444,28 @@ project's copy must be deleted first.
 
 **Fix:** warn only when the branch has commits its base lacks and isn't already
 on top of it, or word the warning conditionally.
+
+**Resolution:** —
+
+## 16. The apply backend still offers a Skip that keeps the commit
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git.go` (`gitOperationInProgress`)
+
+Found while fixing 8. `Paused` is only worked out for the merge backend, so a
+rebase on the apply backend (`rebase.backend=apply`, `--apply`,
+`--whitespace=fix`) is never paused.
+
+**Scenario:** such a rebase stops on a conflict, and the user commits the
+resolution in a terminal. The card offers Skip commit, whose dialog says the
+commit's changes are dropped, and skipping keeps the hand-made commit. Continue
+is no way on: `git rebase --continue` fails with "No changes - did you forget
+to use 'git add'?", as it also does for a resolution that leaves nothing to
+commit, and only Skip gets past either.
+
+**Fix:** HEAD differs from `rebase-apply/abort-safety` once the user has
+committed. Hiding Skip then isn't enough, since Continue fails: have
+`rebase-continue` run `git rebase --skip` when nothing is staged there.
 
 **Resolution:** —

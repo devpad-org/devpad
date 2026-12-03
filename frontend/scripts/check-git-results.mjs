@@ -158,6 +158,12 @@ const MOVED = 'b'.repeat(40)
   }
   check(operationTitle({ kind: 'merge' }, 'HEAD') === 'Merging', "a merge into a detached HEAD doesn't call it a branch")
   check(/Continue/.test(operationWaitsText({ kind: 'rebase', paused: true, step: 2, total: 3 }, 0)), 'a paused rebase waits for Continue')
+  check(!/[Cc]ommit/.test(operationWaitsText({ kind: 'rebase', paused: true, step: 2, total: 3 }, 0)), 'a rebase paused where Continue commits asks for no commit')
+  for (const conflicts of [0, 1, 2]) {
+    const text = operationWaitsText({ kind: 'rebase', paused: true, commitFirst: true, step: 2, total: 3 }, conflicts)
+    check(/[Cc]ommit .*Continue/.test(text), `a rebase that won't go on until changes are committed asks for that first: ${text}`)
+    check(!/commit 2 of 3/i.test(text), `a paused rebase's conflicts aren't put down to a commit of its own: ${text}`)
+  }
   check(headLabel({ branch: 'HEAD', operation: { kind: 'rebase', branch: 'feature' } }) === 'Rebasing feature', 'a rebase is named by its branch, not its detached HEAD')
   check(headLabel({ branch: 'main', operation: { kind: 'merge' } }) === 'main' && headLabel({ branch: 'HEAD' }) === 'Detached HEAD', 'any other branch is named as it is')
   check(gitReasonText('toString') === undefined && gitReasonText('nope') === undefined && gitReasonText(undefined) === undefined, 'an unknown reason has no sentence')

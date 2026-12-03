@@ -212,11 +212,18 @@ type gitRepoState struct {
 	Operation *gitOperation
 	// Conflicted are the paths a merge or rebase left unmerged.
 	Conflicted []string
-	// Dirty is set when a tracked file has changes, staged or not.
-	Dirty bool
-	// Unstaged is set when a tracked file that doesn't conflict has changes
-	// not staged.
+	// Staged is set when a tracked file that doesn't conflict has changes
+	// staged.
+	Staged bool
+	// Unstaged is set when one has changes not staged, but for a submodule,
+	// which git leaves out of account: a change to a submodule's content
+	// can't be staged here.
 	Unstaged bool
+}
+
+// dirty reports whether there are changes git won't rebase over.
+func (st gitRepoState) dirty() bool {
+	return st.Staged || st.Unstaged || len(st.Conflicted) > 0
 }
 
 func repoStateOf(op *gitOperation, files []gitStatusEntry) gitRepoState {
@@ -225,11 +232,11 @@ func repoStateOf(op *gitOperation, files []gitStatusEntry) gitRepoState {
 		switch f.Status {
 		case "conflicted":
 			st.Conflicted = append(st.Conflicted, f.Path)
-			st.Dirty = true
 		case "untracked":
 		default:
-			st.Dirty = true
-			if !f.Staged {
+			if f.Staged {
+				st.Staged = true
+			} else if !f.submodule {
 				st.Unstaged = true
 			}
 		}
@@ -257,13 +264,17 @@ func blockedActions(st gitRepoState) map[string]string {
 	if op == nil || op.Kind != "merge" {
 		blocked["merge-abort"] = reasonNoOperation
 	}
-	if st.Dirty {
+	if st.dirty() {
 		// Git refuses to rebase over tracked changes, staged or not.
 		blocked["rebase"] = reasonDirtyWorktree
 	}
-	if op != nil && op.Kind == "rebase" && st.Unstaged {
+	if op != nil && op.Kind == "rebase" {
 		// Git won't go on past changes it would have to leave behind.
-		blocked["rebase-continue"] = reasonUnstagedChanges
+		if op.CommitFirst && st.dirty() {
+			blocked["rebase-continue"] = reasonDirtyWorktree
+		} else if st.Unstaged {
+			blocked["rebase-continue"] = reasonUnstagedChanges
+		}
 	}
 	if len(st.Conflicted) > 0 {
 		// A conflicted file is resolved by staging it; until then git
@@ -278,8 +289,8 @@ func blockedActions(st gitRepoState) map[string]string {
 			blocked[a] = reasonOperationInProgress
 		}
 		// A stopped rebase commits through Continue, which keeps each
-		// commit's own message.
-		if op.Kind == "rebase" {
+		// commit's own message, but for what Continue won't commit.
+		if op.Kind == "rebase" && !op.CommitFirst {
 			blocked["commit"] = reasonOperationInProgress
 		}
 	}
