@@ -82,6 +82,10 @@ export function gitReasonText(reason: string | undefined, c: GitReasonContext = 
   return GIT_REASON_TEXT[reason as GitReason](c)
 }
 
+// What devpad adds where an action's request failed with nothing to say
+// what git did.
+export const MAY_HAVE_RUN_TEXT = "devpad can't tell how it ended, so it may have run all the same."
+
 // What a merge that stopped on conflicts waits for, after what stopped,
 // such as "Merging main into feature".
 export function mergeStoppedText(what: string): string {

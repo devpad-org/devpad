@@ -1,5 +1,6 @@
+import { ApiError } from '@/api/client'
 import type { GitAction, GitActionResult, GitOutcome, GitReason } from '@/api/git'
-import { gitReasonText, operationStoppedText } from './gitCopy'
+import { MAY_HAVE_RUN_TEXT, gitReasonText, operationStoppedText } from './gitCopy'
 
 // Reads what a git action did, from the result the agent worked out of the
 // repo before and after it, and says it as a notice. Nothing here reads
@@ -55,8 +56,9 @@ export const HEAD_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
   'clone',
 ])
 
-// Actions that can rewrite files on disk, which an agent older than
-// outcomes doesn't say it did: their result always reloads open files.
+// Actions that can rewrite files on disk. A result says whether one did,
+// but for one from an agent older than outcomes, which always reloads open
+// files, as does a request that may have run and failed with no result.
 const FILE_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
   'checkout',
   'merge',
@@ -90,10 +92,19 @@ export function readGitResult(action: GitAction, result: GitActionResult): GitRe
   }
 }
 
-// The read of an action that never reached the agent, or that the agent
-// turned down as a bad request.
-export function unreachedGitRead(): GitRead {
-  return { outcome: 'failed', reloadFiles: false, headMoved: false }
+// Whether an action whose request failed may have run. A 4xx is devpad or
+// the agent turning it down before git starts; after anything else, such as
+// a connection that dropped or a proxy that gave up, git may have run it or
+// be running it still.
+export function mayHaveRun(err: unknown): boolean {
+  return !(err instanceof ApiError && err.status >= 400 && err.status < 500)
+}
+
+// The read of an action whose request failed with no result: all it can do
+// if it may have run, else nothing.
+export function unansweredGitRead(action: GitAction, err: unknown): GitRead {
+  const ran = mayHaveRun(err)
+  return { outcome: 'failed', reloadFiles: ran && FILE_ACTIONS.has(action), headMoved: ran && HEAD_ACTIONS.has(action) }
 }
 
 // The notice for a result, or null when there is nothing to say.
@@ -139,11 +150,15 @@ export function gitRefusedNotice(words: GitWords, why: string): GitNotice {
   return { tone: 'error', text: sentences(words.failed, why) }
 }
 
-// The notice for an action whose request failed before any result, such as
+// The notice for an action whose request failed with no result, such as on
 // a network error.
 export function gitErrorNotice(words: GitWords, err: unknown): GitNotice {
   const message = err instanceof Error ? err.message : ''
-  return { tone: 'error', text: words.failed, detail: message || undefined }
+  return {
+    tone: 'error',
+    text: sentences(words.failed, mayHaveRun(err) ? MAY_HAVE_RUN_TEXT : undefined),
+    detail: message || undefined,
+  }
 }
 
 // Joins a headline and the sentence that explains it.

@@ -5,6 +5,8 @@
 //  - a result from an agent older than outcomes reads as done or failed, and
 //    reloads files after any action that can write them;
 //  - HEAD has moved only when an action that can move it did something;
+//  - a request that failed without a result may have run, unless by a 4xx, and
+//    then it may have done all its action can;
 //  - each outcome's notice: done and unchanged say the caller's words, a
 //    stopped rebase, merge, cherry-pick or revert says what it waits for, a
 //    refusal says why, and a failure shows git's output beneath the
@@ -26,14 +28,15 @@ import ts from 'typescript'
 
 const dir = mkdtempSync(join(tmpdir(), 'devpad-git-results-'))
 const sources = {}
-for (const name of ['gitCopy', 'gitResult']) {
-  const source = readFileSync(fileURLToPath(new URL(`../src/utils/${name}.ts`, import.meta.url)), 'utf8')
+for (const [name, path] of [['gitCopy', 'utils/gitCopy'], ['gitResult', 'utils/gitResult'], ['client', 'api/client']]) {
+  const source = readFileSync(fileURLToPath(new URL(`../src/${path}.ts`, import.meta.url)), 'utf8')
   sources[name] = source
   const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText
-  writeFileSync(join(dir, `${name}.mjs`), js.replace("from './gitCopy'", "from './gitCopy.mjs'"))
+  writeFileSync(join(dir, `${name}.mjs`), js.replace("from './gitCopy'", "from './gitCopy.mjs'").replace("from '@/api/client'", "from './client.mjs'"))
 }
-const { GIT_REASON_TEXT, gitReasonText, headLabel, mergeStoppedText, operationTitle, operationWaitsText } = await import(pathToFileURL(join(dir, 'gitCopy.mjs')).href)
-const { readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, unreachedGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
+const { GIT_REASON_TEXT, MAY_HAVE_RUN_TEXT, gitReasonText, headLabel, mergeStoppedText, operationTitle, operationWaitsText } = await import(pathToFileURL(join(dir, 'gitCopy.mjs')).href)
+const { ApiError } = await import(pathToFileURL(join(dir, 'client.mjs')).href)
+const { readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, mayHaveRun, unansweredGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
 rmSync(dir, { recursive: true, force: true })
 
 let failures = 0
@@ -133,8 +136,32 @@ const MOVED = 'b'.repeat(40)
   check(plain?.text === "Couldn't push" && plain.detail === 'exit status 128', 'a failure without output shows the error')
 
   check(gitRefusedNotice({ failed: "Couldn't stage a.txt." }, 'Git is busy.').text === "Couldn't stage a.txt. Git is busy.", 'a refusal joins its sentences once')
-  check(gitErrorNotice({ failed: 'Commit failed' }, new Error('network down')).detail === 'network down', 'a request that failed shows its error')
-  check(unreachedGitRead().outcome === 'failed', 'a request that failed is a failure')
+}
+
+// Requests that failed without a result.
+{
+  const unknown = [new TypeError('Failed to fetch'), new SyntaxError('Unexpected end of JSON input'), ...[500, 502, 504].map((status) => new ApiError('x', status, null)), undefined]
+  for (const err of unknown) {
+    const name = err instanceof ApiError ? err.status : err?.name
+    check(mayHaveRun(err), `a request that failed by ${name} may have run`)
+    const pull = unansweredGitRead('pull', err)
+    check(pull.outcome === 'failed' && pull.reloadFiles && pull.headMoved, `a pull that failed by ${name} may have moved HEAD and rewritten files`)
+    const notice = gitErrorNotice({ failed: "Couldn't pull" }, err)
+    check(notice.text === `Couldn't pull. ${MAY_HAVE_RUN_TEXT}` && notice.detail === (err?.message || undefined), `a pull that failed by ${name} says it may have run, with the error beneath`)
+  }
+  for (const status of [400, 401, 403, 404, 409, 413]) {
+    const err = new ApiError('turned down', status, { error: 'turned down' })
+    check(!mayHaveRun(err), `a request turned down by a ${status} never ran`)
+    const pull = unansweredGitRead('pull', err)
+    check(pull.outcome === 'failed' && !pull.reloadFiles && !pull.headMoved, `a pull turned down by a ${status} did nothing`)
+    const notice = gitErrorNotice({ failed: "Couldn't pull" }, err)
+    check(notice.text === "Couldn't pull" && notice.detail === 'turned down', `a pull turned down by a ${status} says why, and not that it may have run`)
+  }
+  const lost = new TypeError('Failed to fetch')
+  for (const [action, files, head] of [['discard', true, false], ['commit', false, true], ['checkout', true, true], ['stage', false, false], ['push', false, false], ['fetch', false, false]]) {
+    const read = unansweredGitRead(action, lost)
+    check(read.reloadFiles === files && read.headMoved === head, `a ${action} whose answer was lost does no more than a ${action} can`)
+  }
 }
 
 // The sentences.

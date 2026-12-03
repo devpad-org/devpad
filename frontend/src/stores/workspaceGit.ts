@@ -12,14 +12,15 @@ import {
 } from '@/api/git'
 import { projectApi, type CheckoutResult } from '@/api/projects'
 import { useFileWatcher } from '@/composables/useFileWatcher'
-import { GIT_REASON_TEXT, gitReasonText } from '@/utils/gitCopy'
+import { GIT_REASON_TEXT, MAY_HAVE_RUN_TEXT, gitReasonText } from '@/utils/gitCopy'
 import {
   HEAD_ACTIONS,
   gitErrorNotice,
   gitNoticeFor,
   gitRefusedNotice,
+  mayHaveRun,
   readGitResult,
-  unreachedGitRead,
+  unansweredGitRead,
   type GitNotice,
   type GitRead,
   type GitWords,
@@ -29,6 +30,9 @@ import {
 const NOTICE_MS = 5000
 // How long the repo stays quiet before status is read again.
 const REFRESH_DEBOUNCE_MS = 1000
+// How long until status is read again to see whether an action whose answer
+// was lost has ended.
+const UNANSWERED_RETRY_MS = 3000
 
 // An action this browser is running.
 export interface GitRun {
@@ -57,6 +61,19 @@ export interface FilesRewrite {
   // When the action began, by performance.now(): the user agreed to lose
   // the unsaved changes there were then, and none they have made since.
   since: number
+  // Whether it ran isn't known, so no unsaved changes are given up for it.
+  uncertain?: boolean
+}
+
+// An action whose request failed with no result, which git may have run, or
+// be running still.
+interface Unanswered {
+  workspaceId: number
+  // What it may have rewritten, or null when it rewrites nothing.
+  rewrite: FilesRewrite | null
+  headMoved: boolean
+  // The IDE was told once, while status couldn't be read.
+  told: boolean
 }
 
 // What an action came to.
@@ -126,6 +143,8 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   // A refresh was put off by an action that moves HEAD running here, and no
   // read has begun since.
   let refreshOwed = false
+  // Told to the rest of the IDE once status shows the repo is free.
+  let unanswered: Unanswered | null = null
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let noticeTimer: ReturnType<typeof setTimeout> | null = null
   let hostKeyAnswer: ((trusted: boolean) => void) | null = null
@@ -133,8 +152,8 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   // Pinia makes the store inside whichever component first asks for it, and
   // the watcher must not close with that component.
   const watcher = useFileWatcher(() => workspaceId.value, { closeOnUnmount: false })
-  watcher.onEvent(scheduleRefresh)
-  watcher.onResync(scheduleRefresh)
+  watcher.onEvent(() => scheduleRefresh())
+  watcher.onResync(() => scheduleRefresh())
 
   // Binds the store to a workspace, or with 0 to none, dropping everything
   // it knew of the last one.
@@ -148,6 +167,9 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     loading.value = false
     runs.value = []
     refreshOwed = false
+    // The editor keeps its files while the workspace is down, so what an
+    // action there may have done still matters once it's back.
+    if (id && unanswered?.workspaceId !== id) unanswered = null
     clearRefreshTimer()
     dismissNotice()
     answerHostKey(false)
@@ -192,22 +214,75 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
       if (seq !== statusSeq) return
       status.value = next
       error.value = ''
+      settleUnanswered(next)
     } catch (e) {
       if (seq !== statusSeq) return
       error.value = e instanceof Error ? e.message : 'Failed to load git status'
+      settleUnanswered(null)
     } finally {
       if (seq === statusSeq) loading.value = false
     }
   }
 
-  function scheduleRefresh() {
+  function scheduleRefresh(delay = REFRESH_DEBOUNCE_MS) {
     clearRefreshTimer()
-    refreshTimer = setTimeout(() => void refresh(), REFRESH_DEBOUNCE_MS)
+    refreshTimer = setTimeout(() => void refresh(), delay)
   }
 
   function clearRefreshTimer() {
     if (refreshTimer) clearTimeout(refreshTimer)
     refreshTimer = null
+  }
+
+  // Tells the rest of the IDE what an action rewrote, and whether HEAD may
+  // have moved. One that surely rewrote files reloads all that an earlier
+  // one whose answer was lost could have.
+  function tell(rewritten: FilesRewrite | null, headMoved: boolean) {
+    if (rewritten) {
+      rewrite.value = rewritten
+      if (unanswered && !rewritten.files && !rewritten.uncertain) unanswered.rewrite = null
+    }
+    if (headMoved) headRevision.value++
+  }
+
+  // Notes an action that failed with no result, which the rest of the IDE is
+  // told of once status shows the repo is free: until then git may still be
+  // rewriting files.
+  function noteUnanswered(id: number, files: readonly string[] | undefined, since: number, read: GitRead) {
+    if (!id || (!read.reloadFiles && !read.headMoved)) return
+    if (workspaceId.value && workspaceId.value !== id) return
+    const last = unanswered?.workspaceId === id ? unanswered : null
+    let next: FilesRewrite | null = read.reloadFiles ? { files, since, uncertain: true } : null
+    if (next && last?.rewrite) {
+      next = {
+        files: next.files && last.rewrite.files && [...last.rewrite.files, ...next.files],
+        since: Math.min(since, last.rewrite.since),
+        uncertain: true,
+      }
+    }
+    unanswered = {
+      workspaceId: id,
+      rewrite: next ?? last?.rewrite ?? null,
+      headMoved: read.headMoved || !!last?.headMoved,
+      told: false,
+    }
+    scheduleRefresh()
+  }
+
+  // Tells the rest of the IDE of an action whose result was lost, once
+  // status, just read, shows none of devpad's actions holds the repo. While
+  // one does, status is read again in a moment. So it is where it couldn't
+  // be read, but the IDE is told then too, so that open files it can't read
+  // either say so.
+  function settleUnanswered(read: GitStatus | null) {
+    const lost = unanswered
+    if (!lost) return
+    const over = !!read && (!read.busy || !!read.busy.terminal)
+    if (over) unanswered = null
+    else scheduleRefresh(UNANSWERED_RETRY_MS)
+    if (!over && (read || lost.told)) return
+    lost.told = true
+    tell(lost.rewrite && { ...lost.rewrite }, lost.headMoved)
   }
 
   // Why action can't run now, or '' when it can: an action running here
@@ -278,11 +353,11 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
 
   // Runs a git action in the bound workspace, says what it came to in the
   // notice, and tells the rest of the IDE: open files reload when it
-  // rewrote them, and views of history when HEAD moved. Status is read
-  // again before it resolves, so a next action sees the state this one
-  // left. An action status says can't run is refused here, with the reason.
-  // One that ends after the store is bound to another workspace tells its
-  // caller nothing (unboundResult).
+  // rewrote them, and views of history when HEAD moved, or once it's over
+  // where it failed with no result. Status is read again before it resolves,
+  // so a next action sees the state this one left. An action status says
+  // can't run is refused here, with the reason. One that ends after the store
+  // is bound to another workspace tells its caller nothing (unboundResult).
   function run(action: GitAction, opts: GitActionOptions, words: GitWords, ro: GitRunOptions = {}): Promise<GitRunResult> {
     return runSince(performance.now(), action, opts, words, ro)
   }
@@ -309,6 +384,9 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     let read: GitRead
     let note: GitNotice | null
     let prompt: GitSshHostKey | null = null
+    // A discard rewrites only the files it names, and an editor open on any
+    // other file keeps its unsaved changes.
+    const files = action === 'discard' && opts.files?.length ? [...opts.files] : undefined
     try {
       try {
         result = await gitApi.action(id, action, opts)
@@ -316,17 +394,13 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
         note = gitNoticeFor(read, result, words)
         prompt = result.sshHostKey ?? null
       } catch (e) {
-        read = unreachedGitRead()
+        read = unansweredGitRead(action, e)
         note = gitErrorNotice(words, e)
         prompt = gitSshHostKeyFromError(e)
+        noteUnanswered(id, files, since, read)
       }
       if (gen !== generation) return unboundResult()
-      if (read.reloadFiles) {
-        // A discard rewrites only the files it names, and an editor open
-        // on any other file keeps its unsaved changes.
-        rewrite.value = { files: action === 'discard' && opts.files?.length ? [...opts.files] : undefined, since }
-      }
-      if (read.headMoved) headRevision.value++
+      if (result) tell(read.reloadFiles ? { files, since } : null, read.headMoved)
       // A fetch or push that ends while a rebase runs leaves status to it.
       await (HEAD_ACTIONS.has(action) ? readStatus() : refresh())
     } finally {
@@ -350,16 +424,19 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   async function checkoutProjectBranch(projectId: number, branch: string, key = 'project-checkout'): Promise<CheckoutResult> {
     const why = whyNot('checkout')
     if (why) throw new Error(why)
+    const id = workspaceId.value
     const gen = generation
     const since = performance.now()
     const release = begin({ action: 'checkout', key })
     try {
       const res = await projectApi.checkoutBranch(projectId, branch)
-      if (gen === generation) {
-        rewrite.value = { since }
-        headRevision.value++
-      }
+      if (gen === generation) tell({ since }, true)
       return res
+    } catch (e) {
+      if (!mayHaveRun(e)) throw e
+      noteUnanswered(id, undefined, since, unansweredGitRead('checkout', e))
+      const message = e instanceof Error && e.message ? `: ${e.message}` : ''
+      throw new Error(`Couldn't switch to ${branch}${message}. ${MAY_HAVE_RUN_TEXT}`)
     } finally {
       if (gen === generation) await readStatus()
       release()

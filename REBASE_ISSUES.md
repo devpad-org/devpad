@@ -47,7 +47,9 @@ function.
 | [20](#20-the-pickers-merge-can-run-on-another-branch) | The picker's Merge can run on another branch | Nit | Read | 3 | Resolved |
 | [21](#21-hand-off-acts-on-what-it-read-when-it-opened) | Hand off acts on what it read when it opened | Nit | Reproduced | 3 | Resolved |
 | [22](#22-reloading-closes-every-file-it-cant-read) | Reloading closes every file it can't read | Nit | Reproduced | 3 | Resolved |
-| [23](#23-a-connection-that-drops-during-an-action-leaves-files-stale) | A connection that drops during an action leaves files stale | Important | Reproduced | 3 | Open |
+| [23](#23-a-connection-that-drops-during-an-action-leaves-files-stale) | A connection that drops during an action leaves files stale | Important | Reproduced | 3 | Resolved |
+| [24](#24-a-connection-that-drops-kills-git-part-way) | A connection that drops kills git part-way | Important | Reproduced | 3 | Open |
+| [25](#25-a-switch-whose-post-checkout-hook-fails-leaves-files-stale) | A switch whose post-checkout hook fails leaves files stale | Nit | Reproduced | 3 | Open |
 
 ## Suggested sessions
 
@@ -62,7 +64,8 @@ together: both come from `refresh` returning early while a HEAD action runs.
 5, 6 and 7 are the checks around one action, in `ProjectBranchActions.vue`.
 
 **Session 3, found while fixing 4–7: 17–20, 21, found while fixing 17, 22,
-found while fixing 19, and 23, found while fixing 22.** All are in develop too.
+found while fixing 19, 23, found while fixing 22, and 24 and 25, found while
+fixing 23.** All are in develop too.
 Fix 17 and 18 together: both are in `handoff`, in `HandoffModal.vue`.
 
 Fix 1–10 before merging. 1–8 can fail, mislead or lose work, and 9 and 10
@@ -822,7 +825,7 @@ editor, as in 4.
 
 ## 23. A connection that drops during an action leaves files stale
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `frontend/src/utils/gitResult.ts` (`unreachedGitRead`),
 `frontend/src/stores/workspaceGit.ts` (`runSince`, `checkoutProjectBranch`)
@@ -841,5 +844,81 @@ what the pull did to it.
 as one that may have run: reload files and bump `headRevision`, as for an action
 that did. `checkoutProjectBranch` needs the same where it throws. With 22 fixed, a
 file that can't be read for the same reason stays and says so.
+
+**Resolution:** Fixed in "Reload open files where git's answer was lost, once it's
+done". The scenario was reproduced first, as in 22, by a dropped connection, a
+proxy's 504, devpad's 500 and an answer cut short, for a pull and, where 23 had only
+been read, the switch to a project branch. What may have run is decided as suggested
+(`mayHaveRun`), but two things are done otherwise.
+
+Reloading as the request fails isn't enough, since git may still be running. With the
+agent in `devpad-workspace:latest`, a pull whose connection was dropped as it merged
+went on for three seconds and then moved HEAD, and one dropped as it fetched held the
+repo until the fetch ended: killing `git pull` leaves the git it started. Status says
+`busy` throughout, so the store waits until status, read every 3 seconds and as files
+change, shows no devpad action holds the repo. If status can't be read, files are
+reloaded at once too, so that those that can't be read say so, as in 22, and again
+once it can. Work for a workspace that stops meanwhile is kept until it's back, as its
+open files are.
+
+And nothing unsaved is given up for an action that may never have run, though the user
+agreed to lose it for one that did: an edited file keeps its edits, marked as in 19 if
+disk no longer holds what they were made on (`FilesRewrite.uncertain`). An action that
+then ends with a result, and reloads every file, loses them as ever.
+
+The notice, and the error of a switch to a project branch, now say it may have run all
+the same. One case is not covered: a request devpad hasn't yet sent on to the agent
+when the connection drops without devpad noticing, as status then shows the repo free.
+That is moments for an action, but for a switch to a project branch it is as long as
+its bundle takes to make.
+
+Checked in that browser, before and after: those, a 4xx, edits the user agreed to
+lose, git ending later, with and without a file event, typing meanwhile, a file gone
+part-way, a terminal's git, the connection coming back, a discard, two at once, a
+commit, a push, the next action, and the workspace stopping or the IDE moving to
+another; and all of 19's and 22's, which are unchanged. Test: the new cases of
+`npm run check-git-results` cover what may have run and what is then told; no test
+covers the store or the editor, as in 4.
+
+## 24. A connection that drops kills git part-way
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git.go` (`handleGitAction`, `gitCommandIn`),
+`internal/workspace/git_handler.go` (`HandleGitAction`)
+
+Found while fixing 23, and reproduced with the agent in `devpad-workspace:latest`. An
+action runs under its request's context, so once the connection drops, the agent
+kills git where it stands. 1's resolution mentions the same of one that times out.
+
+**Scenario:** a checkout is updating files when the browser's connection drops. Git is
+killed: some files are the new branch's, HEAD is still the old one, and
+`.git/index.lock` is left, so every later action fails with git's "Unable to create
+index.lock" until it is removed in a terminal.
+
+**Fix:** have the agent run the actions that write the repo to their end, under their
+own timeout, whatever becomes of the request (`context.WithoutCancel`), and the host
+likewise. At a timeout, interrupt git before killing it, which lets it remove its lock.
+
+**Resolution:** —
+
+## 25. A switch whose post-checkout hook fails leaves files stale
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/repo_checkout.go` (`handleRepoCheckout`),
+`frontend/src/stores/workspaceGit.ts` (`checkoutProjectBranch`)
+
+Found while fixing 23, and reproduced with the agent in `devpad-workspace:latest`.
+`git switch` exits with its post-checkout hook's status once it has switched, and the
+agent answers any failure of it with a 409, which 23 takes to have done nothing. The
+checkout action reads what it did from the repo, so it isn't affected.
+
+**Scenario:** a repo uses Git LFS, whose hook fails where `git-lfs` isn't installed.
+Switching to a project branch says it failed, but the branch is checked out, and open
+files show the old one's.
+
+**Fix:** after `git switch` fails, read HEAD, and answer as for a switch that worked,
+with the hook's output, if it is the branch asked for.
 
 **Resolution:** —
