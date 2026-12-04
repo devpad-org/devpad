@@ -196,6 +196,8 @@ export interface ChatMessage {
   thinking_state?: unknown
   tool_calls?: ToolCall[]
   tool_call_id?: string
+  // Whether a tool's result is a failure.
+  is_error?: boolean
   // Images the user attached, or a tool returned.
   images?: ChatImage[]
 }
@@ -396,6 +398,7 @@ function messagesToTurns(messages: ChatMessage[]): TurnDTO[] {
             toolCallId: msg.tool_call_id ?? '',
             name: '',
             content: msg.content,
+            isError: msg.is_error || undefined,
             images: msg.images?.length ? msg.images : undefined,
           },
         }],
@@ -471,6 +474,7 @@ function turnsToMessages(turns: TurnDTO[]): ChatMessage[] {
             content: part.toolResult.content,
             tool_call_id: part.toolResult.toolCallId,
           }
+          if (part.toolResult.isError) msg.is_error = true
           if (part.toolResult.images?.length) msg.images = part.toolResult.images
           messages.push(msg)
         }

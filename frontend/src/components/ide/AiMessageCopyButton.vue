@@ -60,12 +60,12 @@ async function copyMarkdown(): Promise<void> {
   >
     <svg
       v-if="copied"
-      width="12"
-      height="12"
+      width="13"
+      height="13"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      stroke-width="2.5"
+      stroke-width="2.25"
       stroke-linecap="round"
       stroke-linejoin="round"
     >
@@ -73,12 +73,12 @@ async function copyMarkdown(): Promise<void> {
     </svg>
     <svg
       v-else-if="failed"
-      width="12"
-      height="12"
+      width="13"
+      height="13"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      stroke-width="2.5"
+      stroke-width="2.25"
       stroke-linecap="round"
       stroke-linejoin="round"
     >
@@ -87,12 +87,12 @@ async function copyMarkdown(): Promise<void> {
     </svg>
     <svg
       v-else
-      width="12"
-      height="12"
+      width="13"
+      height="13"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      stroke-width="2"
+      stroke-width="1.75"
       stroke-linecap="round"
       stroke-linejoin="round"
     >
@@ -101,3 +101,38 @@ async function copyMarkdown(): Promise<void> {
     </svg>
   </button>
 </template>
+
+<style scoped>
+.msg-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: var(--radius-md);
+  color: var(--text-tertiary);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.msg-copy-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.msg-copy-btn.copied {
+  color: var(--success);
+}
+
+.msg-copy-btn.failed {
+  color: var(--error);
+}
+
+/* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts. */
+@media (max-width: 768px), (pointer: coarse) and (max-height: 500px) {
+  .msg-copy-btn {
+    width: 32px;
+    height: 32px;
+  }
+}
+</style>
