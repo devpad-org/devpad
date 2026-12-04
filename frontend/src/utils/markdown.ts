@@ -117,5 +117,8 @@ function finish(fragment: DocumentFragment, literal: boolean): string {
 export function renderMarkdown(content: string, literalHtml = false): string {
   const withEmoji = content.replace(/:[a-z_]+:/g, (m) => emojiMap[m] || m)
   const raw = (literalHtml ? literal : marked).parse(withEmoji) as string
-  return finish(DOMPurify.sanitize(raw, PURIFY_CONFIG), literalHtml)
+  // DOMPurify gives no fragment only when it could not parse the markup at
+  // all, and then nothing it was given is shown.
+  const fragment = DOMPurify.sanitize(raw, PURIFY_CONFIG)
+  return fragment ? finish(fragment, literalHtml) : ''
 }
