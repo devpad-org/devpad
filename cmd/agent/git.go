@@ -203,8 +203,9 @@ type gitOperation struct {
 	Total int `json:"total,omitempty"`
 	// Paused is set when a rebase waits with no commit half-applied: at an
 	// edit or break step of an interactive one, after an exec that failed,
-	// before a commit it couldn't start on, or once the one it stopped at
-	// has been committed by hand. Git's skip would leave no commit out.
+	// before a commit it couldn't start on or was stopped part-way through,
+	// or once the one it stopped at has been committed by hand. Git's skip
+	// would leave no commit out.
 	Paused bool `json:"paused,omitempty"`
 	// CommitFirst is set when git won't commit what's staged as a rebase
 	// goes on, and refuses to go on until it has been committed: at a break
@@ -277,8 +278,9 @@ func gitOperationInProgress(ctx context.Context) *gitOperation {
 // gitOperation's Paused and CommitFirst.
 //
 // Git keeps the message of the step it stopped at in message, and needs it
-// to commit what's staged. A break, a failed exec, and a step it couldn't
-// start on, such as one an untracked file is in the way of, have none. From
+// to commit what's staged. A break, a failed exec, a step it couldn't start
+// on, such as one an untracked file is in the way of, and one it was stopped
+// part-way through (rescheduleStoppedStep) have none. From
 // when a step starts to change the index until it is committed, by git or by
 // hand, its message is in MERGE_MSG too, whether or not it conflicts: only
 // what is half-applied has both. At an edit the commit is already made, and
@@ -318,6 +320,123 @@ func headMovedInApply(ctx context.Context, dir string) bool {
 	}
 	head, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
 	return err == nil && strings.TrimSpace(head) != strings.TrimSpace(string(before))
+}
+
+// rescheduledSteps are the steps of a rebase that git puts back at the head
+// of its todo list when it can't start one, as where an untracked file is in
+// a commit's way: those that replay a commit, or move HEAD or a ref. Git
+// doesn't run an exec that failed again unless told to, and a break has
+// nothing to do again.
+var rescheduledSteps = map[string]bool{
+	"pick": true, "p": true,
+	"reword": true, "r": true,
+	"edit": true, "e": true,
+	"fixup": true, "f": true,
+	"squash": true, "s": true,
+	"merge": true, "m": true,
+	"reset": true, "t": true,
+	"label": true, "l": true,
+	"update-ref": true, "u": true,
+}
+
+// rescheduleStoppedStep puts the step that a rebase in the workspace repo
+// was stopped part-way through back at the head of its todo list, as git
+// does with a step it couldn't start on, so that Continue replays it. Git
+// moves each step to done as it begins it. Where it stops at one, it leaves
+// the step's message, as at a conflict or an edit, or puts it back, and a
+// break or an exec has nothing more to do. Git stopped by a signal, as where
+// devpad stops it at an action's timeout or as the workspace stops, or as
+// ctrl-C does in a terminal, leaves the step done with no message, and git's
+// own Continue goes on to the next one, leaving out the commit it was
+// replaying.
+//
+// Git removes REBASE_HEAD as it begins each step, and names in it the commit
+// of a step it stops at or puts back, as this does too, so a step put back
+// once is left as it is, and so is a todo list edited since. A commit git had
+// made before it was stopped, as in its post-commit hook, is replayed on
+// itself, which leaves nothing out: a rebase drops it as already applied, and
+// an interactive one stops at it as empty. Git mustn't be running in the repo.
+func rescheduleStoppedStep(ctx context.Context) error {
+	out, err := gitOutput(ctx, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		// No repo has no rebase.
+		return nil
+	}
+	dir := filepath.Join(strings.TrimSpace(out), "rebase-merge")
+	if _, err := os.Stat(filepath.Join(dir, "message")); err == nil {
+		return nil
+	}
+	done, err := os.ReadFile(filepath.Join(dir, "done"))
+	if err != nil {
+		// No rebase on the merge backend, or none that has begun a step.
+		return nil
+	}
+	lines := strings.Split(strings.TrimRight(string(done), "\n"), "\n")
+	step := lines[len(lines)-1]
+	fields := strings.Fields(step)
+	if len(fields) == 0 || !rescheduledSteps[fields[0]] {
+		return nil
+	}
+	todoPath := filepath.Join(dir, "git-rebase-todo")
+	todo, err := os.ReadFile(todoPath)
+	if err != nil {
+		return fmt.Errorf("reading the rebase's todo list: %w", err)
+	}
+	if next, _, _ := strings.Cut(string(todo), "\n"); strings.TrimSpace(next) == strings.TrimSpace(step) {
+		return nil
+	}
+	var exitErr *exec.ExitError
+	switch err := gitExec(ctx, "rev-parse", "--verify", "--quiet", "REBASE_HEAD"); {
+	case err == nil:
+		return nil
+	case !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || ctx.Err() != nil:
+		return fmt.Errorf("reading REBASE_HEAD: %w", err)
+	}
+
+	// Written beside it and renamed over it, as git writes it, so that it is
+	// never read half written.
+	info, err := os.Stat(todoPath)
+	if err != nil {
+		return fmt.Errorf("reading the rebase's todo list: %w", err)
+	}
+	next := todoPath + ".devpad"
+	if err := os.WriteFile(next, append([]byte(step+"\n"), todo...), info.Mode().Perm()); err != nil {
+		return fmt.Errorf("putting %q back in the rebase's todo list: %w", step, err)
+	}
+	if err := os.Rename(next, todoPath); err != nil {
+		_ = os.Remove(next)
+		return fmt.Errorf("putting %q back in the rebase's todo list: %w", step, err)
+	}
+	// Named once the step is back, which is enough by itself to leave it be.
+	if commit := stepCommit(fields); commit != "" {
+		if err := gitExec(ctx, "update-ref", "REBASE_HEAD", commit); err != nil {
+			return fmt.Errorf("naming %s in REBASE_HEAD: %w", commit, err)
+		}
+	}
+	return nil
+}
+
+// stepCommit is the commit that a step of a rebase's todo list, split into
+// fields, replays, or "" where it names none, or none as git writes one: a
+// commit ID in hex, which update-ref can't take for an option. A fixup may
+// have -C or -c before it, and a merge names one only after them.
+func stepCommit(fields []string) string {
+	args := fields[1:]
+	switch fields[0] {
+	case "fixup", "f", "merge", "m":
+		if len(args) > 0 && (args[0] == "-C" || args[0] == "-c") {
+			args = args[1:]
+		} else if fields[0] == "merge" || fields[0] == "m" {
+			// A merge commit made anew, from no other.
+			return ""
+		}
+	case "reset", "t", "label", "l", "update-ref", "u":
+		return ""
+	}
+	if len(args) == 0 || validateGitCommitHash(args[0]) != nil {
+		return ""
+	}
+	return args[0]
 }
 
 // sequencerKind reads what a cherry-pick or revert of several commits still
@@ -1621,10 +1740,15 @@ func rebaseRewritesPublished(ctx context.Context, onto string) bool {
 // actionRebaseContinue commits the stopped commit as the user resolved it,
 // with its own message (GIT_EDITOR is true), and replays the rest. The apply
 // backend won't go on from a commit made by hand with nothing more staged,
-// and skipping is git's only way past it, which then leaves nothing out.
+// and skipping is git's only way past it, which then leaves nothing out. A
+// step git was stopped part-way through, as by ctrl-C in a terminal, is put
+// back first, or git would go on without it.
 func actionRebaseContinue(ctx context.Context, _ gitActionRequest) (string, error) {
 	if op := gitOperationInProgress(ctx); op != nil && op.apply && op.Paused && nothingToLose(ctx) {
 		return gitOutput(ctx, "rebase", "--skip")
+	}
+	if err := rescheduleStoppedStep(ctx); err != nil {
+		return "", err
 	}
 	return gitOutput(ctx, "rebase", "--continue")
 }

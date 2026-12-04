@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -99,6 +100,16 @@ type repoSnapshot struct {
 var checkoutActions = map[string]bool{
 	"checkout":     true,
 	"checkout-new": true,
+}
+
+// rebaseActions replay a rebase's steps, as a pull does where it rebases, so
+// git stopped part-way through one may have left a step out of what Continue
+// replays (rescheduleStoppedStep).
+var rebaseActions = map[string]bool{
+	"rebase":          true,
+	"rebase-continue": true,
+	"rebase-skip":     true,
+	"pull":            true,
 }
 
 // indexActions write only the index, or the files they name: none moves
@@ -201,6 +212,14 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	// spent, and what it left behind still has to be read.
 	ctx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
 	defer cancelRead()
+	if err != nil && rebaseActions[req.Action] {
+		// Git that fails by itself leaves no step part-way, so this puts one
+		// back only where git was stopped. Where it can't, Continue tries
+		// again.
+		if err := rescheduleStoppedStep(ctx); err != nil {
+			log.Printf("git %s: %v", req.Action, err)
+		}
+	}
 	after := before
 	if !indexActions[req.Action] {
 		after = readRepoSnapshot(ctx, gitOperationInProgress(ctx))

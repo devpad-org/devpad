@@ -55,7 +55,8 @@ function.
 | [28](#28-a-switch-a-filter-fails-part-way-leaves-files-stale) | A switch a filter fails part-way leaves files stale | Nit | Reproduced | 3 | Resolved |
 | [29](#29-a-checkout-whose-post-checkout-hook-fails-says-it-didnt-switch) | A checkout whose post-checkout hook fails says it didn't switch | Nit | Reproduced | 3 | Resolved |
 | [30](#30-a-stop-whose-connection-drops-leaves-the-workspace-shown-as-running) | A stop whose connection drops leaves the workspace shown as running | Nit | Read | 3 | Resolved |
-| [31](#31-a-rebase-stopped-part-way-drops-the-commit-it-was-replaying) | A rebase stopped part-way drops the commit it was replaying | Important | Reproduced | 3 | Open |
+| [31](#31-a-rebase-stopped-part-way-drops-the-commit-it-was-replaying) | A rebase stopped part-way drops the commit it was replaying | Important | Reproduced | 3 | Resolved |
+| [32](#32-the-card-says-to-commit-what-a-stopped-rebase-half-wrote) | The card says to commit what a stopped rebase half wrote | Nit | Read | 3 | Open |
 
 ## Suggested sessions
 
@@ -72,8 +73,8 @@ together: both come from `refresh` returning early while a HEAD action runs.
 **Session 3, found while fixing 4–7: 17–20, 21, found while fixing 17, 22,
 found while fixing 19, 23, found while fixing 22, 24 and 25, found while
 fixing 23, 26 and 27, found while fixing 24, 28 and 29, found while fixing
-25, 30, found while fixing 26, and 31, found while fixing 27.** All but 31 are
-in develop too; 31 is the rebase's own.
+25, 30, found while fixing 26, 31, found while fixing 27, and 32, found while
+fixing 31.** All but 31 and 32 are in develop too; they are the rebase's own.
 Fix 17 and 18 together: both are in `handoff`, in `HandoffModal.vue`.
 
 Fix 1–10 and 31 before merging. 1–8 and 31 can fail, mislead or lose work, and
@@ -1239,7 +1240,7 @@ running devpad.
 
 ## 31. A rebase stopped part-way drops the commit it was replaying
 
-**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Important · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git_result.go` (`runGitAction`), `cmd/agent/git.go`
 (`rebaseStop`), `cmd/agent/shutdown.go` (`stopAgent`)
@@ -1261,5 +1262,67 @@ the head of `git-rebase-todo`, so that Continue replays it, as git reschedules a
 couldn't start on; or abort the rebase, which writes the files again. A rebase stopped
 in a terminal, as by ctrl-C, leaves the same state, so status may need to tell it from a
 break too: the last line of `done` is a pick, not a break or exec.
+
+**Resolution:** Fixed in "Replay the commit a rebase was stopped part-way through", as
+suggested, by putting the step back, and at Continue as well, for a rebase stopped in a
+terminal. The scenario was reproduced first with git alone, in git 2.39 and in
+`devpad-workspace:latest`: a rebase whose filter was stopped at commit 3 of 4 left that
+pick at the end of `done`, `git-rebase-todo` starting at commit 4, and no `message` or
+`REBASE_HEAD`, and `git rebase --continue` finished without commit 3.
+
+Where git fails a rebase, a continue, a skip or a pull (`rebaseActions`), and the last
+step in `done` replays a commit or moves HEAD or a ref, with no `message` and no
+`REBASE_HEAD`, and isn't already at the head of `git-rebase-todo`, the agent puts it back
+there and names its commit in `REBASE_HEAD` (`rescheduleStoppedStep`): what git 2.47
+leaves for a step it couldn't start on. So Continue replays it, and so does
+`git rebase --continue` in a terminal. Devpad's Continue puts it back first too, for a
+rebase stopped by ctrl-C, or by the workspace stopping as it ran in a terminal, where
+git's own Continue still leaves it out, which the docs now say. Steps git stopped at or
+put back itself are left alone: they have a `message` or `REBASE_HEAD` (2.39 leaves both
+for a step it puts back, and repeats the step before it at the end of `done`), and
+`REBASE_HEAD` keeps a step the user has dropped from the todo list since from coming
+back. An `exec` isn't run again, as git doesn't run one that failed again unless told
+to. Status needed no change: a stopped step reads as paused with nothing to resolve,
+before it's put back and after, as a step git couldn't start on does, and Continue does
+the right thing in both.
+
+A commit git had made before it was stopped, as in its post-commit hook, is replayed on
+itself. Checked with git alone in both gits, a rebase drops it as already applied, and
+an interactive one stops at it as empty, so nothing is lost or doubled. Once continued,
+the steps count one more (step 4 of 5), as after git's own reschedule. Files git had
+written for the stopped commit show as changes, and Continue waits until they're gone:
+the docs say to discard them, but the card says to commit them, added as 32.
+
+Tests: `TestRebaseStoppedPartWayKeepsItsCommit`, on the host and in
+`devpad-workspace:latest`, whose cases for a rebase stopped at its timeout and as the
+agent stops fail without the change where git fails, and whose case for ctrl-C in a
+terminal fails without the change to Continue; `TestRescheduleLeavesWhatGitStoppedAt`,
+for a break, a failed exec, an edit, a conflict, a step git put back and one dropped
+since, the last of which fails without the `REBASE_HEAD` check in
+`devpad-workspace:latest` (in git 2.39 its `message` keeps it); and `TestStepCommit`. It
+wasn't checked in the browser.
+
+## 32. The card says to commit what a stopped rebase half wrote
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `cmd/agent/git_guard.go` (`blockedActions`), `frontend/src/utils/gitCopy.ts`
+(`operationWaitsText`)
+
+Found while fixing 31. A rebase stopped part-way through a commit leaves the files git
+had written for it by then as changes. It's paused with `commitFirst`, as at a break, so
+Continue is refused as `dirty_worktree`, and the card says "You have uncommitted
+changes. Commit them first."
+
+**Scenario:** a rebase runs out of time at commit 3 of 4, having written a.txt. The user
+commits a.txt, as the card says, then continues: commit 3 is replayed without a.txt's
+change, which is now in a commit of the user's own, with their message. Nothing is lost,
+but the branch no longer has the commits it had. Discarding a.txt first, as the docs
+say, keeps them.
+
+**Fix:** where the step a rebase paused at is one it will replay, as one put back is,
+say to discard the changes rather than commit them. Devpad can't tell those files from
+the user's own at a break, so the agent would have to say which it is, such as with a
+field on the operation.
 
 **Resolution:** —
