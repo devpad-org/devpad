@@ -11,7 +11,7 @@ const (
 	openAIGPT6InputBudgetTokens     = 922000
 	long256KInputBudgetTokens       = 256000
 	mistralLarge4InputBudgetTokens  = 1000000
-	minimaxM3InputBudgetTokens      = 1000000
+	minimaxLongInputBudgetTokens    = 1000000
 	moonshotK3InputBudgetTokens     = 1000000
 )
 
@@ -100,8 +100,8 @@ func moonshotInputBudget(model string) int {
 }
 
 func minimaxInputBudget(model string) int {
-	if strings.Contains(model, "m3") {
-		return minimaxM3InputBudgetTokens
+	if strings.Contains(model, "m3") || strings.Contains(model, "m4") {
+		return minimaxLongInputBudgetTokens
 	}
 	return 128000
 }
@@ -129,9 +129,10 @@ func knownModelInputBudget(model string) (int, bool) {
 	case "kimi-k3",
 		"kimi-k3.1-pro":
 		return moonshotK3InputBudgetTokens, true
-	case "minimax-m3",
+	case "minimax-m4",
+		"minimax-m3",
 		"minimax-m3.1-flash":
-		return minimaxM3InputBudgetTokens, true
+		return minimaxLongInputBudgetTokens, true
 	default:
 		return 0, false
 	}
