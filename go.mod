@@ -2,7 +2,7 @@ module github.com/devpad-org/devpad
 
 go 1.26.1
 
-toolchain go1.26.11
+toolchain go1.27.4
 
 require (
 	github.com/boombuler/barcode v1.1.0

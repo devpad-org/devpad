@@ -16,7 +16,9 @@ RUN npm run build
 # ---- Stage 2: build the Go binaries ----
 # mattn/go-sqlite3 requires CGO, so we need a toolchain with a C compiler.
 # Using the trixie variant keeps glibc compatible with the runtime image.
-FROM golang:1.26-trixie AS backend
+# The image's Go ignores go.mod's toolchain line (GOTOOLCHAIN=local), so this
+# pins the same version, and the two move together.
+FROM golang:1.27.4-trixie AS backend
 WORKDIR /src
 
 ARG VERSION=dev
