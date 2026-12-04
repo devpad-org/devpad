@@ -222,7 +222,12 @@ function buildCommitGraph(commitList: GitCommit[]): CommitGraphLayout {
 
     const nextLanes = [...activeLanes]
     nextLanes[nodeLane] = ''
-    const connectorTargetLanes = new Set<number>()
+    // Lanes a connector opens below this commit, with no line coming down
+    // them from above: the connector reaches the row's bottom there, so no
+    // straight line is drawn from the middle. A lane already carrying the
+    // parent down, as where a release merge's second parent is on another
+    // branch's line, keeps its line through the row.
+    const openedLanes = new Set<number>()
 
     const parents = normalizedParents(commit)
     const connectorPaths = parents.flatMap((parent, parentIndex) => {
@@ -232,12 +237,10 @@ function buildCommitGraph(commitList: GitCommit[]): CommitGraphLayout {
           ? nodeLane
           : firstAvailableLane(nextLanes, nodeLane + 1)
         nextLanes[targetLane] = parent
+        if (targetLane !== nodeLane) openedLanes.add(targetLane)
       }
 
       if (targetLane === nodeLane) return []
-      if (parents.length > 1 && parentIndex > 0) {
-        connectorTargetLanes.add(targetLane)
-      }
       return [{
         id: `connector-${laneKey}-${parentIndex}-${targetLane}`,
         d: makeConnectorPath(nodeLane, targetLane),
@@ -249,7 +252,7 @@ function buildCommitGraph(commitList: GitCommit[]): CommitGraphLayout {
     activeLanes.splice(0, activeLanes.length, ...nextLanes)
 
     const bottomPaths = activeLanes
-      .map((hash, lane) => hash && !connectorTargetLanes.has(lane)
+      .map((hash, lane) => hash && !openedLanes.has(lane)
         ? makePath(`bottom-${laneKey}-${lane}`, lane, graphMiddle, graphRowHeight)
         : null)
       .filter((path): path is GraphPath => path !== null)
