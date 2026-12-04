@@ -21,6 +21,9 @@
 //  - a rebase that can't go on, with nothing left to resolve, says why
 //    rather than asking for Continue, and one whose Continue begins its step
 //    again says to discard what git had changed for it, not to commit it;
+//  - a rebase stopped before its first commit asks only for Abort;
+//  - a skip at a paused rebase is blocked even by an agent older than its
+//    refusal there;
 //  - a checkout, or a switch to a project branch, whose post-checkout hook
 //    failed says it switched, and shows what the hook said until it is
 //    dismissed, and a new branch's refreshes history, though HEAD's commit
@@ -46,7 +49,7 @@ for (const [name, path] of [['gitCopy', 'utils/gitCopy'], ['gitResult', 'utils/g
 }
 const { GIT_REASON_TEXT, MAY_HAVE_RUN_TEXT, gitReasonText, headLabel, mergeStoppedText, operationTitle, operationWaitsText } = await import(pathToFileURL(join(dir, 'gitCopy.mjs')).href)
 const { ApiError } = await import(pathToFileURL(join(dir, 'client.mjs')).href)
-const { readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, failedPartWay, mayHaveRun, projectCheckoutNotice, unansweredGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
+const { blockedReason, readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, failedPartWay, mayHaveRun, projectCheckoutNotice, unansweredGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
 rmSync(dir, { recursive: true, force: true })
 
 let failures = 0
@@ -281,12 +284,36 @@ const MOVED = 'b'.repeat(40)
     check(gitReasonText('dirty_worktree', { operation: { ...op, replays: false } }) === GIT_REASON_TEXT.dirty_worktree({}), 'a rebase paused at a break asks for its changes to be committed')
     check(!/[Cc]ommit/.test(operationWaitsText(op, 0)), `a rebase that begins its step again asks for no commit once nothing's changed: ${operationWaitsText(op, 0)}`)
   }
+  // Stopped as it checked out what it rebases onto: only Abort puts it right.
+  {
+    const op = { kind: 'rebase', branch: 'feature', paused: true, notBegun: true }
+    for (const [conflicts, blocked] of [[0, ''], [0, GIT_REASON_TEXT.rebase_not_begun({})], [1, GIT_REASON_TEXT.conflicts_unresolved({})]]) {
+      const text = operationWaitsText(op, conflicts, blocked)
+      check(/Abort it to put feature back/.test(text) && !/Continue|[Cc]ommit them|Resolve/.test(text), `a rebase stopped as it began asks only for Abort: ${text}`)
+    }
+    const stopped = notice('rebase', { success: false, outcome: 'stopped', output: 'error: signal', operation: op }, { failed: "Couldn't rebase feature" })
+    check(/Abort/.test(stopped?.text ?? '') && !/Continue/.test(stopped?.text ?? ''), `a rebase action that left one stopped as it began says to abort it: ${stopped?.text}`)
+    check(/Abort/.test(gitReasonText('rebase_not_begun', { operation: op }) ?? ''), 'a refusal at a rebase stopped as it began says to abort it')
+  }
   for (const kind of ['merge', 'cherry-pick', 'revert']) {
     check(operationWaitsText({ kind }, 0, GIT_REASON_TEXT.no_operation({})) === operationWaitsText({ kind }, 0), `a ${kind} doesn't wait for a rebase's Continue`)
   }
   check(headLabel({ branch: 'HEAD', operation: { kind: 'rebase', branch: 'feature' } }) === 'Rebasing feature', 'a rebase is named by its branch, not its detached HEAD')
   check(headLabel({ branch: 'main', operation: { kind: 'merge' } }) === 'main' && headLabel({ branch: 'HEAD' }) === 'Detached HEAD', 'any other branch is named as it is')
   check(gitReasonText('toString') === undefined && gitReasonText('nope') === undefined && gitReasonText(undefined) === undefined, 'an unknown reason has no sentence')
+}
+
+// What status blocks, and a skip at a paused rebase for an agent that
+// doesn't say it blocks it.
+{
+  const paused = { kind: 'rebase', step: 1, total: 2, paused: true }
+  check(blockedReason({ operation: paused }, 'rebase-skip') === 'nothing_to_skip', 'a skip at a paused rebase is blocked where status has no blocked')
+  check(blockedReason({ operation: paused, blocked: { push: 'operation_in_progress' } }, 'rebase-skip') === 'nothing_to_skip', 'a skip at a paused rebase is blocked where status doesn\'t block it')
+  check(blockedReason({ operation: paused, blocked: { 'rebase-skip': 'busy' } }, 'rebase-skip') === 'busy', 'a reason status gives stands')
+  check(blockedReason({ operation: { ...paused, paused: false }, blocked: {} }, 'rebase-skip') === undefined, 'a skip at a rebase stopped on a commit stays open')
+  check(blockedReason({ operation: { kind: 'merge', paused: true }, blocked: {} }, 'rebase-skip') === undefined, 'only a rebase is held to that')
+  check(blockedReason({ operation: paused, blocked: {} }, 'rebase-continue') === undefined, 'a paused rebase leaves Continue to status')
+  check(blockedReason({ blocked: { commit: 'conflicts_unresolved' } }, 'commit') === 'conflicts_unresolved', 'status\'s reasons are read as they are')
 }
 
 if (failures > 0) {

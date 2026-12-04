@@ -60,11 +60,11 @@ the first: 3cd03e7..8eceac0. Their line numbers are as of 8eceac0.
 | [30](#30-a-stop-whose-connection-drops-leaves-the-workspace-shown-as-running) | A stop whose connection drops leaves the workspace shown as running | Nit | Read | 3 | Resolved |
 | [31](#31-a-rebase-stopped-part-way-drops-the-commit-it-was-replaying) | A rebase stopped part-way drops the commit it was replaying | Important | Reproduced | 3 | Resolved |
 | [32](#32-the-card-says-to-commit-what-a-stopped-rebase-half-wrote) | The card says to commit what a stopped rebase half wrote | Nit | Read | 3 | Resolved |
-| [33](#33-a-rebase-stopped-before-its-first-commit-reads-as-a-break) | A rebase stopped before its first commit reads as a break | Important | Read | 4 | Open |
+| [33](#33-a-rebase-stopped-before-its-first-commit-reads-as-a-break) | A rebase stopped before its first commit reads as a break | Important | Read | 4 | Resolved |
 | [34](#34-a-slow-switch-to-a-project-branch-is-given-up-on-at-six-minutes) | A slow switch to a project branch is given up on at six minutes | Nit | Read | 4 | Open |
 | [35](#35-confirming-a-published-rebase-asks-about-unsaved-files-twice) | Confirming a published rebase asks about unsaved files twice | Nit | Read | 4 | Open |
 | [36](#36-a-switch-git-refuses-up-front-reloads-open-files) | A switch git refuses up front reloads open files | Nit | Read | 4 | Open |
-| [37](#37-skip-commit-is-open-at-a-paused-rebase-on-an-older-agent) | Skip commit is open at a paused rebase on an older agent | Nit | Read | 4 | Open |
+| [37](#37-skip-commit-is-open-at-a-paused-rebase-on-an-older-agent) | Skip commit is open at a paused rebase on an older agent | Nit | Read | 4 | Resolved |
 | [38](#38-hand-off-is-refused-on-a-branch-with-no-commits) | Hand off is refused on a branch with no commits | Nit | Read | 4 | Open |
 | [39](#39-stopping-git-drops-the-errors-of-its-signals) | Stopping git drops the errors of its signals | Nit | Read | 4 | Open |
 
@@ -1372,7 +1372,7 @@ the host and in `devpad-workspace:latest`. It wasn't checked in the browser.
 
 ## 33. A rebase stopped before its first commit reads as a break
 
-**Status:** Open · **Severity:** Important · **Evidence:** Read
+**Status:** Resolved · **Severity:** Important · **Evidence:** Read
 
 **Where:** `cmd/agent/git.go` (`rebaseStop`, `gitOperationInProgress`),
 `cmd/agent/git_guard.go` (`blockedActions`)
@@ -1399,7 +1399,36 @@ and `rebase-continue` there, or let Continue run only where HEAD is detached at
 `rebase-merge/onto`, and have the card say to abort it, which puts the branch and its
 files back.
 
-**Resolution:** —
+**Resolution:** Fixed in "Offer only Abort at a rebase stopped as it began, and no Skip at a paused one", with the first of the suggested fixes, and with
+Continue open again once HEAD is at `onto`. Reproduced first with git alone, in git 2.39 and
+in `devpad-workspace:latest`: a rebase whose filter was stopped as it checked out main left
+`rebase-merge/` with its todo list and no `done`, `msgnum` or `message`, HEAD on feature, a.txt
+as main has it, feature's own files deleted and `.gitattributes` untracked. Once those were
+discarded, `git rebase --continue` dropped both of feature's commits as already upstream, said
+it had rebased, and left feature where it was. `git rebase --abort` put feature and its tracked
+files back, and left `.gitattributes` untracked. Git doesn't leave this state by itself: where it
+can't check out onto, as with an untracked file in the way, it says so and removes
+`rebase-merge/`. Stopped in its post-checkout hook, the rebase has HEAD detached at `onto`
+already, since git moves HEAD once the files and the index are written, and Continue rebases it.
+
+`rebaseStop` now reads a rebase with no `message` and no `done`, whose HEAD isn't at `onto`, as
+`notBegun` (still `paused`, but not `commitFirst`). There `blockedActions` refuses `commit`,
+`rebase-continue` and `rebase-skip` as `rebase_not_begun`, whose sentence says to abort, and
+leaves Abort, staging and discarding open. The card says "Stopped as it began, part-way through
+checking out what it rebases onto. Abort it to put feature back.", and so does a rebase action's
+notice where it left one. A rebase whose HEAD is at `onto` reads as before, paused before its
+first step with `commitFirst`. Where `onto` or HEAD can't be read, it reads as not begun, which
+leaves only Abort. The docs say what the card does, and that untracked files the checkout added
+stay after Abort. A `git rebase -i` whose todo list is still open in an editor reads as not begun
+too now, rather than as a break (checked in both gits), but status shows it busy until git ends,
+as before.
+
+Tests: `TestRebaseStoppedAsItBeganOnlyAborts`, for a rebase stopped at its timeout and by ctrl-C
+in a terminal, which fail without the change, and for one stopped in its post-checkout hook,
+which Continue rebases; two cases in `TestBlockedActions`; `TestHostTypesKeepEveryGitField`,
+which covers the field; and `npm run check-git-results`, which checks the card's, the notice's
+and the refusal's sentences, four of whose checks fail without the change. The agent tests pass
+on the host and in `devpad-workspace:latest`. It wasn't checked in the browser.
 
 ## 34. A slow switch to a project branch is given up on at six minutes
 
@@ -1470,7 +1499,7 @@ index or a tracked file differs from before the switch.
 
 ## 37. Skip commit is open at a paused rebase on an older agent
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Read
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Read
 
 **Where:** `frontend/src/components/ide/GitOperationCard.vue` (the Skip commit button)
 
@@ -1489,7 +1518,18 @@ step with changes staged. Skip commit is open, and confirming it runs
 agent's reason only where status shows an agent that sends it: `keepsPublished` came
 later, in aff6273.
 
-**Resolution:** —
+**Resolution:** Fixed in "Offer only Abort at a rebase stopped as it began, and no Skip at a paused one", with neither of the suggested fixes as such: the store
+refuses the skip for an older agent, rather than the card. Its `whyBlocked` reads what status
+blocks through `blockedReason` (`frontend/src/utils/gitResult.ts`), which gives `nothing_to_skip`
+for `rebase-skip` where the operation is a paused rebase and status gives no reason for it. An
+agent since 71cddf2 always gives one there, `nothing_to_skip`, `busy` or, since 33,
+`rebase_not_begun`, so this changes only what an older agent's status says, and needs no check of
+the agent's version. Since `can`, `whyNot` and `run` all read `whyBlocked`, Skip commit is greyed
+out with the agent's own sentence, and a Skip dialog left open as a terminal moves the rebase on
+to an `edit`, as in 13, is refused too. The docs already say Skip commit is greyed out there.
+
+Tests: `npm run check-git-results` checks `blockedReason`, two of whose checks fail without the
+fallback. It wasn't checked in the browser or against an older agent.
 
 ## 38. Hand off is refused on a branch with no commits
 

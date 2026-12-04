@@ -44,6 +44,7 @@ const (
 	reasonConflictMarkers     = "conflict_markers"
 	reasonUnstagedChanges     = "unstaged_changes"
 	reasonNothingToSkip       = "nothing_to_skip"
+	reasonRebaseNotBegun      = "rebase_not_begun"
 	reasonNothingToCommit     = "nothing_to_commit"
 	reasonDirtyWorktree       = "dirty_worktree"
 	reasonOtherBranch         = "other_branch"
@@ -163,7 +164,7 @@ func currentGitBusy() *gitBusy {
 // longGitSubcommands are the git commands that run long enough, or wait on
 // an editor long enough, for devpad's actions to trip over them: a
 // `git rebase -i` whose todo list is still open looks to status just like a
-// rebase stopped on a conflict.
+// rebase stopped as it began.
 var longGitSubcommands = map[string]bool{
 	"rebase":      true,
 	"merge":       true,
@@ -341,6 +342,15 @@ func blockedActions(st gitRepoState) map[string]string {
 		if op.Kind == "rebase" && !op.CommitFirst {
 			blocked["commit"] = reasonOperationInProgress
 		}
+		// Stopped as it checked out what it rebases onto, a commit would put
+		// that checkout's changes on the branch, and Continue or a skip would
+		// replay the branch's commits onto the branch itself, which drops
+		// them as applied already: only Abort puts the branch back.
+		if op.NotBegun {
+			for _, a := range []string{"commit", "rebase-continue", "rebase-skip"} {
+				blocked[a] = reasonRebaseNotBegun
+			}
+		}
 	}
 	return blocked
 }
@@ -368,6 +378,10 @@ func statusBlocked(st gitRepoState, busy *gitBusy) map[string]string {
 // files, from a step it begins again (gitOperation.Replays): they may be what
 // git had written for it, which it writes again, or the user's own.
 const replayDirtyText = "You have uncommitted changes. Discard what git had changed for this step, since Continue starts it again, and commit any changes of your own."
+
+// rebaseNotBegunText is why a rebase stopped before its first step won't go
+// on (gitOperation.NotBegun).
+const rebaseNotBegunText = "The rebase was stopped as it began, before its first commit. Abort it to put the branch back."
 
 // refusalText is the sentence a refusal carries for clients that don't put
 // its reason into words themselves.
@@ -397,6 +411,8 @@ func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
 		return "Some changes aren't staged. Stage or discard them first."
 	case reasonNothingToSkip:
 		return "The rebase has paused with no commit half-applied, so there's none to skip."
+	case reasonRebaseNotBegun:
+		return rebaseNotBegunText
 	case reasonNothingToCommit:
 		return "There's nothing staged to commit. Stage what the commit should change, or skip it."
 	case reasonDirtyWorktree:

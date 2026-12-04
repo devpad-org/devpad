@@ -69,6 +69,7 @@ export const GIT_REASON_TEXT: Record<GitReason, (c: GitReasonContext) => string>
   conflict_markers: () => 'It still has conflict markers.',
   unstaged_changes: () => "Some changes aren't staged. Stage or discard them first.",
   nothing_to_skip: () => "The rebase has paused with no commit half-applied, so there's none to skip.",
+  rebase_not_begun: () => 'The rebase was stopped as it began, before its first commit. Abort it to put the branch back.',
   nothing_to_commit: () => "There's nothing staged to commit. Stage what the commit should change, or skip it.",
   dirty_worktree: ({ operation }) =>
     operation?.kind === 'rebase' && operation.replays
@@ -103,6 +104,7 @@ export function mergeStoppedText(what: string): string {
 export function operationStoppedText(operation: GitOperation | null | undefined): string {
   switch (operation?.kind) {
     case 'rebase':
+      if (operation.notBegun) return GIT_REASON_TEXT.rebase_not_begun({})
       return operation.paused
         ? `The rebase paused${at('step', operation)}. Continue or abort it.`
         : `The rebase stopped${at('commit', operation)}. Resolve each conflicted file and stage it, then Continue.`
@@ -149,6 +151,10 @@ export function operationWaitsText(operation: GitOperation, conflicts: number, b
   const resolve = conflicts === 1 ? 'Resolve it and stage it' : 'Resolve them and stage each one'
   switch (operation.kind) {
     case 'rebase': {
+      // Only Abort is open, whatever else blocks Continue.
+      if (operation.notBegun) {
+        return `Stopped as it began, part-way through checking out what it rebases onto. Abort it to put ${operation.branch || 'the branch'} back.`
+      }
       if (operation.paused) {
         // What conflicts isn't the rebase's own, such as a stash popped at
         // a break.

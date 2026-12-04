@@ -111,6 +111,7 @@ export type GitReason =
   | 'conflict_markers'
   | 'unstaged_changes'
   | 'nothing_to_skip'
+  | 'rebase_not_begun'
   | 'nothing_to_commit'
   | 'dirty_worktree'
   | 'other_branch'
@@ -150,6 +151,10 @@ export interface GitOperation {
   // stopped part-way through: changes to tracked files may be what git had
   // written for it, which it writes again, rather than the user's own.
   replays?: boolean
+  // A rebase stopped before its first commit, part-way through checking out
+  // what it rebases onto, with HEAD still on the branch: what the checkout
+  // wrote shows as changes, and only Abort puts the branch back.
+  notBegun?: boolean
 }
 
 export interface GitCommit {

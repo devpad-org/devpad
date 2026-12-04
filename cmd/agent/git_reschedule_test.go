@@ -138,20 +138,7 @@ func TestRebaseStoppedPartWayKeepsItsCommit(t *testing.T) {
 
 	t.Run("in a terminal", func(t *testing.T) {
 		repo, started, held := heldRebase(t, "sleep 60")
-		cmd := exec.Command("git", "rebase", "main")
-		cmd.Dir = repo
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		filterPID(t, started)
-		// As ctrl-C does.
-		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
-			t.Fatal(err)
-		}
-		if err := cmd.Wait(); err == nil {
-			t.Fatal("the rebase finished")
-		}
+		interruptRebase(t, repo, started)
 		stoppedAtHeld(t, repo)
 		if strings.Contains(rebaseTodo(t, repo), held) {
 			t.Fatal("git put held back itself")
@@ -169,6 +156,129 @@ func TestRebaseStoppedPartWayKeepsItsCommit(t *testing.T) {
 			t.Fatalf("rebase-continue: %+v, operation %+v", res, res.Operation)
 		}
 		keptEveryCommit(t, repo)
+	})
+}
+
+// interruptRebase runs git rebase main in repo, as in a terminal, and stops
+// it as ctrl-C does once a filter or hook has written its pid to started.
+func interruptRebase(t *testing.T, repo, started string) {
+	t.Helper()
+	cmd := exec.Command("git", "rebase", "main")
+	cmd.Dir = repo
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	filterPID(t, started)
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("the rebase finished")
+	}
+}
+
+// ontoHeld makes a repo on feature, two commits on from main's first, whose
+// rebase onto main checks out main's a.txt, then its z.held, whose filter
+// runs script; started is where the filter writes its pid. It returns
+// feature's tip.
+func ontoHeld(t *testing.T, script string) (repo, started, tip string) {
+	t.Helper()
+	repo = branchedRepo(t)
+	tip = commitFile(t, repo, "c.txt", "c\n")
+	runGit(t, repo, "checkout", "-q", "main")
+	commitFile(t, repo, "a.txt", "main\n")
+	commitFile(t, repo, ".gitattributes", "*.held filter=held\n")
+	commitFile(t, repo, "z.held", "z\n")
+	runGit(t, repo, "checkout", "-q", "feature")
+	started = filepath.Join(t.TempDir(), "started")
+	runGit(t, repo, "config", "filter.held.smudge", "echo $$ >'"+started+"'; "+script+"; cat")
+	return repo, started, tip
+}
+
+// A rebase stopped as it checks out what it rebases onto has begun no step,
+// and HEAD is still on the branch: Continue or a skip would replay the
+// branch's commits onto the branch itself, dropping them as applied already,
+// and a commit would put the checkout's changes on it. Only Abort is open,
+// and puts the branch back.
+func TestRebaseStoppedAsItBeganOnlyAborts(t *testing.T) {
+	onlyAborts := func(t *testing.T, repo, tip string) {
+		t.Helper()
+		st := readGitStatus(t)
+		if want := (gitOperation{Kind: "rebase", Branch: "feature", Paused: true, NotBegun: true}); st.Operation == nil || *st.Operation != want {
+			t.Fatalf("operation = %+v, want %+v", st.Operation, want)
+		}
+		if st.Branch != "feature" || readFile(t, filepath.Join(repo, "a.txt")) != "main\n" {
+			t.Fatalf("on %q with a.txt %q, so the checkout of main never began", st.Branch, readFile(t, filepath.Join(repo, "a.txt")))
+		}
+		runGit(t, repo, "config", "filter.held.smudge", "cat")
+		for action, body := range map[string]string{
+			"rebase-continue": `{"action":"rebase-continue"}`,
+			"rebase-skip":     `{"action":"rebase-skip"}`,
+			"commit":          `{"action":"commit","message":"m"}`,
+		} {
+			if st.Blocked[action] != reasonRebaseNotBegun {
+				t.Errorf("status blocks %s for %q", action, st.Blocked[action])
+			}
+			if res := doGitAction(t, body); res.Outcome != outcomeRefused || res.Reason != reasonRebaseNotBegun || res.Error != rebaseNotBegunText {
+				t.Errorf("%s: %+v", action, res)
+			}
+		}
+		if res := doGitAction(t, `{"action":"rebase-abort"}`); res.Outcome != outcomeDone || res.Operation != nil {
+			t.Fatalf("rebase-abort: %+v, operation %+v", res, res.Operation)
+		}
+		if got := runGit(t, repo, "rev-parse", "feature"); got != tip {
+			t.Fatalf("feature is at %s, not %s", got, tip)
+		}
+		if got := runGit(t, repo, "status", "--porcelain", "--untracked-files=no"); got != "" {
+			t.Fatalf("aborted, tracked files still changed:\n%s", got)
+		}
+	}
+
+	t.Run("as its time runs out", func(t *testing.T) {
+		shortenTimeout(t, &gitLongTimeout, 2*time.Second)
+		repo, started, tip := ontoHeld(t, "sleep 60")
+		res := doGitAction(t, `{"action":"rebase","branch":"main"}`)
+		filterPID(t, started)
+		if res.Outcome != outcomeStopped || res.Reason != reasonTimedOut || !res.ReloadFiles || res.Operation == nil || !res.Operation.NotBegun {
+			t.Fatalf("rebase: %+v, operation %+v", res, res.Operation)
+		}
+		onlyAborts(t, repo, tip)
+	})
+
+	t.Run("in a terminal", func(t *testing.T) {
+		repo, started, tip := ontoHeld(t, "sleep 60")
+		interruptRebase(t, repo, started)
+		onlyAborts(t, repo, tip)
+	})
+
+	// Git moves HEAD once the checkout is written, before its post-checkout
+	// hook: Continue begins the first step from there.
+	t.Run("once HEAD is at what it rebases onto", func(t *testing.T) {
+		repo, _, tip := ontoHeld(t, "true")
+		runGit(t, repo, "config", "filter.held.smudge", "cat")
+		started := filepath.Join(t.TempDir(), "started")
+		hook := filepath.Join(repo, ".git", "hooks", "post-checkout")
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\necho $$ >'"+started+"'\nsleep 60\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		interruptRebase(t, repo, started)
+		if err := os.Remove(hook); err != nil {
+			t.Fatal(err)
+		}
+		st := readGitStatus(t)
+		if want := (gitOperation{Kind: "rebase", Branch: "feature", Paused: true, CommitFirst: true}); st.Operation == nil || *st.Operation != want {
+			t.Fatalf("operation = %+v, want %+v", st.Operation, want)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone || res.Operation != nil {
+			t.Fatalf("rebase-continue: %+v, operation %+v", res, res.Operation)
+		}
+		if got := runGit(t, repo, "rev-parse", "feature~2"); got != runGit(t, repo, "rev-parse", "main") {
+			t.Fatalf("feature~2 is %s, not main", got)
+		}
+		if got := runGit(t, repo, "rev-parse", "feature^{tree}"); got == runGit(t, repo, "rev-parse", tip+"^{tree}") {
+			t.Fatal("feature wasn't rebased")
+		}
 	})
 }
 

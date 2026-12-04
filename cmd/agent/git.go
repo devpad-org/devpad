@@ -217,6 +217,12 @@ type gitOperation struct {
 	// through (stoppedStep). Changes to tracked files may be what git had
 	// written for that step, which it writes again.
 	Replays bool `json:"replays,omitempty"`
+	// NotBegun is set when a rebase was stopped before its first step, part
+	// way through checking out the commit it rebases onto, with HEAD still
+	// where it was: what the checkout wrote shows as changes, and Continue
+	// would replay the branch's commits onto the branch itself. Only Abort
+	// puts the branch and its files back.
+	NotBegun bool `json:"notBegun,omitempty"`
 	// apply is set for a rebase on git's apply backend, which goes on only
 	// by committing what's staged.
 	apply bool
@@ -251,7 +257,7 @@ func gitOperationInProgress(ctx context.Context) *gitOperation {
 			Total: readGitStateInt(filepath.Join(dir, backend.total)),
 		}
 		if backend.dir == "rebase-merge" {
-			op.Paused, op.CommitFirst, op.Replays = rebaseStop(ctx, gitDir, dir)
+			rebaseStop(ctx, gitDir, dir, op)
 		} else {
 			op.apply = true
 			op.Paused = headMovedInApply(ctx, dir)
@@ -279,8 +285,15 @@ func gitOperationInProgress(ctx context.Context) *gitOperation {
 	return nil
 }
 
-// rebaseStop reads how the rebase whose state dir holds has stopped, as
-// gitOperation's Paused, CommitFirst and Replays.
+// rebaseStop reads how the rebase whose state dir holds has stopped into
+// op's Paused, CommitFirst, Replays and NotBegun.
+//
+// Git writes the todo list, then checks out the commit the rebase is onto,
+// moving HEAD there once the files and the index are written, then moves
+// each step to done as it begins it. Git stopped during that checkout, as by
+// a signal while a filter such as Git LFS's runs, leaves no done and HEAD
+// where it was: only abort puts that right (NotBegun). Once HEAD is at onto,
+// Continue begins the first step, as after a break.
 //
 // Git keeps the message of the step it stopped at in message, and needs it
 // to commit what's staged. A break, a failed exec, a step it couldn't start
@@ -292,26 +305,45 @@ func gitOperationInProgress(ctx context.Context) *gitOperation {
 // is already made, and amend names it, for Continue to add to while HEAD is
 // still there; a fixup that conflicts leaves amend too, with the fixups it is
 // one of.
-func rebaseStop(ctx context.Context, gitDir, dir string) (paused, commitFirst, replays bool) {
+func rebaseStop(ctx context.Context, gitDir, dir string, op *gitOperation) {
 	exists := func(path ...string) bool {
 		_, err := os.Stat(filepath.Join(path...))
 		return err == nil
 	}
 	if !exists(dir, "message") {
+		op.Paused = true
+		if !exists(dir, "done") && !headAtOnto(ctx, dir) {
+			op.NotBegun = true
+			return
+		}
+		op.CommitFirst = true
 		step, _, err := stoppedStep(ctx, dir)
-		return true, true, err == nil && step != ""
+		op.Replays = err == nil && step != ""
+		return
 	}
-	paused = !exists(gitDir, "MERGE_MSG")
+	op.Paused = !exists(gitDir, "MERGE_MSG")
 	if amend, err := os.ReadFile(filepath.Join(dir, "amend")); err == nil {
 		if !exists(dir, "current-fixups") {
-			paused = true
+			op.Paused = true
 		}
 		head, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
-		commitFirst = err == nil && strings.TrimSpace(head) != strings.TrimSpace(string(amend)) ||
+		op.CommitFirst = err == nil && strings.TrimSpace(head) != strings.TrimSpace(string(amend)) ||
 			exists(gitDir, "MERGE_HEAD") ||
 			gitExec(ctx, "rev-parse", "--verify", "--quiet", "CHERRY_PICK_HEAD") == nil
 	}
-	return paused, commitFirst, false
+}
+
+// headAtOnto reports whether HEAD is at the commit that the rebase on the
+// merge backend whose state dir holds rebases onto, as it is once the
+// rebase's checkout of that commit has finished. Where either can't be read,
+// it reports false, which leaves the rebase only to abort.
+func headAtOnto(ctx context.Context, dir string) bool {
+	onto, err := os.ReadFile(filepath.Join(dir, "onto"))
+	if err != nil {
+		return false
+	}
+	head, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
+	return err == nil && strings.TrimSpace(head) == strings.TrimSpace(string(onto))
 }
 
 // headMovedInApply reports whether HEAD has moved since the rebase on the

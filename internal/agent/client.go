@@ -656,6 +656,9 @@ type GitOperation struct {
 	// Replays is set when a rebase paused before a step it begins again on
 	// Continue, as one git was stopped part-way through.
 	Replays bool `json:"replays,omitempty"`
+	// NotBegun is set when a rebase was stopped before its first step, as it
+	// checked out the commit it rebases onto: only Abort puts it right.
+	NotBegun bool `json:"notBegun,omitempty"`
 }
 
 // GitFileStatus represents a single file in git status.

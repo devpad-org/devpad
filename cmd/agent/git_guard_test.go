@@ -57,6 +57,7 @@ func TestBlockedActions(t *testing.T) {
 	atBreak := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, CommitFirst: true}
 	apply := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, apply: true}
 	applyMoved := &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, apply: true}
+	notBegun := &gitOperation{Kind: "rebase", Branch: "feature", Paused: true, NotBegun: true}
 	merge := &gitOperation{Kind: "merge"}
 	tests := []struct {
 		name string
@@ -132,6 +133,14 @@ func TestBlockedActions(t *testing.T) {
 		}},
 		{"apply rebase committed by hand", gitRepoState{Operation: applyMoved}, map[string]string{
 			"merge-abort": no, "commit": op, "rebase-skip": skip,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"rebase stopped as it began", gitRepoState{Operation: notBegun}, map[string]string{
+			"merge-abort": no, "commit": reasonRebaseNotBegun, "rebase-continue": reasonRebaseNotBegun, "rebase-skip": reasonRebaseNotBegun,
+			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
+		}},
+		{"rebase stopped as it began, with what it checked out staged", gitRepoState{Operation: notBegun, Staged: true, Unstaged: true}, map[string]string{
+			"merge-abort": no, "commit": reasonRebaseNotBegun, "rebase-continue": reasonRebaseNotBegun, "rebase-skip": reasonRebaseNotBegun,
 			"checkout": op, "checkout-new": op, "merge": op, "rebase": op, "pull": op, "push": op,
 		}},
 		{"merge with changes not staged", gitRepoState{Operation: merge, Unstaged: true}, map[string]string{
@@ -1161,7 +1170,7 @@ func TestHostTypesKeepEveryGitField(t *testing.T) {
 	result, err := json.Marshal(gitActionResult{
 		Success: true, Outcome: outcomeStopped, Reason: reasonBusy, Output: "o", Error: "e",
 		HeadBefore: "a", HeadAfter: "b", ReloadFiles: true, Commit: "c", HookError: "h", Paths: []string{"p"},
-		Operation:  &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, CommitFirst: true, Replays: true},
+		Operation:  &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, CommitFirst: true, Replays: true, NotBegun: true},
 		SSHHostKey: &sshHostKeyPrompt{Host: "h", KeyType: "k", Fingerprint: "f", RawOutput: "r"},
 	})
 	if err != nil {

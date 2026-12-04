@@ -15,6 +15,7 @@ import { useFileWatcher } from '@/composables/useFileWatcher'
 import { GIT_REASON_TEXT, MAY_HAVE_RUN_TEXT, gitReasonText } from '@/utils/gitCopy'
 import {
   HEAD_ACTIONS,
+  blockedReason,
   failedPartWay,
   gitErrorNotice,
   gitNoticeFor,
@@ -303,7 +304,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   function whyBlocked(action: GitAction): string {
     const s = status.value
     if (!s) return ''
-    const reason = s.blocked?.[action]
+    const reason = blockedReason(s, action)
     if (reason) return gitReasonText(reason, { operation: s.operation, busy: s.busy }) ?? "Git can't do that right now."
     // An agent from before status said which actions busy blocks only says
     // the repo is busy.

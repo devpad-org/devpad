@@ -1,5 +1,5 @@
 import { ApiError } from '@/api/client'
-import type { GitAction, GitActionResult, GitOutcome, GitReason } from '@/api/git'
+import type { GitAction, GitActionResult, GitOutcome, GitReason, GitStatus } from '@/api/git'
 import type { CheckoutResult } from '@/api/projects'
 import { MAY_HAVE_RUN_TEXT, gitReasonText, operationStoppedText } from './gitCopy'
 
@@ -115,6 +115,18 @@ export function mayHaveRun(err: unknown): boolean {
 export function unansweredGitRead(action: GitAction, err: unknown): GitRead {
   const ran = mayHaveRun(err)
   return { outcome: 'failed', reloadFiles: ran && FILE_ACTIONS.has(action), headMoved: ran && HEAD_ACTIONS.has(action), keepUnsaved: true }
+}
+
+// Why status says the repo's state blocks action, or undefined where it
+// doesn't. An agent from before it refused a skip at a paused rebase doesn't
+// say so, and git's skip there resets what isn't committed and leaves no
+// commit out, so it's refused for that agent here: one since always gives a
+// reason there.
+export function blockedReason(status: Pick<GitStatus, 'blocked' | 'operation'>, action: GitAction): GitReason | undefined {
+  const reason = status.blocked?.[action]
+  if (reason) return reason
+  if (action === 'rebase-skip' && status.operation?.kind === 'rebase' && status.operation.paused) return 'nothing_to_skip'
+  return undefined
 }
 
 // Whether a request devpad turned down with a 4xx is one git ran and failed,
