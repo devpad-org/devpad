@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1
 
 # ---- Stage 1: build the Vue frontend into web/dist/ ----
-FROM node:22-trixie AS frontend
+# Pinned so that every build of a commit runs the same Node and npm, on the
+# major the frontend is developed with. Nothing from Node ships, only what
+# it builds.
+FROM node:24.23.0-trixie AS frontend
 WORKDIR /app/frontend
 
 # Install deps first for better layer caching.
