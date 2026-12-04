@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
 	"github.com/devpad-org/devpad/internal/auth"
@@ -341,6 +342,12 @@ func TestGitActionDelegatesAgentRequest(t *testing.T) {
 		if req.UserName != "Dev Pad" || req.UserEmail != "devpad@example.com" {
 			t.Fatalf("unexpected git user fields: %+v", req)
 		}
+		if req.OnBranch != "feature" {
+			t.Fatalf("OnBranch = %q, want feature", req.OnBranch)
+		}
+		if !req.KeepPublished {
+			t.Fatal("KeepPublished not passed on")
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(agent.GitActionResult{Success: true, Output: "committed"})
@@ -353,6 +360,9 @@ func TestGitActionDelegatesAgentRequest(t *testing.T) {
 		Message:   "ship it",
 		UserName:  "Dev Pad",
 		UserEmail: "devpad@example.com",
+		OnBranch:  "feature",
+
+		KeepPublished: true,
 	})
 	if err != nil {
 		t.Fatalf("git action failed: %v", err)
@@ -433,5 +443,29 @@ func TestKillProcessDelegatesAgentRequest(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// An agent from before git actions outlived their requests kills git when
+// one goes away, so a dropped browser connection doesn't end devpad's own.
+func TestGitActionIsWaitedForOnceSent(t *testing.T) {
+	drop := func() {}
+	svc, ws := setupAgentBackedWorkspace(t, func(w http.ResponseWriter, r *http.Request) {
+		// The server only notices a connection that goes once the body is read.
+		io.Copy(io.Discard, r.Body)
+		drop()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(200 * time.Millisecond):
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{"success": true, "outcome": "done"})
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	drop = cancel
+	res, err := svc.GitAction(ctx, 1, ws.ID, GitActionRequest{Action: "checkout", Branch: "main"})
+	if err != nil || res.Outcome != "done" {
+		t.Fatalf("action whose request went away: %+v %v", res, err)
 	}
 }

@@ -131,17 +131,15 @@ function ownedBySandbox(branch: string): boolean {
   return store.sandboxes.some((s) => s.branch === branch)
 }
 
-// What keeps a branch from being deleted, as devpad refuses it: a sandbox
-// owning it, an open merge request from it, or a task not yet merged or
-// cancelled that works on it or starts from it.
+// The first of what keeps a branch from being deleted.
 function usedBy(branch: string): string {
-  if (ownedBySandbox(branch)) return 'a sandbox'
-  const mr = store.openMergeRequestFor(branch)
-  if (mr) return `merge request !${mr.id}`
-  const task = store.tasks.find(
-    (t) => t.status !== 'merged' && t.status !== 'cancelled' && (t.branch === branch || t.baseBranch === branch),
-  )
-  return task ? `task #${task.id}` : ''
+  const holder = store.branchHolders(branch)[0]
+  switch (holder?.kind) {
+    case 'sandbox': return 'a sandbox'
+    case 'mergeRequest': return `merge request !${holder.id}`
+    case 'task': return `task #${holder.id}`
+    default: return ''
+  }
 }
 
 // Why a branch can't be protected now, if it can't: devpad protects a

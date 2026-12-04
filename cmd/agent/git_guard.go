@@ -42,9 +42,16 @@ const (
 	reasonNoOperation         = "no_operation"
 	reasonConflictsUnresolved = "conflicts_unresolved"
 	reasonConflictMarkers     = "conflict_markers"
+	reasonUnstagedChanges     = "unstaged_changes"
+	reasonNothingToSkip       = "nothing_to_skip"
+	reasonRebaseNotBegun      = "rebase_not_begun"
+	reasonNothingToCommit     = "nothing_to_commit"
 	reasonDirtyWorktree       = "dirty_worktree"
+	reasonOtherBranch         = "other_branch"
+	reasonPublishedCommits    = "published_commits"
 	reasonNotFullyMerged      = "not_fully_merged"
 	reasonSSHHostKey          = "ssh_host_key"
+	reasonTimedOut            = "timed_out"
 )
 
 // gitBusy is work that holds the workspace repo: one of devpad's own
@@ -124,6 +131,23 @@ func lockGitWrites(ctx context.Context, action string) (unlock func(), held *git
 	}
 }
 
+// waitGitWrites waits until nothing holds the workspace repo, or ctx ends.
+func waitGitWrites(ctx context.Context) {
+	for {
+		gitWrites.mu.Lock()
+		held, freed := gitWrites.running != nil, gitWrites.freed
+		gitWrites.mu.Unlock()
+		if !held {
+			return
+		}
+		select {
+		case <-freed:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 // currentGitBusy reports what holds the workspace repo, or nil. It never
 // waits for the lock, so status stays quick while a long action runs.
 func currentGitBusy() *gitBusy {
@@ -140,7 +164,7 @@ func currentGitBusy() *gitBusy {
 // longGitSubcommands are the git commands that run long enough, or wait on
 // an editor long enough, for devpad's actions to trip over them: a
 // `git rebase -i` whose todo list is still open looks to status just like a
-// rebase stopped on a conflict.
+// rebase stopped as it began.
 var longGitSubcommands = map[string]bool{
 	"rebase":      true,
 	"merge":       true,
@@ -151,41 +175,57 @@ var longGitSubcommands = map[string]bool{
 }
 
 // terminalGitOperation finds git running one of longGitSubcommands in the
-// workspace repo outside devpad's actions, or returns nil. Terminals and
-// the assistant's commands run in the agent's container as its user, so
-// procRoot shows their command lines and working directories. Git told to
-// work elsewhere, with -C or a work tree, moves there before it runs, so
-// its working directory is the repo it works on.
+// workspace repo outside devpad's actions, or returns nil. Git told to work
+// elsewhere, with -C or a work tree, moves there before it runs, so its
+// working directory is the repo it works on.
 func terminalGitOperation() *gitBusy {
 	root, err := filepath.EvalSymlinks(workspaceRoot)
 	if err != nil {
 		return nil
 	}
+	for _, g := range runningGit() {
+		if !longGitSubcommands[g.subcommand] {
+			continue
+		}
+		cwd, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(g.pid), "cwd"))
+		if err != nil || (cwd != root && !strings.HasPrefix(cwd, root+"/")) {
+			continue
+		}
+		return &gitBusy{Action: g.subcommand, Terminal: true}
+	}
+	return nil
+}
+
+// gitProcess is git running some subcommand.
+type gitProcess struct {
+	pid        int
+	subcommand string
+}
+
+// runningGit lists the git that is running. Terminals and the assistant's
+// commands run in the agent's container as its user, so procRoot shows their
+// command lines and working directories.
+func runningGit() []gitProcess {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
 		return nil
 	}
-	self := os.Getpid()
+	var running []gitProcess
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid == self {
+		if err != nil || pid == os.Getpid() {
 			continue
 		}
+		// Empty for a process that has ended, though nothing has reaped it.
 		cmdline, err := os.ReadFile(filepath.Join(procRoot, e.Name(), "cmdline"))
 		if err != nil || len(cmdline) == 0 {
 			continue
 		}
-		sub := gitSubcommand(strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00"))
-		if !longGitSubcommands[sub] {
-			continue
+		if sub := gitSubcommand(strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")); sub != "" {
+			running = append(running, gitProcess{pid: pid, subcommand: sub})
 		}
-		cwd, err := os.Readlink(filepath.Join(procRoot, e.Name(), "cwd"))
-		if err != nil || (cwd != root && !strings.HasPrefix(cwd, root+"/")) {
-			continue
-		}
-		return &gitBusy{Action: sub, Terminal: true}
 	}
-	return nil
+	return running
 }
 
 // gitSubcommand returns the subcommand of a git command line, skipping
@@ -211,8 +251,18 @@ type gitRepoState struct {
 	Operation *gitOperation
 	// Conflicted are the paths a merge or rebase left unmerged.
 	Conflicted []string
-	// Dirty is set when a tracked file has changes, staged or not.
-	Dirty bool
+	// Staged is set when a tracked file that doesn't conflict has changes
+	// staged.
+	Staged bool
+	// Unstaged is set when one has changes not staged, but for a submodule,
+	// which git leaves out of account: a change to a submodule's content
+	// can't be staged here.
+	Unstaged bool
+}
+
+// dirty reports whether there are changes git won't rebase over.
+func (st gitRepoState) dirty() bool {
+	return st.Staged || st.Unstaged || len(st.Conflicted) > 0
 }
 
 func repoStateOf(op *gitOperation, files []gitStatusEntry) gitRepoState {
@@ -221,10 +271,13 @@ func repoStateOf(op *gitOperation, files []gitStatusEntry) gitRepoState {
 		switch f.Status {
 		case "conflicted":
 			st.Conflicted = append(st.Conflicted, f.Path)
-			st.Dirty = true
 		case "untracked":
 		default:
-			st.Dirty = true
+			if f.Staged {
+				st.Staged = true
+			} else if !f.submodule {
+				st.Unstaged = true
+			}
 		}
 	}
 	return st
@@ -250,9 +303,27 @@ func blockedActions(st gitRepoState) map[string]string {
 	if op == nil || op.Kind != "merge" {
 		blocked["merge-abort"] = reasonNoOperation
 	}
-	if st.Dirty {
+	if st.dirty() {
 		// Git refuses to rebase over tracked changes, staged or not.
 		blocked["rebase"] = reasonDirtyWorktree
+	}
+	if op != nil && op.Kind == "rebase" {
+		// Git won't go on past changes it would have to leave behind.
+		if op.CommitFirst && st.dirty() {
+			blocked["rebase-continue"] = reasonDirtyWorktree
+		} else if st.Unstaged {
+			blocked["rebase-continue"] = reasonUnstagedChanges
+		} else if op.apply && !op.Paused && !st.Staged {
+			// Git won't go on with nothing to commit, and getting past it
+			// would leave the commit out, though it may be one git couldn't
+			// start on rather than one resolved to nothing.
+			blocked["rebase-continue"] = reasonNothingToCommit
+		}
+		// Git's skip would reset what isn't committed and leave no commit
+		// out.
+		if op.Paused {
+			blocked["rebase-skip"] = reasonNothingToSkip
+		}
 	}
 	if len(st.Conflicted) > 0 {
 		// A conflicted file is resolved by staging it; until then git
@@ -267,9 +338,18 @@ func blockedActions(st gitRepoState) map[string]string {
 			blocked[a] = reasonOperationInProgress
 		}
 		// A stopped rebase commits through Continue, which keeps each
-		// commit's own message.
-		if op.Kind == "rebase" {
+		// commit's own message, but for what Continue won't commit.
+		if op.Kind == "rebase" && !op.CommitFirst {
 			blocked["commit"] = reasonOperationInProgress
+		}
+		// Stopped as it checked out what it rebases onto, a commit would put
+		// that checkout's changes on the branch, and Continue or a skip would
+		// replay the branch's commits onto the branch itself, which drops
+		// them as applied already: only Abort puts the branch back.
+		if op.NotBegun {
+			for _, a := range []string{"commit", "rebase-continue", "rebase-skip"} {
+				blocked[a] = reasonRebaseNotBegun
+			}
 		}
 	}
 	return blocked
@@ -293,6 +373,15 @@ func statusBlocked(st gitRepoState, busy *gitBusy) map[string]string {
 	}
 	return blocked
 }
+
+// replayDirtyText is why a rebase won't go on, with changes to tracked
+// files, from a step it begins again (gitOperation.Replays): they may be what
+// git had written for it, which it writes again, or the user's own.
+const replayDirtyText = "You have uncommitted changes. Discard what git had changed for this step, since Continue starts it again, and commit any changes of your own."
+
+// rebaseNotBegunText is why a rebase stopped before its first step won't go
+// on (gitOperation.NotBegun).
+const rebaseNotBegunText = "The rebase was stopped as it began, before its first commit. Abort it to put the branch back."
 
 // refusalText is the sentence a refusal carries for clients that don't put
 // its reason into words themselves.
@@ -318,8 +407,23 @@ func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
 		return "Some files still conflict. Resolve each one and stage it first."
 	case reasonConflictMarkers:
 		return "These files still have conflict markers. Resolve them before staging."
+	case reasonUnstagedChanges:
+		return "Some changes aren't staged. Stage or discard them first."
+	case reasonNothingToSkip:
+		return "The rebase has paused with no commit half-applied, so there's none to skip."
+	case reasonRebaseNotBegun:
+		return rebaseNotBegunText
+	case reasonNothingToCommit:
+		return "There's nothing staged to commit. Stage what the commit should change, or skip it."
 	case reasonDirtyWorktree:
+		if op := st.Operation; op != nil && op.Replays {
+			return replayDirtyText
+		}
 		return "You have uncommitted changes. Commit or stash them first."
+	case reasonOtherBranch:
+		return "Another branch is checked out now."
+	case reasonPublishedCommits:
+		return "It would rewrite commits the project already has."
 	}
 	return "Git refused the action."
 }

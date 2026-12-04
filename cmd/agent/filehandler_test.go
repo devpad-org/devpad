@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,6 +127,45 @@ func TestWriteFileCopyErrorResponse(t *testing.T) {
 				t.Fatalf("got (%d, %q), want (%d, %q)", gotStatus, gotMsg, tt.wantStatus, tt.wantMsg)
 			}
 		})
+	}
+}
+
+func TestHandleReadFileSaysWhenThereIsNoFile(t *testing.T) {
+	root := t.TempDir()
+	withWorkspaceRoot(t, root)
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	writeTestFile(t, outside)
+	writeTestFile(t, filepath.Join(root, "file.txt"))
+	writeTestFile(t, filepath.Join(root, "dir", "file.txt"))
+	for name, target := range map[string]string{"dangling": "gone.txt", "loop": "loop", "outside": outside} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatalf("creating symlink: %v", err)
+		}
+	}
+
+	for path, want := range map[string]int{
+		"file.txt":            http.StatusOK,
+		"dir/file.txt":        http.StatusOK,
+		"gone.txt":            http.StatusNotFound,
+		"dir/gone.txt":        http.StatusNotFound,
+		"gone/file.txt":       http.StatusNotFound,
+		"gone/deep/file.txt":  http.StatusNotFound,
+		"file.txt/inner":      http.StatusNotFound,
+		"file.txt/deep/inner": http.StatusNotFound,
+		"dir":                 http.StatusNotFound,
+		"dangling":            http.StatusNotFound,
+		"dangling/inner":      http.StatusNotFound,
+		"loop":                http.StatusBadRequest,
+		"outside":             http.StatusBadRequest,
+		"../file.txt":         http.StatusBadRequest,
+	} {
+		for _, p := range []string{path, root + "/" + path} {
+			rec := httptest.NewRecorder()
+			handleReadFile(rec, httptest.NewRequest(http.MethodGet, "/api/file?path="+url.QueryEscape(p), nil))
+			if rec.Code != want {
+				t.Errorf("reading %s = %d %s, want %d", p, rec.Code, rec.Body.String(), want)
+			}
+		}
 	}
 }
 

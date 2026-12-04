@@ -156,12 +156,15 @@ func (s *service) FetchProjectUpstreamBranches(ctx context.Context, userID, work
 // CheckoutProjectBranch brings a canonical branch into a project workspace
 // from a bundle and switches to it, creating the local branch if it is new.
 // An existing local branch keeps its commits; only devpad/<branch> moves.
+// Once the bundle is sent the switch is waited for even if ctx ends, as in
+// GitAction; until then, a ctx that ends must end the bundle, which gives up
+// the switch.
 func (s *service) CheckoutProjectBranch(ctx context.Context, userID, workspaceID int64, branch string, bundle io.Reader) (*agent.RepoCheckout, error) {
 	_, c, err := s.projectWorkspaceAgent(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	return c.RepoCheckout(ctx, branch, bundle)
+	return c.RepoCheckout(context.WithoutCancel(ctx), branch, bundle)
 }
 
 // ProjectBranchStatus compares a local branch of a project workspace with

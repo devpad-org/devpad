@@ -7,7 +7,7 @@ import { useMergeRequest } from './useMergeRequest'
 // Offers to publish commits the project workspace has on the merge request's
 // branch, so addressing a review doesn't mean finding the Publish button in
 // Source Control.
-const { mr, busy, unpublishedCommits, workspaceDiverged, workspaceBranch, latestAgentReview, rereviewModel, pendingAgentReview, taskWorking, publishWorkspaceCommits } = useMergeRequest()
+const { mr, busy, unpublishedCommits, workspaceDiverged, workspaceBranch, publishBlocked, latestAgentReview, rereviewModel, pendingAgentReview, taskWorking, publishWorkspaceCommits } = useMergeRequest()
 
 const canRereview = computed(() => Boolean(latestAgentReview.value) && !pendingAgentReview.value && !taskWorking.value)
 </script>
@@ -29,13 +29,20 @@ const canRereview = computed(() => Boolean(latestAgentReview.value) && !pendingA
         <button
           v-if="canRereview"
           class="btn btn-secondary btn-sm"
-          :disabled="busy"
-          :title="rereviewModel ? `Publish, then review the new commit with ${rereviewModel}` : 'Publish, then review the new commit'"
+          :disabled="busy || !!publishBlocked"
+          :title="publishBlocked || (rereviewModel ? `Publish, then review the new commit with ${rereviewModel}` : 'Publish, then review the new commit')"
           @click="publishWorkspaceCommits(true)"
         >
           Publish and re-review
         </button>
-        <button class="btn btn-primary btn-sm" :disabled="busy" @click="publishWorkspaceCommits(false)">Publish</button>
+        <button
+          class="btn btn-primary btn-sm"
+          :disabled="busy || !!publishBlocked"
+          :title="publishBlocked || undefined"
+          @click="publishWorkspaceCommits(false)"
+        >
+          Publish
+        </button>
       </div>
     </template>
   </div>

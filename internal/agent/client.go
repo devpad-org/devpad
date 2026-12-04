@@ -623,6 +623,9 @@ type GitStatus struct {
 	Blocked map[string]string `json:"blocked,omitempty"`
 	// Busy is work holding the repo, nil when there is none.
 	Busy *GitBusy `json:"busy,omitempty"`
+	// KeepsPublished is set by an agent whose rebase takes KeepPublished,
+	// which an older one would ignore.
+	KeepsPublished bool `json:"keepsPublished,omitempty"`
 }
 
 // GitBusy is work holding a workspace repo: one of devpad's git actions,
@@ -644,6 +647,18 @@ type GitOperation struct {
 	// Step is the commit a rebase stopped at, counting from 1, of Total.
 	Step  int `json:"step,omitempty"`
 	Total int `json:"total,omitempty"`
+	// Paused is set when a rebase waits with no commit half-applied, as at
+	// an edit step of an interactive one.
+	Paused bool `json:"paused,omitempty"`
+	// CommitFirst is set when a rebase won't go on until what's staged has
+	// been committed, as at a break step of an interactive one.
+	CommitFirst bool `json:"commitFirst,omitempty"`
+	// Replays is set when a rebase paused before a step it begins again on
+	// Continue, as one git was stopped part-way through.
+	Replays bool `json:"replays,omitempty"`
+	// NotBegun is set when a rebase was stopped before its first step, as it
+	// checked out the commit it rebases onto: only Abort puts it right.
+	NotBegun bool `json:"notBegun,omitempty"`
 }
 
 // GitFileStatus represents a single file in git status.
@@ -724,6 +739,12 @@ type GitActionRequest struct {
 	// Force stages conflicted files that still hold conflict markers,
 	// once the user has confirmed it.
 	Force bool `json:"force,omitempty"`
+	// OnBranch is the branch the action was started for: the agent refuses
+	// it once another is checked out.
+	OnBranch string `json:"onBranch,omitempty"`
+	// KeepPublished refuses a rebase that would rewrite commits the
+	// project's copy of the branch already has.
+	KeepPublished bool `json:"keepPublished,omitempty"`
 }
 
 // GitSSHHostKeyPrompt describes an SSH host key that needs user approval.
@@ -752,6 +773,10 @@ type GitActionResult struct {
 	ReloadFiles bool          `json:"reloadFiles,omitempty"`
 	Operation   *GitOperation `json:"operation,omitempty"`
 	Commit      string        `json:"commit,omitempty"`
+	// HookError is what the post-checkout hook said, or how it ended, where
+	// it failed once a checkout had switched branches, which is done all the
+	// same.
+	HookError string `json:"hookError,omitempty"`
 	// Paths are the files the outcome is about: those Stage all left out
 	// because they conflict, or those a conflict_markers refusal names.
 	Paths      []string             `json:"paths,omitempty"`
@@ -1020,6 +1045,9 @@ type AgentError struct {
 	// Reason says why a workspace agent refused a repo route that writes
 	// its repo, such as ReasonBusy; empty for any other error.
 	Reason string
+	// ReloadFiles is set where a workspace agent's git failed part-way, as a
+	// switch to a project branch can, and may have rewritten files on disk.
+	ReloadFiles bool
 }
 
 // ReasonBusy is the Reason of a refusal because other git work held the
@@ -1055,9 +1083,13 @@ func parseError(resp *http.Response) error {
 		Conflicts     []string             `json:"conflicts,omitempty"`
 		ConflictCount int                  `json:"conflict_count,omitempty"`
 		Reason        string               `json:"reason,omitempty"`
+		ReloadFiles   bool                 `json:"reloadFiles,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxErrorResponse)).Decode(&errResp); err != nil {
 		return &AgentError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("unexpected status %d", resp.StatusCode)}
 	}
-	return &AgentError{StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts, ConflictCount: errResp.ConflictCount, Reason: errResp.Reason}
+	return &AgentError{
+		StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts,
+		ConflictCount: errResp.ConflictCount, Reason: errResp.Reason, ReloadFiles: errResp.ReloadFiles,
+	}
 }

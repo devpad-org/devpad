@@ -1,5 +1,7 @@
-import type { GitAction, GitActionResult, GitOutcome, GitReason } from '@/api/git'
-import { gitReasonText, operationStoppedText } from './gitCopy'
+import { ApiError } from '@/api/client'
+import type { GitAction, GitActionResult, GitOutcome, GitReason, GitStatus } from '@/api/git'
+import type { CheckoutResult } from '@/api/projects'
+import { MAY_HAVE_RUN_TEXT, gitReasonText, operationStoppedText } from './gitCopy'
 
 // Reads what a git action did, from the result the agent worked out of the
 // repo before and after it, and says it as a notice. Nothing here reads
@@ -23,12 +25,17 @@ export interface GitRead {
   // HEAD, or the branch it names, may have moved, so history and how the
   // branch stands against the project are stale.
   headMoved: boolean
+  // Files that reload keep their unsaved changes, which the user agreed to
+  // lose only for an action that did its work: this one failed, or may not
+  // have run.
+  keepUnsaved?: boolean
 }
 
 // What a caller says about its action, for its notice.
 export interface GitWords {
   // What a done action did, or how to say it from the result, such as the
-  // commit a commit made; no notice when absent.
+  // commit a commit made; no notice when absent, but for a checkout whose
+  // post-checkout hook failed.
   done?: string | ((result: GitActionResult) => string)
   // What an action that had nothing to do found; done's words when absent.
   unchanged?: string
@@ -40,7 +47,7 @@ export interface GitWords {
 }
 
 // Actions that can move HEAD or change the branch it names.
-const HEAD_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
+export const HEAD_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
   'commit',
   'checkout',
   'checkout-new',
@@ -55,8 +62,9 @@ const HEAD_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
   'clone',
 ])
 
-// Actions that can rewrite files on disk, which an agent older than
-// outcomes doesn't say it did: their result always reloads open files.
+// Actions that can rewrite files on disk. A result says whether one did,
+// but for one from an agent older than outcomes, which always reloads open
+// files, as does a request that may have run and failed with no result.
 const FILE_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
   'checkout',
   'merge',
@@ -82,18 +90,54 @@ export function readGitResult(action: GitAction, result: GitActionResult): GitRe
     }
   }
   const ran = result.outcome === 'done' || result.outcome === 'stopped'
+  const moved = (result.headBefore ?? '') !== (result.headAfter ?? '')
   return {
     outcome: result.outcome,
     reason: result.reason,
     reloadFiles: !!result.reloadFiles,
-    headMoved: HEAD_ACTIONS.has(action) && (ran || (result.headBefore ?? '') !== (result.headAfter ?? '')),
+    headMoved: HEAD_ACTIONS.has(action) && (ran || moved),
+    // Where HEAD moved all the same, it is the switch, pull or merge the
+    // user agreed to lose them for.
+    keepUnsaved: result.outcome === 'failed' && !moved,
   }
 }
 
-// The read of an action that never reached the agent, or that the agent
-// turned down as a bad request.
-export function unreachedGitRead(): GitRead {
-  return { outcome: 'failed', reloadFiles: false, headMoved: false }
+// Whether an action whose request failed may have run. A 4xx is devpad or
+// the agent turning it down before git starts; after anything else, such as
+// a connection that dropped or a proxy that gave up, git may have run it or
+// be running it still.
+export function mayHaveRun(err: unknown): boolean {
+  return !(err instanceof ApiError && err.status >= 400 && err.status < 500)
+}
+
+// The read of an action whose request failed with no result: all it can do
+// if it may have run, else nothing.
+export function unansweredGitRead(action: GitAction, err: unknown): GitRead {
+  const ran = mayHaveRun(err)
+  return { outcome: 'failed', reloadFiles: ran && FILE_ACTIONS.has(action), headMoved: ran && HEAD_ACTIONS.has(action), keepUnsaved: true }
+}
+
+// Why status says the repo's state blocks action, or undefined where it
+// doesn't. An agent from before it refused a skip at a paused rebase doesn't
+// say so, and git's skip there resets what isn't committed and leaves no
+// commit out, so it's refused for that agent here: one since always gives a
+// reason there.
+export function blockedReason(status: Pick<GitStatus, 'blocked' | 'operation'>, action: GitAction): GitReason | undefined {
+  const reason = status.blocked?.[action]
+  if (reason) return reason
+  if (action === 'rebase-skip' && status.operation?.kind === 'rebase' && status.operation.paused) return 'nothing_to_skip'
+  return undefined
+}
+
+// Whether a request devpad turned down with a 4xx is one git ran and failed,
+// which may have rewritten files part-way all the same, as a switch to a
+// project branch says.
+export function failedPartWay(err: unknown): boolean {
+  return err instanceof ApiError && !mayHaveRun(err) && isRecord(err.body) && err.body.reloadFiles === true
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null
 }
 
 // The notice for a result, or null when there is nothing to say.
@@ -101,14 +145,23 @@ export function gitNoticeFor(read: GitRead, result: GitActionResult, words: GitW
   switch (read.outcome) {
     case 'done': {
       const text = typeof words.done === 'function' ? words.done(result) : words.done
+      if (result.hookError) return hookFailedNotice(text, result.hookError)
       return text ? { tone: 'success', text } : null
     }
     case 'unchanged': {
       const text = words.unchanged ?? (typeof words.done === 'function' ? words.done(result) : words.done)
       return text ? { tone: 'info', text } : null
     }
-    case 'stopped':
-      return { tone: 'info', text: words.stopped ?? operationStoppedText(result.operation) }
+    case 'stopped': {
+      // One devpad stopped where its time ran out waits where git was, which
+      // needn't be at a conflict.
+      if (read.reason === 'timed_out') return failedNotice(read, result, words)
+      // A rebase that stopped with no conflict to show for it, such as at an
+      // untracked file in its way, says what git said.
+      const text = operationStoppedText(result.operation)
+      if (!result.success && result.operation?.paused) return { tone: 'error', text, detail: shownOutput(result) }
+      return { tone: 'info', text: words.stopped ?? text }
+    }
     case 'refused':
       // The agent's own sentence stands in for a reason this IDE predates.
       return {
@@ -116,12 +169,22 @@ export function gitNoticeFor(read: GitRead, result: GitActionResult, words: GitW
         text: sentences(words.failed, gitReasonText(read.reason, { operation: result.operation }) ?? result.error),
       }
     default:
-      return {
-        tone: 'error',
-        text: sentences(words.failed, gitReasonText(read.reason, { operation: result.operation })),
-        detail: result.output || result.error || undefined,
-      }
+      return failedNotice(read, result, words)
   }
+}
+
+// The notice for an action git ran that didn't do its work.
+function failedNotice(read: GitRead, result: GitActionResult, words: GitWords): GitNotice {
+  return {
+    tone: 'error',
+    text: sentences(words.failed, gitReasonText(read.reason, { operation: result.operation, rewrote: read.reloadFiles })),
+    detail: shownOutput(result),
+  }
+}
+
+// What git printed, for a notice to show beneath its own words.
+function shownOutput(result: GitActionResult): string | undefined {
+  return result.output || result.error || undefined
 }
 
 // The notice for an action refused before it was sent, for why.
@@ -129,11 +192,30 @@ export function gitRefusedNotice(words: GitWords, why: string): GitNotice {
   return { tone: 'error', text: sentences(words.failed, why) }
 }
 
-// The notice for an action whose request failed before any result, such as
+// The notice for an action whose request failed with no result, such as on
 // a network error.
 export function gitErrorNotice(words: GitWords, err: unknown): GitNotice {
   const message = err instanceof Error ? err.message : ''
-  return { tone: 'error', text: words.failed, detail: message || undefined }
+  return {
+    tone: 'error',
+    text: sentences(words.failed, mayHaveRun(err) ? MAY_HAVE_RUN_TEXT : undefined),
+    detail: message || undefined,
+  }
+}
+
+// The notice for a project branch the workspace switched to. A post-checkout
+// hook that failed leaves it checked out.
+export function projectCheckoutNotice(res: CheckoutResult): GitNotice {
+  const done = `Switched to ${res.branch}`
+  return res.hookError ? hookFailedNotice(done, res.hookError) : { tone: 'success', text: done }
+}
+
+// The notice for a checkout whose post-checkout hook failed once it had
+// switched, after what it did, such as "Switched to x", with what the hook
+// said beneath. It stays until dismissed, as an error.
+function hookFailedNotice(done: string | undefined, hookError: string): GitNotice {
+  const text = done ? `${done.replace(/[.!]$/, '')}, but the post-checkout hook failed.` : 'The post-checkout hook failed.'
+  return { tone: 'error', text, detail: hookError }
 }
 
 // Joins a headline and the sentence that explains it.

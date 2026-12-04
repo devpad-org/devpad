@@ -2,11 +2,14 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCreateProjectWorkspaceNeverInjectsSSHKeys(t *testing.T) {
@@ -68,7 +71,7 @@ func TestProjectWorkspaceRepoOperations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("checkout: %v", err)
 	}
-	if checkout.Branch != "task/1" || checkout.Upstream != "devpad/task/1" || !checkout.Created || ra.bodies["/api/repo/checkout"] != "task-bundle" {
+	if checkout.Branch != "task/1" || checkout.Upstream != "devpad/task/1" || !checkout.Created || checkout.HookError != "hook said" || ra.bodies["/api/repo/checkout"] != "task-bundle" {
 		t.Fatalf("unexpected checkout: %+v body=%q", checkout, ra.bodies["/api/repo/checkout"])
 	}
 
@@ -83,6 +86,41 @@ func TestProjectWorkspaceRepoOperations(t *testing.T) {
 
 	if got, err := svc.FetchSandboxBase(ctx, 1, ws.ID, "main", strings.NewReader("latest-main")); err != nil || got.Branch != "devpad/main" {
 		t.Fatalf("fetch base: %+v %v", got, err)
+	}
+}
+
+// A switch to a project branch is waited for once its bundle is sent, as a
+// git action is, and given up if the bundle ends with the request first.
+func TestProjectCheckoutIsWaitedForOnceSent(t *testing.T) {
+	svc, ra := setupSandboxService(t)
+	ws, err := svc.CreateProjectWorkspace(context.Background(), 1, ProjectWorkspaceSpec{ProjectID: 7, Name: "proj"})
+	if err != nil {
+		t.Fatalf("create project workspace: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ra.mu.Lock()
+	ra.checkout = func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(200 * time.Millisecond):
+			json.NewEncoder(w).Encode(map[string]any{"branch": "main"})
+		}
+	}
+	ra.mu.Unlock()
+	if res, err := svc.CheckoutProjectBranch(ctx, 1, ws.ID, "main", strings.NewReader("bundle")); err != nil || res.Branch != "main" {
+		t.Fatalf("switch whose request went away: %+v %v", res, err)
+	}
+
+	// The bundle comes from the project's repo under the same request.
+	bundle, send := io.Pipe()
+	go func() {
+		send.Write([]byte("half a bun"))
+		send.CloseWithError(context.Canceled)
+	}()
+	if _, err := svc.CheckoutProjectBranch(context.Background(), 1, ws.ID, "main", bundle); !errors.Is(err, context.Canceled) {
+		t.Fatalf("switch whose bundle ended early: %v", err)
 	}
 }
 

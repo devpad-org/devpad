@@ -24,6 +24,8 @@ export interface GitStatus {
   blocked?: Partial<Record<GitAction, GitReason>>
   // Work holding the repo, which refuses every action that writes it.
   busy?: GitBusy | null
+  // The agent's rebase takes keepPublished, which an older one ignores.
+  keepsPublished?: boolean
 }
 
 // The actions POST /git/action takes.
@@ -92,6 +94,12 @@ export interface GitActionOptions {
   fingerprint?: string
   // Stage conflicted files that still hold conflict markers.
   force?: boolean
+  // The branch the action was started for, which the agent refuses it once
+  // another is checked out.
+  onBranch?: string
+  // Refuse a rebase that would rewrite commits the project's copy of the
+  // branch already has, until the user has confirmed it.
+  keepPublished?: boolean
 }
 
 // Why the agent refused or failed an action.
@@ -101,9 +109,16 @@ export type GitReason =
   | 'no_operation'
   | 'conflicts_unresolved'
   | 'conflict_markers'
+  | 'unstaged_changes'
+  | 'nothing_to_skip'
+  | 'rebase_not_begun'
+  | 'nothing_to_commit'
   | 'dirty_worktree'
+  | 'other_branch'
+  | 'published_commits'
   | 'not_fully_merged'
   | 'ssh_host_key'
+  | 'timed_out'
 
 // Work holding a workspace repo: one of devpad's git actions, or git run
 // outside them, such as a rebase in a terminal.
@@ -126,6 +141,20 @@ export interface GitOperation {
   // The commit a rebase stopped at, counting from 1, of total.
   step?: number
   total?: number
+  // A rebase that waits with no commit half-applied, as at an edit step of
+  // an interactive one: there is no commit to skip.
+  paused?: boolean
+  // A rebase that won't go on until what's staged has been committed, as at
+  // a break step of an interactive one, rather than Continue committing it.
+  commitFirst?: boolean
+  // A paused rebase whose Continue begins its step again, as one git was
+  // stopped part-way through: changes to tracked files may be what git had
+  // written for it, which it writes again, rather than the user's own.
+  replays?: boolean
+  // A rebase stopped before its first commit, part-way through checking out
+  // what it rebases onto, with HEAD still on the branch: what the checkout
+  // wrote shows as changes, and only Abort puts the branch back.
+  notBegun?: boolean
 }
 
 export interface GitCommit {
@@ -200,6 +229,9 @@ export interface GitActionResult {
   operation?: GitOperation
   // The commit a commit action made.
   commit?: string
+  // What the post-checkout hook said, or how it ended, where it failed once
+  // a checkout had switched branches, which is done all the same.
+  hookError?: string
   // The conflicted files Stage all left out, or those a conflict_markers
   // refusal names.
   paths?: string[]
@@ -306,6 +338,8 @@ export const gitApi = {
         keyType: opts.keyType ?? '',
         fingerprint: opts.fingerprint ?? '',
         force: opts.force ?? false,
+        onBranch: opts.onBranch ?? '',
+        keepPublished: opts.keepPublished ?? false,
       }
     )
   },

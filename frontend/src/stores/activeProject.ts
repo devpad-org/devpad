@@ -10,6 +10,11 @@ import { MAX_LATEST_SUBJECTS, pipelineApi, type BranchPipelineStanding, type Pip
 
 const POLL_INTERVAL_MS = 4000
 
+// What keeps a branch from being deleted, as devpad refuses it: a sandbox
+// owning it, an open merge request from it, or a task not yet merged or
+// cancelled that works on it or starts from it.
+export type BranchHolder = { kind: 'sandbox' } | { kind: 'mergeRequest'; id: number } | { kind: 'task'; id: number }
+
 // The project open in the IDE shell: its tasks, merge requests and agent
 // sandboxes, polled while the shell is mounted.
 export const useActiveProjectStore = defineStore('activeProject', () => {
@@ -85,6 +90,18 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
 
   function openMergeRequestFor(branch: string): MergeRequest | undefined {
     return openMergeRequests.value.find((mr) => mr.sourceBranch === branch)
+  }
+
+  function branchHolders(branch: string): BranchHolder[] {
+    const out: BranchHolder[] = []
+    if (sandboxes.value.some((s) => s.branch === branch)) out.push({ kind: 'sandbox' })
+    for (const mr of openMergeRequests.value) {
+      if (mr.sourceBranch === branch) out.push({ kind: 'mergeRequest', id: mr.id })
+    }
+    for (const t of tasks.value) {
+      if (t.status !== 'merged' && t.status !== 'cancelled' && (t.branch === branch || t.baseBranch === branch)) out.push({ kind: 'task', id: t.id })
+    }
+    return out
   }
 
   async function refresh() {
@@ -285,6 +302,7 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
     mergeRequestByTask,
     sandboxTask,
     openMergeRequestFor,
+    branchHolders,
     refresh,
     refreshBranches,
     refreshLatestPipelines,

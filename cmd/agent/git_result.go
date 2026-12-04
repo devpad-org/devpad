@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,14 +43,19 @@ type gitActionResult struct {
 	// writes the repo, empty on an unborn branch.
 	HeadBefore string `json:"headBefore,omitempty"`
 	HeadAfter  string `json:"headAfter,omitempty"`
-	// ReloadFiles is set when the action rewrote files on disk: HEAD's tree
-	// moved under a checkout, merge or rebase, conflict markers were
-	// written, or files were reset. Open editors are stale until reloaded.
+	// ReloadFiles is set when the action rewrote files on disk, or may have:
+	// HEAD's tree moved under a checkout, merge or rebase, conflict markers
+	// were written, files were reset, or git failed, which can leave the files
+	// it had written by then. Open editors are stale until reloaded.
 	ReloadFiles bool `json:"reloadFiles"`
 	// Operation is the rebase or merge left stopped part-way, if any.
 	Operation *gitOperation `json:"operation,omitempty"`
 	// Commit is the commit a commit action made.
 	Commit string `json:"commit,omitempty"`
+	// HookError is what the post-checkout hook said, or how it ended, where
+	// it failed once a checkout had switched branches, which is done all the
+	// same.
+	HookError string `json:"hookError,omitempty"`
 	// Paths are the files the outcome is about: those Stage all left out
 	// because they conflict, or those a conflict_markers refusal, or an
 	// unstage refused for conflicts_unresolved, names.
@@ -86,6 +92,24 @@ type repoSnapshot struct {
 	// ref is the branch HEAD names, empty while it is detached.
 	ref, head, tree string
 	op              *gitOperation
+}
+
+// checkoutActions switch to the branch they name, so one that git failed
+// with HEAD on that branch, where it wasn't before, has switched: git writes
+// the files, then HEAD, then runs the post-checkout hook and exits as it does.
+var checkoutActions = map[string]bool{
+	"checkout":     true,
+	"checkout-new": true,
+}
+
+// rebaseActions replay a rebase's steps, as a pull does where it rebases, so
+// git stopped part-way through one may have left a step out of what Continue
+// replays (rescheduleStoppedStep).
+var rebaseActions = map[string]bool{
+	"rebase":          true,
+	"rebase-continue": true,
+	"rebase-skip":     true,
+	"pull":            true,
 }
 
 // indexActions write only the index, or the files they name: none moves
@@ -136,7 +160,8 @@ func refusal(reason string, st gitRepoState, busy *gitBusy) *gitActionResult {
 // runGitAction runs one git action: refused while other work holds the
 // repo or its state blocks the action, else run, and its outcome read from
 // the repo before and after. A *gitActionError from fn is returned as the
-// error, for a 400.
+// error, for a 400. ctx is the request's, and only the wait for the lock ends
+// with it.
 func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (*gitActionResult, error) {
 	if gitWriteActions[req.Action] {
 		unlock, held := lockGitWrites(ctx, req.Action)
@@ -149,12 +174,22 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 		}
 	}
 
+	// From here the action runs to its end or its timeout, whatever becomes
+	// of the request: a connection that drops, as when a tab closes, is no
+	// reason to stop git with half its files written.
+	ctx, cancel := outliveRequest(ctx, gitActionTimeout(req.Action))
+	defer cancel()
+
 	op := gitOperationInProgress(ctx)
 	st := repoStateOf(op, parseGitStatus(ctx))
+	// A rebase stopped part-way detaches HEAD and has its own reason below.
+	if op == nil && req.OnBranch != "" && statusBranch(ctx) != req.OnBranch {
+		return refusal(reasonOtherBranch, st, nil), nil
+	}
 	if reason := blockedActions(st)[req.Action]; reason != "" {
 		return refusal(reason, st, nil), nil
 	}
-	if res := checkPreconditions(req, st); res != nil {
+	if res := checkPreconditions(ctx, req, st); res != nil {
 		return res, nil
 	}
 	if len(req.Files) == 0 {
@@ -172,10 +207,19 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	if errors.As(err, &actionErr) {
 		return nil, err
 	}
-	// An action that ran out of time leaves ctx spent, and what it left
-	// behind still has to be read.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
-	defer cancel()
+	timedOut := err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
+	// An action that ran out of time, or that the agent stopped, leaves ctx
+	// spent, and what it left behind still has to be read.
+	ctx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
+	defer cancelRead()
+	if err != nil && rebaseActions[req.Action] {
+		// Git that fails by itself leaves no step part-way, so this puts one
+		// back only where git was stopped. Where it can't, Continue tries
+		// again.
+		if err := rescheduleStoppedStep(ctx); err != nil {
+			log.Printf("git %s: %v", req.Action, err)
+		}
+	}
 	after := before
 	if !indexActions[req.Action] {
 		after = readRepoSnapshot(ctx, gitOperationInProgress(ctx))
@@ -190,12 +234,18 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	}
 	if err != nil {
 		res.Error = err.Error()
+		if checkoutActions[req.Action] && before.ref != after.ref && after.ref == "refs/heads/"+req.Branch {
+			res.HookError = whyGitFailed(out, err, timedOut)
+		}
 	}
 	moved := before.ref != after.ref || before.head != after.head || before.tree != after.tree
 	switch {
 	case after.op != nil && !sameOperation(before.op, after.op):
 		// A rebase or merge stopped, or a rebase went on to stop again.
 		res.Outcome = outcomeStopped
+	case res.HookError != "":
+		// It switched, which the hook's failure is said beside.
+		res.Outcome = outcomeDone
 	case err != nil:
 		res.Outcome = outcomeFailed
 	case headActions[req.Action] && !moved && after.op == nil:
@@ -204,23 +254,45 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 		res.Outcome = outcomeDone
 	}
 	if worktreeActions[req.Action] {
-		res.ReloadFiles = before.tree != after.tree || !sameOperation(before.op, after.op) ||
-			(req.Action == "discard" && err == nil)
+		// Git that fails part-way, as where a filter fails or the action runs
+		// out of time, leaves the files it had written by then. Their status
+		// needn't show it: a merge abort can rewrite a conflicted file and
+		// leave it conflicted in the index.
+		res.ReloadFiles = err != nil || req.Action == "discard" ||
+			before.tree != after.tree || !sameOperation(before.op, after.op)
 	}
 	if req.Action == "commit" && err == nil {
 		res.Commit = after.head
 	}
-	if req.Action == "stage" && len(req.Files) == 0 {
-		res.Paths = req.unmerged
+	if req.Action == "stage" && len(req.Files) == 0 && len(req.unmerged) > 0 {
+		// Read back, so the result never says a file was left out that wasn't.
+		res.Paths = readGitRepoState(ctx).Conflicted
 	}
-	if err != nil {
+	switch {
+	case res.HookError != "":
+		// Done, so there is no failure to give a reason for.
+	case timedOut:
+		res.Reason = reasonTimedOut
+	case err != nil:
 		res.Reason = failureReason(ctx, req, out, res)
 	}
 	return res, nil
 }
 
+// whyGitFailed says why git failed, for showing: what it printed, else how
+// it ended, or that it ran out of time.
+func whyGitFailed(out string, err error, timedOut bool) string {
+	if timedOut {
+		return "it took too long, so devpad stopped it"
+	}
+	if why := strings.TrimSpace(out); why != "" {
+		return why
+	}
+	return err.Error()
+}
+
 // plainResult is the result of an action that only moves refs or config,
-// which is done or failed.
+// which is done or failed. ctx is the action's.
 func plainResult(ctx context.Context, req gitActionRequest, out string, err error) (*gitActionResult, error) {
 	var actionErr *gitActionError
 	if errors.As(err, &actionErr) {
@@ -230,7 +302,11 @@ func plainResult(ctx context.Context, req gitActionRequest, out string, err erro
 		return &gitActionResult{Success: true, Outcome: outcomeDone, Output: strings.TrimSpace(out)}, nil
 	}
 	res := &gitActionResult{Outcome: outcomeFailed, Output: strings.TrimSpace(out), Error: err.Error()}
-	res.Reason = failureReason(ctx, req, out, res)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		res.Reason = reasonTimedOut
+	} else {
+		res.Reason = failureReason(ctx, req, out, res)
+	}
 	return res, nil
 }
 
@@ -282,8 +358,12 @@ func onlyUnmerged(ctx context.Context, branch string) bool {
 // checkPreconditions refuses an action whose outcome is already known to
 // be a failure, so the reason comes from the repo rather than from git's
 // complaint.
-func checkPreconditions(req gitActionRequest, st gitRepoState) *gitActionResult {
+func checkPreconditions(ctx context.Context, req gitActionRequest, st gitRepoState) *gitActionResult {
 	switch req.Action {
+	case "rebase":
+		if req.KeepPublished && rebaseRewritesPublished(ctx, rebaseOnto(req)) {
+			return refusal(reasonPublishedCommits, st, nil)
+		}
 	case "unstage":
 		// A conflicted file isn't staged: resetting it to HEAD would throw
 		// its conflict away, leaving its markers as an ordinary change.

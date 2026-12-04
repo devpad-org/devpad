@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // validatePath ensures the requested path is under the workspace root,
@@ -105,6 +107,12 @@ func resolveWritableMissingPath(cleaned string) (string, error) {
 	}
 }
 
+// missing reports whether err is of there being nothing at a path, which a
+// directory on the way to it being gone, or being a file now, also makes so.
+func missing(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
 func handleListFiles(w http.ResponseWriter, r *http.Request) {
 	dirPath, err := validatePath(r.URL.Query().Get("path"))
 	if err != nil {
@@ -131,16 +139,22 @@ func handleListFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+// handleReadFile answers 404 only when there is no file at the path, which
+// the editor closes an open file for.
 func handleReadFile(w http.ResponseWriter, r *http.Request) {
 	filePath, err := validatePath(r.URL.Query().Get("path"))
 	if err != nil {
+		if missing(err) {
+			writeErr(w, http.StatusNotFound, "file not found")
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	info, err := os.Stat(filePath)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if missing(err) {
 			writeErr(w, http.StatusNotFound, "file not found")
 			return
 		}
@@ -149,7 +163,7 @@ func handleReadFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if info.IsDir() {
-		writeErr(w, http.StatusBadRequest, "path is a directory")
+		writeErr(w, http.StatusNotFound, "path is a directory")
 		return
 	}
 

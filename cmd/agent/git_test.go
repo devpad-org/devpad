@@ -6,10 +6,31 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// v2 is one record of `git status --porcelain=v2 -z`, an ordinary change of
+// path, with code as it comes there: a dot for the side with no change.
+func v2(code, path string) string {
+	return "1 " + code + " N... 100644 100644 100644 1111111 2222222 " + path + "\x00"
+}
+
+func v2Renamed(code, path, from string) string {
+	return "2 " + code + " N... 100644 100644 100644 1111111 2222222 R100 " + path + "\x00" + from + "\x00"
+}
+
+func v2Unmerged(code, path string) string {
+	return "u " + code + " N... 100644 100644 100644 100644 1111111 2222222 3333333 " + path + "\x00"
+}
+
+// v2Submodule is a change of a submodule, with what it is of and the modes
+// of HEAD, the index and the work tree.
+func v2Submodule(code, what, modes, path string) string {
+	return "1 " + code + " " + what + " " + modes + " 1111111 2222222 " + path + "\x00"
+}
 
 func TestParseGitStatusOutput(t *testing.T) {
 	tests := []struct {
@@ -24,35 +45,35 @@ func TestParseGitStatusOutput(t *testing.T) {
 		},
 		{
 			name:  "untracked file",
-			input: "?? newfile.txt\x00",
+			input: "? newfile.txt\x00",
 			expected: []gitStatusEntry{
 				{Path: "newfile.txt", StatusCode: "??", Status: "untracked", Staged: false},
 			},
 		},
 		{
 			name:  "staged new file",
-			input: "A  main.go\x00",
+			input: v2("A.", "main.go"),
 			expected: []gitStatusEntry{
 				{Path: "main.go", StatusCode: "A ", Status: "added", Staged: true},
 			},
 		},
 		{
 			name:  "unstaged modification",
-			input: " M readme.md\x00",
+			input: v2(".M", "readme.md"),
 			expected: []gitStatusEntry{
 				{Path: "readme.md", StatusCode: " M", Status: "modified", Staged: false},
 			},
 		},
 		{
 			name:  "staged modification",
-			input: "M  readme.md\x00",
+			input: v2("M.", "readme.md"),
 			expected: []gitStatusEntry{
 				{Path: "readme.md", StatusCode: "M ", Status: "modified", Staged: true},
 			},
 		},
 		{
 			name:  "dual-status MM emits two entries",
-			input: "MM readme.md\x00",
+			input: v2("MM", "readme.md"),
 			expected: []gitStatusEntry{
 				{Path: "readme.md", StatusCode: "MM", Status: "modified", Staged: true},
 				{Path: "readme.md", StatusCode: "MM", Status: "modified", Staged: false},
@@ -60,7 +81,7 @@ func TestParseGitStatusOutput(t *testing.T) {
 		},
 		{
 			name:  "staged add then modified in worktree (AM)",
-			input: "AM newfile.go\x00",
+			input: v2("AM", "newfile.go"),
 			expected: []gitStatusEntry{
 				{Path: "newfile.go", StatusCode: "AM", Status: "added", Staged: true},
 				{Path: "newfile.go", StatusCode: "AM", Status: "modified", Staged: false},
@@ -68,51 +89,51 @@ func TestParseGitStatusOutput(t *testing.T) {
 		},
 		{
 			name:  "staged deletion",
-			input: "D  old.go\x00",
+			input: v2("D.", "old.go"),
 			expected: []gitStatusEntry{
 				{Path: "old.go", StatusCode: "D ", Status: "deleted", Staged: true},
 			},
 		},
 		{
 			name:  "unstaged deletion",
-			input: " D old.go\x00",
+			input: v2(".D", "old.go"),
 			expected: []gitStatusEntry{
 				{Path: "old.go", StatusCode: " D", Status: "deleted", Staged: false},
 			},
 		},
 		{
 			name:  "renamed file",
-			input: "R  new.go\x00old.go\x00",
+			input: v2Renamed("R.", "new.go", "old.go"),
 			expected: []gitStatusEntry{
 				{Path: "new.go", StatusCode: "R ", Status: "renamed", Staged: true},
 			},
 		},
 		{
 			name:  "ignored file",
-			input: "!! vendor/lib.so\x00",
+			input: "! vendor/lib.so\x00",
 			expected: []gitStatusEntry{
 				{Path: "vendor/lib.so", StatusCode: "!!", Status: "ignored", Staged: false},
 			},
 		},
 		{
 			name: "multiple files mixed statuses",
-			input: "M  staged.go\x00" +
-				" M unstaged.go\x00" +
-				"MM both.go\x00" +
-				"?? new.txt\x00" +
-				"A  added.go\x00",
+			input: v2("M.", "staged.go") +
+				v2(".M", "unstaged.go") +
+				v2("MM", "both.go") +
+				v2("A.", "added.go") +
+				"? new.txt\x00",
 			expected: []gitStatusEntry{
 				{Path: "staged.go", StatusCode: "M ", Status: "modified", Staged: true},
 				{Path: "unstaged.go", StatusCode: " M", Status: "modified", Staged: false},
 				{Path: "both.go", StatusCode: "MM", Status: "modified", Staged: true},
 				{Path: "both.go", StatusCode: "MM", Status: "modified", Staged: false},
-				{Path: "new.txt", StatusCode: "??", Status: "untracked", Staged: false},
 				{Path: "added.go", StatusCode: "A ", Status: "added", Staged: true},
+				{Path: "new.txt", StatusCode: "??", Status: "untracked", Staged: false},
 			},
 		},
 		{
 			name:  "staged add then deleted in worktree (AD)",
-			input: "AD newfile.go\x00",
+			input: v2("AD", "newfile.go"),
 			expected: []gitStatusEntry{
 				{Path: "newfile.go", StatusCode: "AD", Status: "added", Staged: true},
 				{Path: "newfile.go", StatusCode: "AD", Status: "deleted", Staged: false},
@@ -120,7 +141,7 @@ func TestParseGitStatusOutput(t *testing.T) {
 		},
 		{
 			name:  "conflicted paths are one unstaged entry each",
-			input: "UU both.go\x00AA added.go\x00DU gone.go\x00UD kept.go\x00",
+			input: v2Unmerged("UU", "both.go") + v2Unmerged("AA", "added.go") + v2Unmerged("DU", "gone.go") + v2Unmerged("UD", "kept.go"),
 			expected: []gitStatusEntry{
 				{Path: "both.go", StatusCode: "UU", Status: "conflicted", Staged: false},
 				{Path: "added.go", StatusCode: "AA", Status: "conflicted", Staged: false},
@@ -130,7 +151,7 @@ func TestParseGitStatusOutput(t *testing.T) {
 		},
 		{
 			name:  "a rename keeps the new path and skips the old",
-			input: "R  new name.go\x00old name.go\x00 M after.go\x00",
+			input: v2Renamed("R.", "new name.go", "old name.go") + v2(".M", "after.go"),
 			expected: []gitStatusEntry{
 				{Path: "new name.go", StatusCode: "R ", Status: "renamed", Staged: true},
 				{Path: "after.go", StatusCode: " M", Status: "modified", Staged: false},
@@ -139,7 +160,7 @@ func TestParseGitStatusOutput(t *testing.T) {
 		{
 			// Without -z, git quotes these: "my file.txt", "caf\303\251.md".
 			name:  "paths with spaces, quotes and accents come as they are",
-			input: "UU my file.txt\x00 M caf\u00e9.md\x00?? say \"hi\".txt\x00",
+			input: v2Unmerged("UU", "my file.txt") + v2(".M", "caf\u00e9.md") + "? say \"hi\".txt\x00",
 			expected: []gitStatusEntry{
 				{Path: "my file.txt", StatusCode: "UU", Status: "conflicted", Staged: false},
 				{Path: "caf\u00e9.md", StatusCode: " M", Status: "modified", Staged: false},
@@ -150,9 +171,32 @@ func TestParseGitStatusOutput(t *testing.T) {
 			// A rename's old path, as a field of its own, is never an entry
 			// however it reads.
 			name:  "a rename from a path that looks like a status line",
-			input: "R  b.go\x00?? a.go\x00",
+			input: v2Renamed("R.", "b.go", "? a.go"),
 			expected: []gitStatusEntry{
 				{Path: "b.go", StatusCode: "R ", Status: "renamed", Staged: true},
+			},
+		},
+		{
+			name:  "a header, which status.showStash asks for, is no entry",
+			input: "# stash 1\x00" + v2(".M", "a.go"),
+			expected: []gitStatusEntry{
+				{Path: "a.go", StatusCode: " M", Status: "modified", Staged: false},
+			},
+		},
+		{
+			name: "changes to submodules, marked where they aren't staged",
+			input: v2Submodule(".M", "S.M.", "160000 160000 160000", "content") +
+				v2Submodule(".D", "S...", "160000 160000 000000", "gone") +
+				v2Submodule("M.", "S...", "160000 160000 160000", "staged") +
+				v2Submodule("MM", "SC..", "160000 160000 160000", "both") +
+				v2Submodule("D.", "S...", "160000 000000 000000", "removed"),
+			expected: []gitStatusEntry{
+				{Path: "content", StatusCode: " M", Status: "modified", submodule: true},
+				{Path: "gone", StatusCode: " D", Status: "deleted", submodule: true},
+				{Path: "staged", StatusCode: "M ", Status: "modified", Staged: true},
+				{Path: "both", StatusCode: "MM", Status: "modified", Staged: true},
+				{Path: "both", StatusCode: "MM", Status: "modified", submodule: true},
+				{Path: "removed", StatusCode: "D ", Status: "deleted", Staged: true},
 			},
 		},
 	}
@@ -176,6 +220,9 @@ func TestParseGitStatusOutput(t *testing.T) {
 				}
 				if g.Staged != want.Staged {
 					t.Errorf("[%d] Staged: got %v, want %v", i, g.Staged, want.Staged)
+				}
+				if g.submodule != want.submodule {
+					t.Errorf("[%d] submodule: got %v, want %v", i, g.submodule, want.submodule)
 				}
 			}
 		})
@@ -868,6 +915,723 @@ func TestRebaseStopsOnAConflictUntilContinued(t *testing.T) {
 	}
 }
 
+// A conflicted file is compared with HEAD's side, which a file HEAD deleted
+// or never had lacks, and the work tree may lack it too: each still has a
+// diff.
+func TestDiffOfAConflictedFileOneSideLacks(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	runGit(t, repo, "config", "user.name", "test")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	// Enough lines for git to see a rename.
+	renamed := "one\ntwo\nthree\nfour\nfive\n"
+	commitFile(t, repo, "ours-gone.txt", "base\n")
+	commitFile(t, repo, "theirs-gone.txt", "base\n")
+	commitFile(t, repo, "renamed.txt", renamed)
+	runGit(t, repo, "checkout", "-q", "-b", "feature")
+	commitFile(t, repo, "ours-gone.txt", "feature\n")
+	runGit(t, repo, "rm", "-q", "theirs-gone.txt")
+	runGit(t, repo, "mv", "renamed.txt", "theirs name.txt")
+	runGit(t, repo, "commit", "-q", "-m", "feature")
+	runGit(t, repo, "checkout", "-q", "main")
+	runGit(t, repo, "rm", "-q", "ours-gone.txt")
+	commitFile(t, repo, "theirs-gone.txt", "main\n")
+	runGit(t, repo, "mv", "renamed.txt", "ours name.txt")
+	runGit(t, repo, "commit", "-q", "-m", "main")
+	withWorkspaceRoot(t, repo)
+	if res := doGitAction(t, `{"action":"merge","branch":"feature"}`); res.Outcome != outcomeStopped {
+		t.Fatalf("merge: %+v", res)
+	}
+
+	codes := map[string]string{}
+	for _, f := range readGitStatus(t).Files {
+		if f.Status == "conflicted" {
+			codes[f.Path] = f.StatusCode
+		}
+	}
+	for _, tt := range []struct{ code, path, old, new string }{
+		{"DU", "ours-gone.txt", "", "feature\n"},
+		{"UD", "theirs-gone.txt", "main\n", "main\n"},
+		{"AU", "ours name.txt", renamed, renamed},
+		{"UA", "theirs name.txt", "", renamed},
+		// Neither side has it, so what they both removed shows.
+		{"DD", "renamed.txt", renamed, ""},
+	} {
+		if codes[tt.path] != tt.code {
+			t.Fatalf("%s is %q, want %s: %v", tt.path, codes[tt.path], tt.code, codes)
+		}
+		diff, err := gitWorkingFileDiff(context.Background(), tt.path, false)
+		if err != nil {
+			t.Errorf("%s %s: %v", tt.code, tt.path, err)
+			continue
+		}
+		if diff.Path != tt.path || diff.Status != "conflicted" || diff.OldContent != tt.old || diff.NewContent != tt.new {
+			t.Errorf("%s %s: %+v", tt.code, tt.path, diff)
+		}
+	}
+
+	// A file the user resolves by deleting it shows that it goes.
+	if err := os.Remove(filepath.Join(repo, "ours-gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if diff, err := gitWorkingFileDiff(context.Background(), "ours-gone.txt", false); err != nil || diff.OldContent != "base\n" || diff.NewContent != "" {
+		t.Errorf("a conflicted file deleted from the work tree: %+v, %v", diff, err)
+	}
+}
+
+// Git won't go on with a rebase past changes not staged, and says it's the
+// conflicts, so devpad refuses it with the reason itself.
+func TestRebaseContinueWaitsForUnstagedChanges(t *testing.T) {
+	repo := conflictingRepo(t)
+	postGitAction(t, `{"action":"rebase","branch":"main"}`)
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("both\n")
+	postGitAction(t, `{"action":"stage","files":["a.txt"]}`)
+	write("both, better\n")
+
+	if st := readGitStatus(t); st.Blocked["rebase-continue"] != reasonUnstagedChanges {
+		t.Fatalf("blocked = %v", st.Blocked)
+	}
+	if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonUnstagedChanges {
+		t.Fatalf("rebase-continue with a change not staged: %+v", res)
+	}
+	postGitAction(t, `{"action":"stage","files":["a.txt"]}`)
+	if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+		t.Fatalf("rebase-continue: %+v", res)
+	}
+	if got := runGit(t, repo, "show", "feature:a.txt"); got != "both, better" {
+		t.Fatalf("a.txt = %q", got)
+	}
+}
+
+// interactiveRebase runs an interactive rebase in the workspace repo, its
+// list of steps changed by sequenceEditor, and returns what it stopped as.
+func interactiveRebase(t *testing.T, sequenceEditor string, args ...string) *gitOperation {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"rebase", "-i"}, args...)...)
+	cmd.Dir = workspaceRoot
+	cmd.Env = append(os.Environ(), "GIT_SEQUENCE_EDITOR="+sequenceEditor, "GIT_EDITOR=true")
+	// An exec that fails or a conflict ends the command with an error.
+	out, _ := cmd.CombinedOutput()
+	st := readGitStatus(t)
+	if st.Operation == nil {
+		t.Fatalf("the rebase didn't stop: %s", out)
+	}
+	return st.Operation
+}
+
+func writeWorkspaceFile(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(workspaceRoot, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// linearRepo makes a repo on main whose four commits each set a.txt to
+// their number, so that reordering them conflicts.
+func linearRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	runGit(t, repo, "config", "user.name", "test")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	for _, content := range []string{"1\n", "2\n", "3\n", "4\n"} {
+		commitFile(t, repo, "a.txt", content)
+	}
+	withWorkspaceRoot(t, repo)
+	return repo
+}
+
+// fixupEarly is a sequence editor for the last three commits of linearRepo:
+// the last becomes a fixup of the first, before the second it was made on.
+const fixupEarly = "sed -i -e '3s/^pick/fixup/' -e '2{h;d}' -e '3{G}'"
+
+// A rebase stopped with no commit half-applied says so: there is nothing to
+// resolve, and git's skip would leave no commit out.
+func TestRebasePausedBetweenCommits(t *testing.T) {
+	for _, tt := range []struct {
+		name, editor string
+		paused       bool
+	}{
+		{"an edit", "sed -i '1s/^pick/edit/'", true},
+		{"a break", "sed -i '1a break'", true},
+		{"an exec that failed", "sed -i '1a exec false'", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			branchedRepo(t)
+			if op := interactiveRebase(t, tt.editor, "HEAD~1"); op.Kind != "rebase" || op.Paused != tt.paused {
+				t.Fatalf("operation = %+v", op)
+			}
+		})
+	}
+
+	t.Run("a conflict, resolved or not", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		if op := interactiveRebase(t, "true", "main"); op.Paused {
+			t.Fatalf("operation = %+v", op)
+		}
+		runGit(t, repo, "checkout", "--theirs", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		if op := readGitStatus(t).Operation; op == nil || op.Paused {
+			t.Fatalf("operation once resolved = %+v", op)
+		}
+	})
+
+	t.Run("a conflict, then an edit", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		interactiveRebase(t, "sed -i '2s/^pick/edit/'", "main")
+		runGit(t, repo, "checkout", "--theirs", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		res := doGitAction(t, `{"action":"rebase-continue"}`)
+		if want := (gitOperation{Kind: "rebase", Branch: "feature", Step: 2, Total: 2, Paused: true}); res.Outcome != outcomeStopped || res.Operation == nil || *res.Operation != want {
+			t.Fatalf("rebase-continue to an edit: %+v, operation %+v", res, res.Operation)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone || res.Operation != nil {
+			t.Fatalf("rebase-continue past the edit: %+v", res)
+		}
+	})
+
+	t.Run("an untracked file in a commit's way", func(t *testing.T) {
+		repo := branchedRepo(t)
+		commitFile(t, repo, "c.txt", "c\n")
+		runGit(t, repo, "rm", "-q", "c.txt")
+		runGit(t, repo, "commit", "-q", "-m", "drop c.txt")
+		runGit(t, repo, "checkout", "-q", "main")
+		commitFile(t, repo, "m.txt", "m\n")
+		runGit(t, repo, "checkout", "-q", "feature")
+		inTheWay := filepath.Join(repo, "c.txt")
+		if err := os.WriteFile(inTheWay, []byte("mine\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := doGitAction(t, `{"action":"rebase","branch":"main"}`)
+		if res.Success || res.Outcome != outcomeStopped || res.Operation == nil || !res.Operation.Paused {
+			t.Fatalf("rebase: %+v, operation %+v", res, res.Operation)
+		}
+		// Moved away, the commit is tried again.
+		if err := os.Remove(inTheWay); err != nil {
+			t.Fatal(err)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if got := runGit(t, repo, "log", "--format=%s", "main..feature"); got != "drop c.txt\nadd c.txt\nadd b.txt" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+	})
+
+	t.Run("a fixup that conflicts, resolved or not", func(t *testing.T) {
+		repo := linearRepo(t)
+		if op := interactiveRebase(t, fixupEarly, "HEAD~3"); op.Paused {
+			t.Fatalf("operation = %+v", op)
+		}
+		runGit(t, repo, "checkout", "--theirs", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		if op := readGitStatus(t).Operation; op == nil || op.Paused {
+			t.Fatalf("operation once resolved = %+v", op)
+		}
+		// Committed by hand, it is no longer half-applied.
+		runGit(t, repo, "commit", "-q", "-m", "by hand")
+		if op := readGitStatus(t).Operation; op == nil || !op.Paused {
+			t.Fatalf("operation once committed = %+v", op)
+		}
+	})
+
+	t.Run("a conflict resolved to nothing", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		interactiveRebase(t, "true", "main")
+		runGit(t, repo, "checkout", "--ours", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		if st := readGitStatus(t); len(st.Files) != 0 || st.Operation == nil || st.Operation.Paused {
+			t.Fatalf("status = %+v", st)
+		}
+	})
+
+	t.Run("a conflict committed by hand", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		interactiveRebase(t, "true", "main")
+		runGit(t, repo, "checkout", "--theirs", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		runGit(t, repo, "commit", "-q", "-m", "by hand")
+		if op := readGitStatus(t).Operation; op == nil || !op.Paused {
+			t.Fatalf("operation = %+v", op)
+		}
+		// Nor is there a commit to leave out once there is more to commit.
+		writeWorkspaceFile(t, "c.txt", "c\n")
+		runGit(t, repo, "add", "c.txt")
+		if op := readGitStatus(t).Operation; op == nil || !op.Paused {
+			t.Fatalf("operation with more staged = %+v", op)
+		}
+		runGit(t, repo, "rm", "-q", "-f", "c.txt")
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if got := runGit(t, repo, "log", "--format=%s", "main..feature"); got != "add b.txt\nby hand" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+	})
+
+	t.Run("a commit that became empty, until committed by hand", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		runGit(t, repo, "checkout", "-q", "main")
+		commitFile(t, repo, "a.txt", "feature\n")
+		runGit(t, repo, "checkout", "-q", "feature")
+		// A commit that stays empty stops an interactive rebase.
+		if op := interactiveRebase(t, "true", "--reapply-cherry-picks", "main"); op.Paused {
+			t.Fatalf("operation = %+v", op)
+		}
+		runGit(t, repo, "commit", "-q", "--allow-empty", "-m", "by hand")
+		if op := readGitStatus(t).Operation; op == nil || !op.Paused {
+			t.Fatalf("operation once committed = %+v", op)
+		}
+	})
+
+	// The commit is made before its new message is asked for.
+	t.Run("a reword whose hook failed", func(t *testing.T) {
+		repo := branchedRepo(t)
+		runGit(t, repo, "checkout", "-q", "main")
+		commitFile(t, repo, "c.txt", "c\n")
+		runGit(t, repo, "checkout", "-q", "feature")
+		hook := filepath.Join(repo, ".git", "hooks", "commit-msg")
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if op := interactiveRebase(t, "sed -i '1s/^pick/reword/'", "main"); !op.Paused {
+			t.Fatalf("operation = %+v", op)
+		}
+		if got := runGit(t, repo, "log", "-1", "--format=%s"); got != "add b.txt" {
+			t.Fatalf("HEAD is %q", got)
+		}
+	})
+
+	t.Run("a merge step that conflicts, resolved or not", func(t *testing.T) {
+		repo := mergeStepRepo(t)
+		if op := interactiveRebase(t, "sed -i '1a merge side'", "HEAD~1"); op.Paused {
+			t.Fatalf("operation = %+v", op)
+		}
+		writeWorkspaceFile(t, "a.txt", "both\n")
+		runGit(t, repo, "add", "a.txt")
+		// Skipping it still leaves the merge out.
+		if op := readGitStatus(t).Operation; op == nil || op.Paused {
+			t.Fatalf("operation once resolved = %+v", op)
+		}
+		runGit(t, repo, "commit", "-q", "-m", "by hand")
+		if op := readGitStatus(t).Operation; op == nil || !op.Paused {
+			t.Fatalf("operation once committed = %+v", op)
+		}
+	})
+
+	t.Run("Continue reaching a merge step that conflicts", func(t *testing.T) {
+		repo := mergeStepRepo(t)
+		interactiveRebase(t, "sed -i '1a break\\nmerge side'", "HEAD~1")
+		res := doGitAction(t, `{"action":"rebase-continue"}`)
+		if want := (gitOperation{Kind: "rebase", Branch: "main", Step: 3, Total: 3}); res.Outcome != outcomeStopped || res.Operation == nil || *res.Operation != want {
+			t.Fatalf("rebase-continue: %+v, operation %+v", res, res.Operation)
+		}
+		if res := doGitAction(t, `{"action":"rebase-skip"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-skip: %+v", res)
+		}
+		if got := runGit(t, repo, "log", "-1", "--format=%s", "main"); got != "add c.txt" {
+			t.Fatalf("main's tip is %q, want the merge left out", got)
+		}
+	})
+
+	t.Run("a merge step an untracked file is in the way of", func(t *testing.T) {
+		repo := mergeStepRepo(t)
+		runGit(t, repo, "checkout", "-q", "side")
+		commitFile(t, repo, "new.txt", "new\n")
+		runGit(t, repo, "checkout", "-q", "main")
+		writeWorkspaceFile(t, "new.txt", "mine\n")
+		if op := interactiveRebase(t, "sed -i '1a merge side'", "HEAD~1"); !op.Paused {
+			t.Fatalf("operation = %+v", op)
+		}
+	})
+}
+
+// mergeStepRepo makes a repo on main, whose last two commits change a.txt,
+// which side's one commit conflicts with, and add c.txt.
+func mergeStepRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	runGit(t, repo, "config", "user.name", "test")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	commitFile(t, repo, "a.txt", "base\n")
+	runGit(t, repo, "checkout", "-q", "-b", "side")
+	commitFile(t, repo, "a.txt", "side\n")
+	runGit(t, repo, "checkout", "-q", "main")
+	commitFile(t, repo, "a.txt", "main\n")
+	commitFile(t, repo, "c.txt", "c\n")
+	withWorkspaceRoot(t, repo)
+	return repo
+}
+
+// Git won't commit what's staged as it goes on from a stop with no commit to
+// put it in, so the user commits it first, from Source Control or not.
+func TestRebaseCommitsFirstWhereContinueWont(t *testing.T) {
+	for _, tt := range []struct {
+		name, editor, onto string
+		// do gets from the stop to where Continue won't commit.
+		do func(t *testing.T, repo string)
+		// outcome is Continue's once the change is committed, and commits
+		// what HEAD then has, newest first.
+		outcome, commits string
+	}{
+		{"a break", "sed -i '1a break'", "HEAD~2", nil,
+			outcomeDone, "add a.txt\nfix\nadd a.txt\nadd a.txt\nadd a.txt"},
+		{"an exec that failed", "sed -i '1a exec false'", "HEAD~2", nil,
+			outcomeDone, "add a.txt\nfix\nadd a.txt\nadd a.txt\nadd a.txt"},
+		{"an edit with a commit of the user's own", "sed -i '1s/^pick/edit/'", "HEAD~2", func(t *testing.T, repo string) {
+			commitFile(t, repo, "b.txt", "b\n")
+		}, outcomeDone, "add a.txt\nfix\nadd b.txt\nadd a.txt\nadd a.txt\nadd a.txt"},
+		{"an edit being split", "sed -i '1s/^pick/edit/'", "HEAD~2", func(t *testing.T, repo string) {
+			runGit(t, repo, "reset", "-q", "HEAD~1")
+		}, outcomeDone, "add a.txt\nfix\nadd a.txt\nadd a.txt"},
+		// The commit the fixup went before conflicts in its turn.
+		{"a fixup committed by hand", fixupEarly, "HEAD~3", func(t *testing.T, repo string) {
+			runGit(t, repo, "checkout", "--theirs", "a.txt")
+			runGit(t, repo, "add", "a.txt")
+			runGit(t, repo, "commit", "-q", "-m", "by hand")
+		}, outcomeStopped, "fix\nby hand\nadd a.txt\nadd a.txt"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := linearRepo(t)
+			interactiveRebase(t, tt.editor, tt.onto)
+			if tt.do != nil {
+				tt.do(t, repo)
+			}
+			if st := readGitStatus(t); st.Blocked["commit"] != "" || !st.Operation.CommitFirst || !st.Operation.Paused {
+				t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+			}
+
+			// A change goes on uncommitted neither before it is staged nor
+			// after.
+			refused := func(when string) {
+				t.Helper()
+				if st := readGitStatus(t); st.Blocked["rebase-continue"] != reasonDirtyWorktree {
+					t.Fatalf("blocked with a change %s = %v", when, st.Blocked)
+				}
+				if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonDirtyWorktree {
+					t.Fatalf("rebase-continue with a change %s: %+v", when, res)
+				}
+			}
+			was, err := os.ReadFile(filepath.Join(repo, "a.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeWorkspaceFile(t, "a.txt", "fixed\n")
+			refused("not staged")
+			writeWorkspaceFile(t, "a.txt", string(was))
+			writeWorkspaceFile(t, "fix.txt", "fix\n")
+			doGitAction(t, `{"action":"stage"}`)
+			refused("staged")
+
+			if res := doGitAction(t, `{"action":"commit","message":"fix"}`); res.Outcome != outcomeDone || res.Commit == "" {
+				t.Fatalf("commit: %+v", res)
+			}
+			if st := readGitStatus(t); st.Blocked["rebase-continue"] != "" {
+				t.Fatalf("blocked once committed = %v", st.Blocked)
+			}
+			if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != tt.outcome {
+				t.Fatalf("rebase-continue: %+v", res)
+			}
+			if got := runGit(t, repo, "log", "--format=%s"); got != tt.commits {
+				t.Fatalf("commits:\n%s\nwant\n%s", got, tt.commits)
+			}
+		})
+	}
+
+	t.Run("not at an edit, whose changes Continue adds to its commit", func(t *testing.T) {
+		repo := linearRepo(t)
+		interactiveRebase(t, "sed -i '1s/^pick/edit/'", "HEAD~2")
+		writeWorkspaceFile(t, "fix.txt", "fix\n")
+		doGitAction(t, `{"action":"stage"}`)
+		if st := readGitStatus(t); st.Blocked["commit"] != reasonOperationInProgress || st.Blocked["rebase-continue"] != "" {
+			t.Fatalf("blocked = %v", st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if got := runGit(t, repo, "show", "--format=", "--name-only", "HEAD~1"); got != "a.txt\nfix.txt" {
+			t.Fatalf("the edited commit changes %q", got)
+		}
+	})
+
+	// A merge or cherry-pick that conflicts beside the rebase isn't a step of
+	// its own: there is nothing to skip, and the user's commit finishes it.
+	for _, tt := range []struct {
+		name, editor, git string
+		parents           int
+	}{
+		{"a merge that an exec ran", "sed -i '1a exec git merge side'", "", 2},
+		{"a merge at an edit", "sed -i '1s/^pick/edit/'", "merge", 2},
+		{"a cherry-pick at an edit", "sed -i '1s/^pick/edit/'", "cherry-pick", 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := mergeStepRepo(t)
+			interactiveRebase(t, tt.editor, "HEAD~1")
+			if tt.git != "" {
+				cmd := exec.Command("git", tt.git, "side")
+				cmd.Dir = repo
+				if out, err := cmd.CombinedOutput(); err == nil {
+					t.Fatalf("git %s didn't conflict: %s", tt.git, out)
+				}
+			}
+			st := readGitStatus(t)
+			if !st.Operation.Paused || st.Blocked["commit"] != reasonConflictsUnresolved || st.Blocked["rebase-continue"] != reasonConflictsUnresolved {
+				t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+			}
+			writeWorkspaceFile(t, "a.txt", "both\n")
+			doGitAction(t, `{"action":"stage","files":["a.txt"]}`)
+			if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonDirtyWorktree {
+				t.Fatalf("rebase-continue: %+v", res)
+			}
+			if res := doGitAction(t, `{"action":"commit","message":"resolved"}`); res.Outcome != outcomeDone {
+				t.Fatalf("commit: %+v", res)
+			}
+			if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+				t.Fatalf("rebase-continue: %+v", res)
+			}
+			if got := strings.Fields(runGit(t, repo, "log", "-1", "--format=%s %p", "main")); got[0] != "resolved" || len(got) != 1+tt.parents {
+				t.Fatalf("main's tip = %q, want %d parents", got, tt.parents)
+			}
+		})
+	}
+}
+
+// Git neither counts a submodule's changes as ones a rebase would lose nor
+// can stage its content, so only a submodule staged at another commit holds
+// a rebase up.
+func TestRebaseLeavesSubmodulesOutOfAccount(t *testing.T) {
+	source := t.TempDir()
+	runGit(t, source, "init", "-q", "-b", "main")
+	commitFile(t, source, "s.txt", "1\n")
+	commitFile(t, source, "s.txt", "2\n")
+	withSubmodule := func(t *testing.T) string {
+		t.Helper()
+		repo := conflictingRepo(t)
+		runGit(t, repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "sub")
+		runGit(t, repo, "commit", "-q", "-m", "add sub")
+		return repo
+	}
+
+	for _, tt := range []struct {
+		name   string
+		change func(t *testing.T, repo string)
+	}{
+		{"its content", func(t *testing.T, repo string) { writeWorkspaceFile(t, "sub/s.txt", "changed\n") }},
+		{"an untracked file in it", func(t *testing.T, repo string) { writeWorkspaceFile(t, "sub/new.txt", "new\n") }},
+		{"its commit", func(t *testing.T, repo string) {
+			runGit(t, filepath.Join(repo, "sub"), "checkout", "-q", "HEAD~1")
+		}},
+		{"its absence", func(t *testing.T, repo string) {
+			if err := os.RemoveAll(filepath.Join(repo, "sub")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := withSubmodule(t)
+			tt.change(t, repo)
+			changed := false
+			for _, f := range readGitStatus(t).Files {
+				changed = changed || f.Path == "sub" && !f.Staged
+			}
+			if !changed {
+				t.Fatal("status doesn't list the submodule as changed")
+			}
+			if res := doGitAction(t, `{"action":"rebase","branch":"main"}`); res.Outcome != outcomeStopped {
+				t.Fatalf("rebase: %+v", res)
+			}
+			writeWorkspaceFile(t, "a.txt", "both\n")
+			doGitAction(t, `{"action":"stage","files":["a.txt"]}`)
+			if st := readGitStatus(t); st.Blocked["rebase-continue"] != "" {
+				t.Fatalf("blocked = %v", st.Blocked)
+			}
+			if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+				t.Fatalf("rebase-continue: %+v", res)
+			}
+		})
+	}
+
+	t.Run("but for a commit staged", func(t *testing.T) {
+		repo := withSubmodule(t)
+		runGit(t, filepath.Join(repo, "sub"), "checkout", "-q", "HEAD~1")
+		runGit(t, repo, "add", "sub")
+		if res := doGitAction(t, `{"action":"rebase","branch":"main"}`); res.Outcome != outcomeRefused || res.Reason != reasonDirtyWorktree {
+			t.Fatalf("rebase: %+v", res)
+		}
+	})
+}
+
+// A rebase on git's apply backend goes on only by committing what's staged,
+// so where nothing is, git rebase --continue fails and only its skip gets
+// past the stop. Devpad's Continue does that for a commit made by hand, and
+// never where it would leave one out.
+func TestRebaseOnTheApplyBackend(t *testing.T) {
+	// stopped rebases feature, whose first commit conflicts.
+	stopped := func(t *testing.T) string {
+		t.Helper()
+		repo := conflictingRepo(t)
+		runGit(t, repo, "config", "rebase.backend", "apply")
+		if res := doGitAction(t, `{"action":"rebase","branch":"main"}`); res.Outcome != outcomeStopped || res.Operation == nil || res.Operation.Paused {
+			t.Fatalf("rebase: %+v, operation %+v", res, res.Operation)
+		}
+		return repo
+	}
+	resolve := func(t *testing.T, repo, content string) {
+		t.Helper()
+		writeWorkspaceFile(t, "a.txt", content)
+		runGit(t, repo, "add", "a.txt")
+	}
+	commitByHand := func(t *testing.T) string {
+		t.Helper()
+		repo := stopped(t)
+		resolve(t, repo, "both\n")
+		runGit(t, repo, "commit", "-q", "-m", "by hand")
+		return repo
+	}
+	commits := func(t *testing.T, repo string) string {
+		t.Helper()
+		return runGit(t, repo, "log", "--format=%s", "main..feature")
+	}
+
+	t.Run("a conflict resolved", func(t *testing.T) {
+		repo := stopped(t)
+		resolve(t, repo, "both\n")
+		if st := readGitStatus(t); st.Operation == nil || st.Operation.Paused || st.Blocked["rebase-continue"] != "" || st.Blocked["rebase-skip"] != "" {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if got := commits(t, repo); got != "add b.txt\nadd a.txt" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+	})
+
+	t.Run("a conflict committed by hand", func(t *testing.T) {
+		repo := commitByHand(t)
+		if st := readGitStatus(t); st.Operation == nil || !st.Operation.Paused || st.Blocked["rebase-skip"] != reasonNothingToSkip || st.Blocked["rebase-continue"] != "" {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-skip"}`); res.Outcome != outcomeRefused || res.Reason != reasonNothingToSkip {
+			t.Fatalf("rebase-skip: %+v", res)
+		}
+		writeWorkspaceFile(t, "untracked.txt", "mine\n")
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone || !res.Success || res.Operation != nil {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if got := commits(t, repo); got != "add b.txt\nby hand" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+		if b, err := os.ReadFile(filepath.Join(repo, "untracked.txt")); err != nil || string(b) != "mine\n" {
+			t.Fatalf("untracked.txt = %q, %v", b, err)
+		}
+	})
+
+	t.Run("a conflict committed by hand, then more staged", func(t *testing.T) {
+		repo := commitByHand(t)
+		writeWorkspaceFile(t, "c.txt", "c\n")
+		runGit(t, repo, "add", "c.txt")
+		if st := readGitStatus(t); st.Operation == nil || !st.Operation.Paused || st.Blocked["rebase-continue"] != "" {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		// Git commits it with the message of the commit it stopped at.
+		if got := commits(t, repo); got != "add b.txt\nadd a.txt\nby hand" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+	})
+
+	// Git's skip resets what isn't committed.
+	t.Run("a conflict committed by hand, then a change not staged", func(t *testing.T) {
+		repo := commitByHand(t)
+		writeWorkspaceFile(t, "a.txt", "both, better\n")
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonUnstagedChanges {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		// Nor does the action skip over a change made since it was checked.
+		if out, err := actionRebaseContinue(context.Background(), gitActionRequest{}); err == nil {
+			t.Fatalf("rebase went on: %s", out)
+		}
+		if b, err := os.ReadFile(filepath.Join(repo, "a.txt")); err != nil || string(b) != "both, better\n" {
+			t.Fatalf("a.txt = %q, %v", b, err)
+		}
+	})
+
+	// Skipping would drop the merge, which git has yet to commit.
+	t.Run("a conflict committed by hand, then a merge resolved to nothing", func(t *testing.T) {
+		repo := commitByHand(t)
+		runGit(t, repo, "merge", "-q", "--no-commit", "--no-ff", "-s", "ours", "feature")
+		if len(readGitStatus(t).Files) != 0 {
+			t.Fatal("the merge changed something")
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Success {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		runGit(t, repo, "rev-parse", "--verify", "MERGE_HEAD")
+	})
+
+	t.Run("a conflict resolved to nothing", func(t *testing.T) {
+		repo := stopped(t)
+		runGit(t, repo, "checkout", "--ours", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		if st := readGitStatus(t); st.Operation == nil || st.Operation.Paused || st.Blocked["rebase-continue"] != reasonNothingToCommit || st.Blocked["rebase-skip"] != "" {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonNothingToCommit || res.Error == "" {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if res := doGitAction(t, `{"action":"rebase-skip"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-skip: %+v", res)
+		}
+		if got := commits(t, repo); got != "add b.txt" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+	})
+
+	// Nothing is staged here either, though nothing has been resolved:
+	// going on would leave the commit out without a word.
+	t.Run("an untracked file in a commit's way", func(t *testing.T) {
+		repo := branchedRepo(t)
+		runGit(t, repo, "config", "rebase.backend", "apply")
+		commitFile(t, repo, "c.txt", "c\n")
+		runGit(t, repo, "rm", "-q", "c.txt")
+		runGit(t, repo, "commit", "-q", "-m", "drop c.txt")
+		runGit(t, repo, "checkout", "-q", "main")
+		commitFile(t, repo, "m.txt", "m\n")
+		runGit(t, repo, "checkout", "-q", "feature")
+		writeWorkspaceFile(t, "c.txt", "mine\n")
+		if res := doGitAction(t, `{"action":"rebase","branch":"main"}`); res.Outcome != outcomeStopped {
+			t.Fatalf("rebase: %+v", res)
+		}
+		if err := os.Remove(filepath.Join(repo, "c.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if st := readGitStatus(t); st.Operation == nil || st.Operation.Paused || st.Blocked["rebase-continue"] != reasonNothingToCommit || st.Blocked["rebase-skip"] != "" {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonNothingToCommit {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		// Applied by hand, the commit keeps its own message.
+		runGit(t, repo, "cherry-pick", "--no-commit", "REBASE_HEAD")
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+		if got := commits(t, repo); got != "drop c.txt\nadd c.txt\nadd b.txt" {
+			t.Fatalf("feature's commits:\n%s", got)
+		}
+	})
+}
+
 func TestRebaseAbortAndSkip(t *testing.T) {
 	t.Run("abort puts the branch back", func(t *testing.T) {
 		repo := conflictingRepo(t)
@@ -901,6 +1665,39 @@ func TestRebaseAbortAndSkip(t *testing.T) {
 			t.Fatalf("a.txt = %q, want main's", got)
 		}
 	})
+
+	// A Skip asked for on a conflict can reach the agent once a terminal has
+	// moved the rebase on. Git would reset what isn't committed and leave no
+	// commit out.
+	t.Run("skip is refused once a terminal has moved on to an edit", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		interactiveRebase(t, "sed -i '2s/^pick/edit/'", "main")
+		if st := readGitStatus(t); st.Blocked["rebase-skip"] != "" {
+			t.Fatalf("blocked on the conflict = %v", st.Blocked)
+		}
+		runGit(t, repo, "checkout", "--theirs", "a.txt")
+		runGit(t, repo, "add", "a.txt")
+		runGit(t, repo, "-c", "core.editor=true", "rebase", "--continue")
+		writeWorkspaceFile(t, "b.txt", "mine\n")
+		head := runGit(t, repo, "rev-parse", "HEAD")
+
+		if st := readGitStatus(t); st.Operation == nil || !st.Operation.Paused || st.Blocked["rebase-skip"] != reasonNothingToSkip {
+			t.Fatalf("operation = %+v, blocked = %v", st.Operation, st.Blocked)
+		}
+		if res := doGitAction(t, `{"action":"rebase-skip"}`); res.Outcome != outcomeRefused || res.Reason != reasonNothingToSkip || res.Error == "" {
+			t.Fatalf("rebase-skip: %+v", res)
+		}
+		if got := runGit(t, repo, "rev-parse", "HEAD"); got != head {
+			t.Fatalf("HEAD moved to %s", got)
+		}
+		if b, err := os.ReadFile(filepath.Join(repo, "b.txt")); err != nil || string(b) != "mine\n" {
+			t.Fatalf("b.txt = %q, %v", b, err)
+		}
+		runGit(t, repo, "checkout", "b.txt")
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeDone {
+			t.Fatalf("rebase-continue: %+v", res)
+		}
+	})
 }
 
 func TestRebaseOfABranchAlreadyOnTop(t *testing.T) {
@@ -914,6 +1711,235 @@ func TestRebaseOfABranchAlreadyOnTop(t *testing.T) {
 	if res := postGitAction(t, `{"action":"rebase","branch":"main"}`); res["success"] != true || res["outcome"] != outcomeUnchanged || res["reloadFiles"] != false {
 		t.Fatalf("rebase onto an ancestor: %v", res)
 	}
+}
+
+// An action names the branch it was started for, which a terminal can switch
+// away from before the action reaches the agent.
+func TestGitActionRefusedOnAnotherBranch(t *testing.T) {
+	refused := func(t *testing.T, repo, body, reason string) {
+		t.Helper()
+		head := runGit(t, repo, "rev-parse", "HEAD")
+		if res := doGitAction(t, body); res.Outcome != outcomeRefused || res.Reason != reason || res.Error == "" {
+			t.Fatalf("%s: %+v", body, res)
+		}
+		if got := runGit(t, repo, "rev-parse", "HEAD"); got != head {
+			t.Fatalf("%s: HEAD moved to %s", body, got)
+		}
+	}
+	for _, action := range []string{"rebase", "merge"} {
+		body := `{"action":"` + action + `","branch":"main","onBranch":"feature"}`
+		t.Run(action, func(t *testing.T) {
+			repo := branchedRepo(t)
+			withWorkspaceRoot(t, repo)
+			runGit(t, repo, "checkout", "-q", "main")
+			commitFile(t, repo, "c.txt", "c\n")
+			runGit(t, repo, "checkout", "-q", "-b", "other", "feature")
+			refused(t, repo, body, reasonOtherBranch)
+
+			// What's uncommitted on the other branch isn't the reason.
+			writeWorkspaceFile(t, "a.txt", "changed\n")
+			refused(t, repo, body, reasonOtherBranch)
+			runGit(t, repo, "checkout", "-q", "a.txt")
+
+			runGit(t, repo, "checkout", "-q", "--detach")
+			refused(t, repo, body, reasonOtherBranch)
+
+			runGit(t, repo, "checkout", "-q", "feature")
+			if res := doGitAction(t, body); res.Outcome != outcomeDone {
+				t.Fatalf("on its own branch: %+v", res)
+			}
+			runGit(t, repo, "merge-base", "--is-ancestor", "main", "feature")
+		})
+	}
+
+	// The steps of a hand off, which commits and publishes for its user.
+	for _, action := range []string{
+		`"action":"checkout-new","branch":"handoff/x"`,
+		`"action":"stage"`,
+		`"action":"commit","message":"m"`,
+	} {
+		t.Run(action, func(t *testing.T) {
+			repo := branchedRepo(t)
+			withWorkspaceRoot(t, repo)
+			runGit(t, repo, "checkout", "-q", "-b", "other", "feature")
+			writeWorkspaceFile(t, "a.txt", "changed\n")
+			runGit(t, repo, "add", "a.txt")
+			writeWorkspaceFile(t, "a.txt", "changed again\n")
+			index := runGit(t, repo, "write-tree")
+			refused(t, repo, `{`+action+`,"onBranch":"feature"}`, reasonOtherBranch)
+			refused(t, repo, `{`+action+`,"onBranch":"HEAD"}`, reasonOtherBranch)
+			if got := runGit(t, repo, "write-tree"); got != index {
+				t.Fatalf("the index moved to %s", got)
+			}
+			if got := runGit(t, repo, "branch", "--list", "handoff/x"); got != "" {
+				t.Fatalf("made %s", got)
+			}
+
+			if res := doGitAction(t, `{`+action+`,"onBranch":"other"}`); res.Outcome != outcomeDone {
+				t.Fatalf("on its own branch: %+v", res)
+			}
+		})
+		// Detached, which status calls HEAD.
+		t.Run("detached "+action, func(t *testing.T) {
+			repo := branchedRepo(t)
+			withWorkspaceRoot(t, repo)
+			runGit(t, repo, "checkout", "-q", "--detach")
+			writeWorkspaceFile(t, "a.txt", "changed\n")
+			runGit(t, repo, "add", "a.txt")
+			if res := doGitAction(t, `{`+action+`,"onBranch":"HEAD"}`); res.Outcome != outcomeDone {
+				t.Fatalf("on no branch: %+v", res)
+			}
+		})
+	}
+
+	t.Run("an action that names none runs on any branch", func(t *testing.T) {
+		repo := branchedRepo(t)
+		withWorkspaceRoot(t, repo)
+		runGit(t, repo, "checkout", "-q", "-b", "other", "main")
+		if res := doGitAction(t, `{"action":"merge","branch":"feature"}`); res.Outcome != outcomeDone {
+			t.Fatalf("merge: %+v", res)
+		}
+	})
+
+	t.Run("a branch named as a tag is matched as status names it", func(t *testing.T) {
+		repo := branchedRepo(t)
+		withWorkspaceRoot(t, repo)
+		runGit(t, repo, "tag", "feature", "main")
+		branch := readGitStatus(t).Branch
+		if res := doGitAction(t, `{"action":"merge","branch":"main","onBranch":"`+branch+`"}`); res.Outcome == outcomeRefused {
+			t.Fatalf("merge on %s: %+v", branch, res)
+		}
+	})
+
+	t.Run("a stopped rebase is the reason", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		postGitAction(t, `{"action":"rebase","branch":"main"}`)
+		refused(t, repo, `{"action":"merge","branch":"main","onBranch":"feature"}`, reasonOperationInProgress)
+	})
+}
+
+// A rebase that would rewrite what the project has of the branch is refused
+// until the user confirms it, and one that wouldn't isn't. Each case also
+// runs the rebase, to hold the refusal to what git does.
+func TestRebaseKeepsPublishedCommits(t *testing.T) {
+	publish := func(t *testing.T, repo, branch, commit string) {
+		t.Helper()
+		runGit(t, repo, "update-ref", "refs/remotes/devpad/"+branch, commit)
+	}
+	commitOn := func(t *testing.T, repo, branch, file string) {
+		t.Helper()
+		runGit(t, repo, "checkout", "-q", branch)
+		commitFile(t, repo, file, file+"\n")
+	}
+	tests := []struct {
+		name string
+		// setup is given a repo on feature, which adds a commit to main.
+		setup   func(t *testing.T, repo string)
+		refused bool
+		// diverged: feature lacks commits the project has, so it wouldn't
+		// publish whatever the rebase does.
+		diverged bool
+	}{
+		{"the base has gone on", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			commitOn(t, repo, "main", "m.txt")
+		}, true, false},
+		{"published, then committed to, and the base has gone on", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			commitOn(t, repo, "feature", "c.txt")
+			commitOn(t, repo, "main", "m.txt")
+		}, true, false},
+		{"merged into the base, which has gone on", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			runGit(t, repo, "checkout", "-q", "main")
+			runGit(t, repo, "merge", "-q", "--no-ff", "-m", "mr", "feature")
+			commitOn(t, repo, "main", "m.txt")
+		}, false, false},
+		{"merged into the base, then committed to", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			runGit(t, repo, "checkout", "-q", "main")
+			runGit(t, repo, "merge", "-q", "--no-ff", "-m", "mr", "feature")
+			commitOn(t, repo, "feature", "c.txt")
+		}, false, false},
+		{"published before its first commit", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "main")
+			commitOn(t, repo, "main", "m.txt")
+		}, false, false},
+		{"already on top of the base", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+		}, false, false},
+		{"already on top of the base, with a commit not published", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			commitOn(t, repo, "feature", "c.txt")
+		}, false, false},
+		{"on top of the base, by a merge rebasing flattens", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			commitOn(t, repo, "main", "m.txt")
+			runGit(t, repo, "checkout", "-q", "feature")
+			runGit(t, repo, "merge", "-q", "--no-ff", "-m", "update", "main")
+			publish(t, repo, "feature", "feature")
+		}, true, false},
+		{"reset to before what the project has", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			runGit(t, repo, "reset", "-q", "--hard", "main")
+			commitOn(t, repo, "main", "m.txt")
+		}, false, true},
+		{"rebased before", func(t *testing.T, repo string) {
+			publish(t, repo, "feature", "feature")
+			commitOn(t, repo, "main", "m.txt")
+			runGit(t, repo, "rebase", "-q", "main", "feature")
+			commitOn(t, repo, "main", "n.txt")
+		}, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := branchedRepo(t)
+			tt.setup(t, repo)
+			runGit(t, repo, "checkout", "-q", "feature")
+			publish(t, repo, "main", "main")
+			before := runGit(t, repo, "rev-parse", "feature")
+
+			res := doGitAction(t, `{"action":"rebase","branch":"main","remote":"devpad","onBranch":"feature","keepPublished":true}`)
+			if refused := res.Outcome == outcomeRefused; refused != tt.refused {
+				t.Fatalf("refused = %v, want %v: %+v", refused, tt.refused, res)
+			}
+			if tt.refused {
+				if res.Reason != reasonPublishedCommits || res.Error == "" {
+					t.Fatalf("refusal: %+v", res)
+				}
+				if got := runGit(t, repo, "rev-parse", "feature"); got != before {
+					t.Fatalf("a refused rebase moved feature to %s", got)
+				}
+				// Once confirmed, it runs.
+				res = doGitAction(t, `{"action":"rebase","branch":"main","remote":"devpad","onBranch":"feature"}`)
+			}
+			if res.Outcome != outcomeDone && res.Outcome != outcomeUnchanged {
+				t.Fatalf("rebase: %+v", res)
+			}
+			err := gitExec(context.Background(), "merge-base", "--is-ancestor", "refs/remotes/devpad/feature", "feature")
+			if publishable := err == nil; publishable == (tt.refused || tt.diverged) {
+				t.Fatalf("publishable = %v after the rebase", publishable)
+			}
+		})
+	}
+
+	t.Run("the project's copy can't be read", func(t *testing.T) {
+		repo := branchedRepo(t)
+		publish(t, repo, "main", "main")
+		res := doGitAction(t, `{"action":"rebase","branch":"main","remote":"devpad","onBranch":"feature","keepPublished":true}`)
+		if res.Reason != reasonPublishedCommits {
+			t.Fatalf("%+v", res)
+		}
+	})
+
+	t.Run("a base that isn't there is git's to refuse", func(t *testing.T) {
+		repo := branchedRepo(t)
+		publish(t, repo, "feature", "feature")
+		res := doGitAction(t, `{"action":"rebase","branch":"gone","remote":"devpad","onBranch":"feature","keepPublished":true}`)
+		if res.Outcome != outcomeFailed {
+			t.Fatalf("%+v", res)
+		}
+	})
 }
 
 func TestMergeInProgressCanBeAborted(t *testing.T) {

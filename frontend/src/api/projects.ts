@@ -177,6 +177,9 @@ export interface CheckoutResult {
   upstream: string
   upstreamSha: string
   created: boolean
+  // What the post-checkout hook said where it failed, once the branch was
+  // checked out.
+  hookError?: string
 }
 
 export interface RepoDiffFile {

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onUnmounted, ref, watch } from 'vue'
-import { gitApi, type GitAction, type GitBranch } from '@/api/git'
+import { gitApi, type GitAction, type GitActionOptions, type GitBranch } from '@/api/git'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import { mergeStoppedText } from '@/utils/gitCopy'
+import { projectCheckoutNotice } from '@/utils/gitResult'
 import { branchActionError } from '@/components/project/branchErrors'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import { confirmDiscardKey } from './ideShell'
@@ -257,7 +258,7 @@ const MERGE_WARNING = 'Merging reloads your open files from disk, so their unsav
 
 // Runs a branch action and closes the picker once it has done its work. An
 // action the repo's state blocks is refused before anything is asked.
-async function runBranchAction(action: GitAction, payload: { branch: string; remote?: string }, key: string, words: Parameters<typeof git.run>[2], warning?: string) {
+async function runBranchAction(action: GitAction, payload: GitActionOptions, key: string, words: Parameters<typeof git.run>[2], warning?: string) {
   if (warning && !git.whyNot(action) && !(await confirmDiscard(warning))) return
   const { read } = await git.run(action, payload, words, { key })
   if (read.outcome === 'done' || read.outcome === 'unchanged' || read.outcome === 'stopped') close()
@@ -281,7 +282,7 @@ async function checkoutProjectBranch(item: Extract<Item, { kind: 'project' }>) {
   try {
     const res = await git.checkoutProjectBranch(projectId, item.name, item.key)
     if (git.workspaceId !== workspace) return
-    git.notify({ tone: 'success', text: `Switched to ${res.branch}` })
+    git.notify(projectCheckoutNotice(res))
     close()
   } catch (e) {
     if (git.workspaceId === workspace) git.notify({ tone: 'error', text: branchActionError(e, 'Failed to switch branches') })
@@ -299,7 +300,7 @@ function mergeBranch(b: GitBranch, key: string) {
   if (detached.value) return
   const source = b.name
   const into = props.current
-  return runBranchAction('merge', actionPayload(b), `merge:${key}`, {
+  return runBranchAction('merge', { ...actionPayload(b), onBranch: into }, `merge:${key}`, {
     done: `Merged ${source} into ${into}`,
     unchanged: `${into} already has everything in ${source}`,
     stopped: mergeStoppedText(`Merging ${source} into ${into}`),

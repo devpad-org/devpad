@@ -74,10 +74,13 @@ func (s *service) GitRemotes(ctx context.Context, userID, workspaceID int64) ([]
 	return c.GitRemotes(ctx)
 }
 
+// GitAction runs a git action in a workspace. Once sent to the agent it is
+// waited for even if ctx ends, as an agent from before actions outlived their
+// requests kills git when the request goes away.
 func (s *service) GitAction(ctx context.Context, userID, workspaceID int64, req GitActionRequest) (*agent.GitActionResult, error) {
 	c, err := s.getAgent(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	return c.GitAction(ctx, req)
+	return c.GitAction(context.WithoutCancel(ctx), req)
 }

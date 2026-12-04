@@ -479,6 +479,9 @@ type RepoCheckout struct {
 	Upstream    string `json:"upstream"`
 	UpstreamSHA string `json:"upstreamSha"`
 	Created     bool   `json:"created"`
+	// HookError is what the post-checkout hook said where it failed, once
+	// the branch was checked out.
+	HookError string `json:"hookError,omitempty"`
 }
 
 // RepoCheckout updates devpad/<branch> in a working repo from a bundle of the

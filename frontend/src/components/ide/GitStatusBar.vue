@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { headLabel } from '@/utils/gitCopy'
 import GitRemotesModal from './GitRemotesModal.vue'
 
 // The bar along the IDE's foot: the branch, its changes and how it stands
@@ -28,7 +29,7 @@ const branchLabel = computed(() => {
   if (!status.value) return loading.value ? 'Loading git...' : 'Git status'
   if (!status.value.isRepo) return 'No git repository'
   if (!status.value.branch) return 'Unknown branch'
-  return status.value.branch === 'HEAD' ? 'Detached HEAD' : status.value.branch
+  return headLabel(status.value)
 })
 
 const changeLabel = computed(() => {
