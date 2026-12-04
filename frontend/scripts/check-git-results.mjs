@@ -19,7 +19,8 @@
 //  - a rebase that paused, with no commit half-applied, never asks for
 //    conflicts to be resolved, and one git stopped on an error shows it;
 //  - a rebase that can't go on, with nothing left to resolve, says why
-//    rather than asking for Continue;
+//    rather than asking for Continue, and one whose Continue begins its step
+//    again says to discard what git had changed for it, not to commit it;
 //  - a checkout, or a switch to a project branch, whose post-checkout hook
 //    failed says it switched, and shows what the hook said until it is
 //    dismissed, and a new branch's refreshes history, though HEAD's commit
@@ -269,6 +270,16 @@ const MOVED = 'b'.repeat(40)
       check(!/Continue/.test(text), `a rebase that can't go on doesn't ask for Continue: ${text}`)
       check(operationWaitsText(op, 1, GIT_REASON_TEXT.conflicts_unresolved({})) === operationWaitsText(op, 1), 'a rebase that conflicts asks for its conflicts whatever blocks Continue')
     }
+  }
+  // Paused where Continue begins the step again, as after git was stopped
+  // part-way through it: changes may be what git had written for it.
+  {
+    const op = { kind: 'rebase', step: 3, total: 4, paused: true, commitFirst: true, replays: true }
+    const why = gitReasonText('dirty_worktree', { operation: op })
+    const text = operationWaitsText(op, 0, why)
+    check(/Discard what git had changed/.test(text) && /changes of your own/.test(text) && !/Commit them/.test(text), `a rebase that begins its step again says to discard what git wrote for it: ${text}`)
+    check(gitReasonText('dirty_worktree', { operation: { ...op, replays: false } }) === GIT_REASON_TEXT.dirty_worktree({}), 'a rebase paused at a break asks for its changes to be committed')
+    check(!/[Cc]ommit/.test(operationWaitsText(op, 0)), `a rebase that begins its step again asks for no commit once nothing's changed: ${operationWaitsText(op, 0)}`)
   }
   for (const kind of ['merge', 'cherry-pick', 'revert']) {
     check(operationWaitsText({ kind }, 0, GIT_REASON_TEXT.no_operation({})) === operationWaitsText({ kind }, 0), `a ${kind} doesn't wait for a rebase's Continue`)

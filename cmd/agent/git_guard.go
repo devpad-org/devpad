@@ -364,6 +364,11 @@ func statusBlocked(st gitRepoState, busy *gitBusy) map[string]string {
 	return blocked
 }
 
+// replayDirtyText is why a rebase won't go on, with changes to tracked
+// files, from a step it begins again (gitOperation.Replays): they may be what
+// git had written for it, which it writes again, or the user's own.
+const replayDirtyText = "You have uncommitted changes. Discard what git had changed for this step, since Continue starts it again, and commit any changes of your own."
+
 // refusalText is the sentence a refusal carries for clients that don't put
 // its reason into words themselves.
 func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
@@ -395,6 +400,9 @@ func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
 	case reasonNothingToCommit:
 		return "There's nothing staged to commit. Stage what the commit should change, or skip it."
 	case reasonDirtyWorktree:
+		if op := st.Operation; op != nil && op.Replays {
+			return replayDirtyText
+		}
 		return "You have uncommitted changes. Commit or stash them first."
 	case reasonOtherBranch:
 		return "Another branch is checked out now."

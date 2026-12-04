@@ -653,6 +653,9 @@ type GitOperation struct {
 	// CommitFirst is set when a rebase won't go on until what's staged has
 	// been committed, as at a break step of an interactive one.
 	CommitFirst bool `json:"commitFirst,omitempty"`
+	// Replays is set when a rebase paused before a step it begins again on
+	// Continue, as one git was stopped part-way through.
+	Replays bool `json:"replays,omitempty"`
 }
 
 // GitFileStatus represents a single file in git status.

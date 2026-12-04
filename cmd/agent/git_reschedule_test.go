@@ -81,12 +81,12 @@ func keptEveryCommit(t *testing.T, repo string) {
 }
 
 // stoppedAtHeld fails the test unless repo's rebase waits at held, step 3 of
-// 4, with a.txt as git wrote it before it was stopped. Continue waits until
-// that's discarded, then replays held.
+// 4, to begin it again, with a.txt as git wrote it before it was stopped.
+// Continue waits until that's discarded, then replays held.
 func stoppedAtHeld(t *testing.T, repo string) {
 	t.Helper()
 	op := readGitStatus(t).Operation
-	if want := (gitOperation{Kind: "rebase", Branch: "feature", Step: 3, Total: 4, Paused: true, CommitFirst: true}); op == nil || *op != want {
+	if want := (gitOperation{Kind: "rebase", Branch: "feature", Step: 3, Total: 4, Paused: true, CommitFirst: true, Replays: true}); op == nil || *op != want {
 		t.Fatalf("operation = %+v, want %+v", op, want)
 	}
 	if got := readFile(t, filepath.Join(repo, "a.txt")); got != "held\n" {
@@ -157,8 +157,10 @@ func TestRebaseStoppedPartWayKeepsItsCommit(t *testing.T) {
 			t.Fatal("git put held back itself")
 		}
 
-		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonDirtyWorktree {
-			t.Fatalf("rebase-continue with a.txt changed: %+v", res)
+		// It says to discard what git wrote, not to commit it.
+		if res := doGitAction(t, `{"action":"rebase-continue"}`); res.Outcome != outcomeRefused || res.Reason != reasonDirtyWorktree ||
+			res.Operation == nil || !res.Operation.Replays || res.Error != replayDirtyText {
+			t.Fatalf("rebase-continue with a.txt changed: %+v, operation %+v", res, res.Operation)
 		}
 		if res := doGitAction(t, `{"action":"discard","files":["a.txt"]}`); res.Outcome != outcomeDone {
 			t.Fatalf("discard: %+v", res)
@@ -172,9 +174,10 @@ func TestRebaseStoppedPartWayKeepsItsCommit(t *testing.T) {
 
 // What a rebase stopped at by itself is no step stopped part-way, and is left
 // as it is: so is a step git put back, even once the todo list has been
-// edited since.
+// edited since. Status says Continue begins a step again only where it does,
+// so that changes made at a break, say, aren't taken for what git wrote.
 func TestRescheduleLeavesWhatGitStoppedAt(t *testing.T) {
-	leftAlone := func(t *testing.T, repo string) {
+	leftAlone := func(t *testing.T, repo string) *gitOperation {
 		t.Helper()
 		todo := rebaseTodo(t, repo)
 		if err := rescheduleStoppedStep(context.Background()); err != nil {
@@ -182,6 +185,17 @@ func TestRescheduleLeavesWhatGitStoppedAt(t *testing.T) {
 		}
 		if got := rebaseTodo(t, repo); got != todo {
 			t.Fatalf("todo list was\n%s\nand is\n%s", todo, got)
+		}
+		op := readGitStatus(t).Operation
+		if op == nil {
+			t.Fatal("the rebase is gone")
+		}
+		return op
+	}
+	notReplayed := func(t *testing.T, op *gitOperation) {
+		t.Helper()
+		if op.Replays {
+			t.Fatalf("operation = %+v, so Continue would begin its step again", op)
 		}
 	}
 
@@ -193,7 +207,7 @@ func TestRescheduleLeavesWhatGitStoppedAt(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := linearRepo(t)
 			interactiveRebase(t, tt.editor, "HEAD~2")
-			leftAlone(t, repo)
+			notReplayed(t, leftAlone(t, repo))
 		})
 	}
 
@@ -202,7 +216,7 @@ func TestRescheduleLeavesWhatGitStoppedAt(t *testing.T) {
 		if res := doGitAction(t, `{"action":"rebase","branch":"main"}`); res.Outcome != outcomeStopped {
 			t.Fatalf("rebase: %+v", res)
 		}
-		leftAlone(t, repo)
+		notReplayed(t, leftAlone(t, repo))
 	})
 
 	// Git puts it back itself, and names it in REBASE_HEAD.
@@ -224,7 +238,12 @@ func TestRescheduleLeavesWhatGitStoppedAt(t *testing.T) {
 		return repo
 	}
 	t.Run("a commit an untracked file is in the way of", func(t *testing.T) {
-		leftAlone(t, untrackedInTheWay(t))
+		// Git 2.47 leaves no message for a step it puts back, so Continue
+		// waits until changes are committed or discarded, and begins it
+		// again; 2.39 leaves one, and Continue commits what's staged with it.
+		if op := leftAlone(t, untrackedInTheWay(t)); op.Replays != op.CommitFirst {
+			t.Fatalf("operation = %+v", op)
+		}
 	})
 	t.Run("a commit put back, then dropped from the todo list", func(t *testing.T) {
 		repo := untrackedInTheWay(t)
@@ -233,7 +252,7 @@ func TestRescheduleLeavesWhatGitStoppedAt(t *testing.T) {
 		if err := os.WriteFile(path, []byte(rest), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		leftAlone(t, repo)
+		notReplayed(t, leftAlone(t, repo))
 	})
 }
 

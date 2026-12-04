@@ -146,6 +146,10 @@ export interface GitOperation {
   // A rebase that won't go on until what's staged has been committed, as at
   // a break step of an interactive one, rather than Continue committing it.
   commitFirst?: boolean
+  // A paused rebase whose Continue begins its step again, as one git was
+  // stopped part-way through: changes to tracked files may be what git had
+  // written for it, which it writes again, rather than the user's own.
+  replays?: boolean
 }
 
 export interface GitCommit {

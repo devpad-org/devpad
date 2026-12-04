@@ -1161,7 +1161,7 @@ func TestHostTypesKeepEveryGitField(t *testing.T) {
 	result, err := json.Marshal(gitActionResult{
 		Success: true, Outcome: outcomeStopped, Reason: reasonBusy, Output: "o", Error: "e",
 		HeadBefore: "a", HeadAfter: "b", ReloadFiles: true, Commit: "c", HookError: "h", Paths: []string{"p"},
-		Operation:  &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, CommitFirst: true},
+		Operation:  &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, CommitFirst: true, Replays: true},
 		SSHHostKey: &sshHostKeyPrompt{Host: "h", KeyType: "k", Fingerprint: "f", RawOutput: "r"},
 	})
 	if err != nil {

@@ -70,7 +70,10 @@ export const GIT_REASON_TEXT: Record<GitReason, (c: GitReasonContext) => string>
   unstaged_changes: () => "Some changes aren't staged. Stage or discard them first.",
   nothing_to_skip: () => "The rebase has paused with no commit half-applied, so there's none to skip.",
   nothing_to_commit: () => "There's nothing staged to commit. Stage what the commit should change, or skip it.",
-  dirty_worktree: () => 'You have uncommitted changes. Commit them first.',
+  dirty_worktree: ({ operation }) =>
+    operation?.kind === 'rebase' && operation.replays
+      ? 'You have uncommitted changes. Discard what git had changed for this step, since Continue starts it again, and commit any changes of your own.'
+      : 'You have uncommitted changes. Commit them first.',
   other_branch: () => 'Another branch is checked out now.',
   published_commits: () => 'It would rewrite commits the project already has.',
   not_fully_merged: () => "It has commits that aren't merged.",
@@ -151,7 +154,9 @@ export function operationWaitsText(operation: GitOperation, conflicts: number, b
         // a break.
         const then = operation.commitFirst ? 'commit and Continue' : 'Continue'
         if (conflicts > 0) return `${files} ${conflicts === 1 ? 'conflicts' : 'conflict'}. ${resolve}, then ${then}.`
-        const changes = operation.commitFirst ? 'Commit any changes you make, then ' : ''
+        // A break stops for changes, which git wants committed; a step that
+        // Continue begins again stops for none.
+        const changes = operation.commitFirst && !operation.replays ? 'Commit any changes you make, then ' : ''
         return `Paused${at('step', operation)}, with no conflicts to resolve. ${blocked || `${changes}Continue to go on.`}`
       }
       if (conflicts > 0) {

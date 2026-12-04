@@ -56,7 +56,7 @@ function.
 | [29](#29-a-checkout-whose-post-checkout-hook-fails-says-it-didnt-switch) | A checkout whose post-checkout hook fails says it didn't switch | Nit | Reproduced | 3 | Resolved |
 | [30](#30-a-stop-whose-connection-drops-leaves-the-workspace-shown-as-running) | A stop whose connection drops leaves the workspace shown as running | Nit | Read | 3 | Resolved |
 | [31](#31-a-rebase-stopped-part-way-drops-the-commit-it-was-replaying) | A rebase stopped part-way drops the commit it was replaying | Important | Reproduced | 3 | Resolved |
-| [32](#32-the-card-says-to-commit-what-a-stopped-rebase-half-wrote) | The card says to commit what a stopped rebase half wrote | Nit | Read | 3 | Open |
+| [32](#32-the-card-says-to-commit-what-a-stopped-rebase-half-wrote) | The card says to commit what a stopped rebase half wrote | Nit | Read | 3 | Resolved |
 
 ## Suggested sessions
 
@@ -1304,7 +1304,7 @@ wasn't checked in the browser.
 
 ## 32. The card says to commit what a stopped rebase half wrote
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Read
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Read
 
 **Where:** `cmd/agent/git_guard.go` (`blockedActions`), `frontend/src/utils/gitCopy.ts`
 (`operationWaitsText`)
@@ -1325,4 +1325,30 @@ say to discard the changes rather than commit them. Devpad can't tell those file
 the user's own at a break, so the agent would have to say which it is, such as with a
 field on the operation.
 
-**Resolution:** —
+**Resolution:** Fixed in "Say to discard what a stopped rebase half wrote", as suggested,
+with a field on the operation. Confirmed first: in `TestRebaseStoppedPartWayKeepsItsCommit`
+a rebase stopped at commit 3 of 4 reads as paused with `commitFirst` and a.txt changed,
+Continue is refused as `dirty_worktree`, and `operationWaitsText` then gave "Paused at step
+3 of 4, with no conflicts to resolve. You have uncommitted changes. Commit them first."
+
+Status sets `replays` on a paused rebase whose Continue begins its step again: one git
+couldn't start on, or was stopped part-way through, whether put back already or still to
+be put back by devpad's Continue. It's read by `stoppedStep`, which `rescheduleStoppedStep`
+now uses too, so the two can't disagree about which step that is; a break, a failed exec,
+an edit, a conflict and a step dropped from the todo list since don't set it. There,
+`dirty_worktree` says "You have uncommitted changes. Discard what git had changed for this
+step, since Continue starts it again, and commit any changes of your own.", in the IDE and
+in the agent's own refusal, and the paused text no longer asks for changes to be committed
+once there are none. It doesn't say only to discard: at a step git couldn't start on, git
+wrote nothing, so what's changed is the user's own, and devpad can't tell the two apart.
+Committing stays open there, as git allows it. The host's `GitOperation` carries the field,
+and the docs say what the card does.
+
+Tests: `stoppedAtHeld` in `TestRebaseStoppedPartWayKeepsItsCommit` expects `replays` in all
+three cases, and the terminal case the refused Continue's sentence, which all fail without
+the change; `TestRescheduleLeavesWhatGitStoppedAt` checks it's not set at a break, a failed
+exec, an edit, a conflict or a step dropped since, and is set at a step git put back where
+Continue waits for changes to be committed (in git 2.47, not 2.39, which leaves a message
+there); `TestHostTypesKeepEveryGitField` covers the field; and `npm run check-git-results`
+checks the sentences, two of whose checks fail without the change. The agent tests pass on
+the host and in `devpad-workspace:latest`. It wasn't checked in the browser.
