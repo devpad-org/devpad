@@ -1,0 +1,167 @@
+/*
+ * What an agent writes, set for reading. Included as scoped styles by each
+ * component that renders a MarkdownMessage with the class `prose`, which the
+ * message's root element takes. Sizes come from --chat-* on the AI panel.
+ */
+.prose {
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: var(--chat-text);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.prose :deep(p),
+.prose :deep(ul),
+.prose :deep(ol),
+.prose :deep(blockquote),
+.prose :deep(table),
+.prose :deep(.code-block),
+.prose :deep(pre) {
+  margin: 0 0 0.85em;
+}
+
+.prose :deep(> :last-child),
+.prose :deep(.code-block > pre),
+.prose :deep(li > :last-child),
+.prose :deep(blockquote > :last-child) {
+  margin-bottom: 0;
+}
+
+.prose :deep(> :first-child) {
+  margin-top: 0;
+}
+
+.prose :deep(h1),
+.prose :deep(h2),
+.prose :deep(h3),
+.prose :deep(h4),
+.prose :deep(h5),
+.prose :deep(h6) {
+  margin: 1.5em 0 0.5em;
+  color: var(--text-primary);
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.005em;
+}
+
+.prose :deep(h1) {
+  font-size: 1.24em;
+  letter-spacing: -0.015em;
+}
+
+.prose :deep(h2) {
+  font-size: 1.12em;
+  letter-spacing: -0.01em;
+}
+
+.prose :deep(strong) {
+  font-weight: 600;
+}
+
+.prose :deep(a) {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-border);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.prose :deep(a:hover) {
+  text-decoration-color: currentColor;
+}
+
+.prose :deep(ul),
+.prose :deep(ol) {
+  padding-left: 1.5em;
+}
+
+.prose :deep(li) {
+  margin: 0.3em 0;
+  padding-left: 0.15em;
+}
+
+.prose :deep(li::marker) {
+  color: var(--text-tertiary);
+}
+
+.prose :deep(li > ul),
+.prose :deep(li > ol) {
+  margin: 0.3em 0 0;
+}
+
+.prose :deep(li > p) {
+  margin-bottom: 0.4em;
+}
+
+.prose :deep(code) {
+  padding: 0.12em 0.36em;
+  border-radius: var(--radius-sm);
+  background: var(--bg-neutral);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.prose :deep(pre) {
+  padding: 10px var(--space-3);
+  overflow-x: auto;
+  border: 0.5px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-base);
+  tab-size: 2;
+}
+
+.prose :deep(pre code) {
+  padding: 0;
+  background: none;
+  color: var(--text-primary);
+  font-size: var(--chat-small);
+  line-height: 1.6;
+}
+
+.prose :deep(blockquote) {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.prose :deep(hr) {
+  margin: 1.4em 0;
+  border: none;
+  border-top: 0.5px solid var(--border-subtle);
+}
+
+/* A wide table scrolls by itself, not the whole reply. */
+.prose :deep(table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.94em;
+  line-height: 1.5;
+}
+
+.prose :deep(th),
+.prose :deep(td) {
+  padding: 6px var(--space-3) 6px 0;
+  border-bottom: 0.5px solid var(--border-hairline);
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose :deep(th) {
+  border-bottom-color: var(--border-strong);
+  color: var(--text-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.prose :deep(tr:last-child > td) {
+  border-bottom: none;
+}
+
+.prose :deep(img) {
+  max-width: 100%;
+  border-radius: var(--radius-md);
+}

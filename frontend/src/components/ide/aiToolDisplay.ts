@@ -6,6 +6,8 @@ export interface ToolDisplaySegment {
   name: string
   args: string
   result?: string
+  // Whether the server marked the result as a failure.
+  isError?: boolean
   // Images the tool returned, such as a screenshot read_file opened.
   images?: ChatImage[]
 }
@@ -29,7 +31,7 @@ export function parseToolArgs(args: string): Record<string, unknown> | null {
   return null
 }
 
-export function formatToolArgs(name: string, args: string): string {
+function formatToolArgs(name: string, args: string): string {
   const parsed = parseToolArgs(args)
   if (parsed) {
     if (name === 'update_plan' && Array.isArray(parsed.steps)) {
@@ -52,7 +54,12 @@ export function formatToolArgs(name: string, args: string): string {
 
 export function isToolError(seg: ToolDisplaySegment): boolean {
   if (!hasToolResult(seg)) return false
-  return seg.result.startsWith('Error:') || seg.result.startsWith('Command failed') || seg.result.startsWith('Command timed out')
+  return (
+    seg.isError === true ||
+    seg.result.startsWith('Error:') ||
+    seg.result.startsWith('Command failed') ||
+    seg.result.startsWith('Command timed out')
+  )
 }
 
 export function hasToolResult(seg: ToolDisplaySegment): seg is ToolDisplaySegment & { result: string } {
@@ -91,69 +98,18 @@ export function toolGroupKey(name: string): string {
   if (name === 'list_files') return 'list_files'
   if (name === 'search_files') return 'search_files'
   if (name === 'run_command') return 'run_commands'
+  if (name === 'read_command_output') return 'read_command_output'
   if (name === 'spawn_sub_agent') return 'spawn_sub_agents'
   if (name === 'wait_for_sub_agents') return 'wait_for_sub_agents'
   return name
 }
 
-export function toolFriendlyName(name: string): string {
-  switch (name) {
-    case 'read_file':
-      return 'Read file'
-    case 'read_file_lines':
-      return 'Read lines'
-    case 'write_file':
-      return 'Write file'
-    case 'edit_file':
-      return 'Edit file'
-    case 'delete_file':
-      return 'Delete file'
-    case 'list_files':
-      return 'List folder'
-    case 'search_files':
-      return 'Search files'
-    case 'run_command':
-      return 'Run command'
-    case 'spawn_sub_agent':
-      return 'Start sub-agent'
-    case 'wait_for_sub_agents':
-      return 'Wait for sub-agents'
-    case 'list_tasks':
-      return 'List tasks'
-    case 'get_task':
-      return 'Read task'
-    case 'create_task':
-      return 'Create task'
-    case 'start_task':
-      return 'Start task'
-    case 'request_task_changes':
-      return 'Request changes'
-    case 'list_merge_requests':
-      return 'List merge requests'
-    case 'get_merge_request':
-      return 'Read merge request'
-    case 'create_merge_request':
-      return 'Open merge request'
-    case 'comment_on_line':
-      return 'Comment on line'
-    case 'resolve_comment_thread':
-      return 'Resolve thread'
-    case 'submit_review':
-      return 'Submit review'
-    case 'read_merge_request_comments':
-      return 'Read review comments'
-    case 'comment_on_merge_request':
-      return 'Comment on merge request'
-    default:
-      return name.replace(/_/g, ' ')
-  }
-}
-
-export function toolTargetLabel(seg: ToolDisplaySegment): string {
+function toolTargetLabel(seg: ToolDisplaySegment): string {
   switch (seg.name) {
     case 'write_file':
     case 'edit_file':
     case 'delete_file':
+    case 'summarize_file':
       return truncateMiddle(stringArg(seg.args, 'path') || formatToolArgs(seg.name, seg.args))
     case 'read_file':
     case 'read_file_lines': {
@@ -166,7 +122,7 @@ export function toolTargetLabel(seg: ToolDisplaySegment): string {
     }
     case 'list_files': {
       const path = stringArg(seg.args, 'path')
-      return path ? truncateMiddle(path) : 'Project root'
+      return path && path !== '/' && path !== '.' ? truncateMiddle(path) : 'project root'
     }
     case 'search_files': {
       const pattern = stringArg(seg.args, 'pattern')
@@ -175,14 +131,44 @@ export function toolTargetLabel(seg: ToolDisplaySegment): string {
       return truncateEnd(target || formatToolArgs(seg.name, seg.args))
     }
     case 'run_command':
-      return truncateEnd(stringArg(seg.args, 'command') || formatToolArgs(seg.name, seg.args), 110)
+    case 'start_command':
+      return truncateEnd(firstLine(stringArg(seg.args, 'command')) || formatToolArgs(seg.name, seg.args), 160)
+    case 'read_command_output':
+    case 'stop_command':
+      return stringArg(seg.args, 'command_id')
     case 'spawn_sub_agent':
-      return truncateEnd(stringArg(seg.args, 'prompt') || formatToolArgs(seg.name, seg.args), 110)
+      return truncateEnd(firstLine(stringArg(seg.args, 'prompt')) || formatToolArgs(seg.name, seg.args), 160)
+    case 'list_available_agents':
+    case 'read_merge_request_comments':
+    case 'resolve_comment_thread':
+    case 'link_tasks':
+    case 'edit_task_comment':
+      return ''
+    case 'load_skill': {
+      const file = stringArg(seg.args, 'file')
+      return [stringArg(seg.args, 'name'), file].filter(Boolean).join(' / ')
+    }
+    case 'read_devpad_docs':
+      return stringArg(seg.args, 'page')
+    case 'comment_on_line': {
+      const line = numberArg(seg.args, 'line')
+      return truncateMiddle(`${stringArg(seg.args, 'path')}${line !== null ? `:${line}` : ''}`)
+    }
+    case 'comment_on_merge_request':
+    case 'add_merge_request_comment':
+      return truncateEnd(firstLine(stringArg(seg.args, 'body')), 110)
+    case 'submit_review':
+      return stringArg(seg.args, 'verdict').replace(/_/g, ' ')
+    case 'comment_on_task':
+    case 'read_task_comments': {
+      const id = numberArg(seg.args, 'task_id')
+      return id !== null ? `#${id}` : ''
+    }
     case 'wait_for_sub_agents': {
       const parsed = parseToolArgs(seg.args)
       const runIds = parsed?.run_ids
-      if (Array.isArray(runIds) && runIds.length > 0) return `Runs ${runIds.join(', ')}`
-      return formatToolArgs(seg.name, seg.args)
+      if (Array.isArray(runIds) && runIds.length > 0) return `${pluralize(runIds.length, 'run')} ${runIds.join(', ')}`
+      return ''
     }
     case 'list_tasks':
     case 'list_merge_requests':
@@ -191,7 +177,7 @@ export function toolTargetLabel(seg: ToolDisplaySegment): string {
     case 'start_task':
     case 'request_task_changes': {
       const id = numberArg(seg.args, 'task_id')
-      return id !== null ? `Task #${id}` : formatToolArgs(seg.name, seg.args)
+      return id !== null ? `#${id}` : formatToolArgs(seg.name, seg.args)
     }
     case 'create_task':
       return truncateEnd(stringArg(seg.args, 'title') || formatToolArgs(seg.name, seg.args))
@@ -205,62 +191,19 @@ export function toolTargetLabel(seg: ToolDisplaySegment): string {
       return id !== null ? `!${id}` : formatToolArgs(seg.name, seg.args)
     }
     default:
-      return truncateEnd(formatToolArgs(seg.name, seg.args))
+      return seg.args.trim() === '' || seg.args.trim() === '{}' ? '' : truncateEnd(formatToolArgs(seg.name, seg.args))
   }
 }
 
-export function toolGroupTitle(group: ToolGroupDisplay): string {
-  const first = group.tools[0]
-  const count = group.tools.length
-  const target = first ? toolTargetLabel(first) : ''
-
-  switch (toolGroupKey(first?.name ?? '')) {
-    case 'read_files':
-      return count === 1 ? `Read ${target}` : `Read ${count} ${pluralize(count, 'file')}`
-    case 'write_files':
-      return count === 1 ? `Write ${target}` : `Write ${count} ${pluralize(count, 'file')}`
-    case 'edit_files':
-      return count === 1 ? `Edit ${target}` : `Edit ${count} ${pluralize(count, 'file')}`
-    case 'delete_files':
-      return count === 1 ? `Delete ${target}` : `Delete ${count} ${pluralize(count, 'item')}`
-    case 'list_files':
-      return count === 1 ? `List ${target}` : `List ${count} folders`
-    case 'search_files':
-      return count === 1 ? `Search ${target}` : `Search ${count} patterns`
-    case 'run_commands':
-      return count === 1 ? 'Run command' : `Run ${count} commands`
-    case 'spawn_sub_agents':
-      return count === 1 ? 'Start sub-agent' : `Start ${count} sub-agents`
-    case 'wait_for_sub_agents':
-      return count === 1 ? 'Wait for sub-agents' : `Wait ${count} times for sub-agents`
-    default:
-      return count === 1 ? toolFriendlyName(first?.name ?? 'Tool call') : `${count} tool calls`
-  }
-}
-
-export function toolGroupSubtitle(group: ToolGroupDisplay): string {
-  if (group.tools.length === 1) return toolResultMeta(group.tools[0])
-  const failed = group.tools.filter(isToolError).length
-  const running = group.tools.filter((tool) => !hasToolResult(tool)).length
-  if (running > 0) return `${running} running`
-  if (failed > 0) return `${failed} failed`
-  return 'Completed'
-}
-
-export function toolGroupState(group: ToolGroupDisplay): 'running' | 'error' | 'done' {
+function toolGroupState(group: ToolGroupDisplay): 'running' | 'error' | 'done' {
   if (group.tools.some((tool) => !hasToolResult(tool))) return 'running'
   if (group.tools.some(isToolError)) return 'error'
   return 'done'
 }
 
-export function toolStatusLabel(seg: ToolDisplaySegment): string {
-  if (!hasToolResult(seg)) return 'Running'
-  return isToolError(seg) ? 'Issue' : 'Done'
-}
-
-export function toolResultMeta(seg: ToolDisplaySegment): string {
-  if (!hasToolResult(seg)) return 'Running'
-  if (isToolError(seg)) return 'Needs attention'
+function toolResultMeta(seg: ToolDisplaySegment): string {
+  if (!hasToolResult(seg)) return ''
+  if (isToolError(seg)) return toolFailureLabel(seg.result)
 
   switch (seg.name) {
     case 'read_file':
@@ -293,7 +236,7 @@ export function toolResultMeta(seg: ToolDisplaySegment): string {
       const saved = parseToolResult(seg.result)
       if (saved) {
         const entries = saved.entries
-        return Array.isArray(entries) ? `${entries.length} ${pluralize(entries.length, 'item')}` : 'Completed'
+        return Array.isArray(entries) ? `${entries.length} ${pluralize(entries.length, 'item')}` : ''
       }
       // Each directory's path comes on a line of its own, then its entries
       // indented below it, and notes in brackets.
@@ -302,12 +245,12 @@ export function toolResultMeta(seg: ToolDisplaySegment): string {
     }
     case 'run_command': {
       const lines = seg.result.trim() === '' ? 0 : seg.result.trim().split('\n').length
-      return lines === 0 ? 'No output' : `${lines} output ${pluralize(lines, 'line')}`
+      return lines === 0 ? 'no output' : `${lines} ${pluralize(lines, 'line')}`
     }
     case 'list_tasks':
     case 'list_merge_requests': {
       const count = parseToolResult(seg.result)?.count
-      if (typeof count !== 'number') return 'Completed'
+      if (typeof count !== 'number') return ''
       return seg.name === 'list_tasks' ? `${count} ${pluralize(count, 'task')}` : `${count} ${pluralize(count, 'merge request')}`
     }
     case 'create_task':
@@ -315,7 +258,7 @@ export function toolResultMeta(seg: ToolDisplaySegment): string {
     case 'request_task_changes':
     case 'create_merge_request': {
       const message = parseToolResult(seg.result)?.message
-      return typeof message === 'string' ? truncateEnd(message, 80) : 'Completed'
+      return typeof message === 'string' ? truncateEnd(message, 80) : ''
     }
     case 'spawn_sub_agent':
     case 'wait_for_sub_agents': {
@@ -326,12 +269,12 @@ export function toolResultMeta(seg: ToolDisplaySegment): string {
           if (typeof message === 'string') return message
         }
       } catch {
-        return 'Completed'
+        return ''
       }
-      return 'Completed'
+      return ''
     }
     default:
-      return 'Completed'
+      return ''
   }
 }
 
@@ -451,4 +394,426 @@ function isSearchMatchLine(line: string): boolean {
 
 function pluralize(count: number, singular: string, plural = `${singular}s`): string {
   return count === 1 ? singular : plural
+}
+
+function firstLine(value: string): string {
+  return value.split('\n').find((line) => line.trim() !== '')?.trim() ?? ''
+}
+
+// How a failed call failed, short enough for the end of its row.
+function toolFailureLabel(result: string): string {
+  const exit = /^Command failed \(exit code (-?\d+)\)/.exec(result)
+  if (exit) return `exit ${exit[1]}`
+  if (result.startsWith('Command timed out')) return 'timed out'
+  if (result.startsWith('Command failed')) return 'failed'
+  const line = firstLine(result.replace(/^Error:\s*/, ''))
+  return line ? truncateEnd(line, 72) : 'failed'
+}
+
+export type ToolIcon =
+  | 'file'
+  | 'pencil'
+  | 'trash'
+  | 'folder'
+  | 'search'
+  | 'terminal'
+  | 'agent'
+  | 'clock'
+  | 'task'
+  | 'merge'
+  | 'comment'
+  | 'book'
+  | 'tool'
+
+function toolIcon(name: string): ToolIcon {
+  switch (name) {
+    case 'read_file':
+    case 'read_file_lines':
+    case 'summarize_file':
+      return 'file'
+    case 'write_file':
+    case 'edit_file':
+      return 'pencil'
+    case 'delete_file':
+      return 'trash'
+    case 'list_files':
+      return 'folder'
+    case 'search_files':
+      return 'search'
+    case 'run_command':
+    case 'start_command':
+    case 'read_command_output':
+    case 'stop_command':
+      return 'terminal'
+    case 'spawn_sub_agent':
+    case 'list_available_agents':
+      return 'agent'
+    case 'wait_for_sub_agents':
+      return 'clock'
+    case 'list_tasks':
+    case 'get_task':
+    case 'create_task':
+    case 'start_task':
+    case 'request_task_changes':
+    case 'link_tasks':
+      return 'task'
+    case 'list_merge_requests':
+    case 'get_merge_request':
+    case 'create_merge_request':
+    case 'submit_review':
+      return 'merge'
+    case 'comment_on_line':
+    case 'comment_on_merge_request':
+    case 'add_merge_request_comment':
+    case 'read_merge_request_comments':
+    case 'resolve_comment_thread':
+    case 'comment_on_task':
+    case 'edit_task_comment':
+    case 'read_task_comments':
+      return 'comment'
+    case 'load_skill':
+    case 'read_devpad_docs':
+      return 'book'
+    default:
+      return 'tool'
+  }
+}
+
+// What a call is doing while it runs, and what it did once it has.
+const TOOL_VERBS: Record<string, readonly [running: string, done: string]> = {
+  read_file: ['Reading', 'Read'],
+  read_file_lines: ['Reading', 'Read'],
+  summarize_file: ['Summarizing', 'Summarized'],
+  write_file: ['Writing', 'Wrote'],
+  edit_file: ['Editing', 'Edited'],
+  delete_file: ['Deleting', 'Deleted'],
+  list_files: ['Listing', 'Listed'],
+  search_files: ['Searching', 'Searched'],
+  run_command: ['Running', 'Ran'],
+  start_command: ['Starting', 'Started'],
+  read_command_output: ['Reading output', 'Read output'],
+  stop_command: ['Stopping', 'Stopped'],
+  spawn_sub_agent: ['Starting sub-agent', 'Started sub-agent'],
+  wait_for_sub_agents: ['Waiting for sub-agents', 'Waited for sub-agents'],
+  list_available_agents: ['Listing agents', 'Listed agents'],
+  list_tasks: ['Listing tasks', 'Listed tasks'],
+  get_task: ['Reading task', 'Read task'],
+  create_task: ['Creating task', 'Created task'],
+  start_task: ['Starting task', 'Started task'],
+  request_task_changes: ['Sending back task', 'Sent back task'],
+  link_tasks: ['Linking tasks', 'Linked tasks'],
+  list_merge_requests: ['Listing merge requests', 'Listed merge requests'],
+  get_merge_request: ['Reading merge request', 'Read merge request'],
+  create_merge_request: ['Opening merge request', 'Opened merge request'],
+  comment_on_line: ['Commenting on', 'Commented on'],
+  comment_on_merge_request: ['Commenting', 'Commented'],
+  add_merge_request_comment: ['Commenting', 'Commented'],
+  read_merge_request_comments: ['Reading review comments', 'Read review comments'],
+  resolve_comment_thread: ['Resolving thread', 'Resolved thread'],
+  submit_review: ['Submitting review', 'Submitted review'],
+  comment_on_task: ['Commenting on task', 'Commented on task'],
+  edit_task_comment: ['Editing comment', 'Edited comment'],
+  read_task_comments: ['Reading comments on task', 'Read comments on task'],
+  load_skill: ['Loading skill', 'Loaded skill'],
+  read_devpad_docs: ['Reading docs', 'Read docs'],
+}
+
+function toolVerb(name: string, running: boolean): string {
+  const verbs = TOOL_VERBS[name]
+  if (verbs) return verbs[running ? 0 : 1]
+  const words = name.replace(/_/g, ' ').trim()
+  return words ? words[0].toUpperCase() + words.slice(1) : 'Tool call'
+}
+
+// Whether a call's target is a path, pattern or command, shown in the code font.
+function toolTargetIsCode(name: string): boolean {
+  switch (toolIcon(name)) {
+    case 'file':
+    case 'pencil':
+    case 'trash':
+    case 'folder':
+    case 'search':
+    case 'terminal':
+      return true
+    default:
+      return name === 'comment_on_line'
+  }
+}
+
+// One line of the transcript's work: what was done, to what, and how it went.
+export interface ToolRowDisplay {
+  icon: ToolIcon
+  verb: string
+  target: string
+  // The target is a path, pattern or command.
+  code: boolean
+  meta: string
+  state: 'running' | 'error' | 'done'
+}
+
+function toolState(seg: ToolDisplaySegment): ToolRowDisplay['state'] {
+  if (!hasToolResult(seg)) return 'running'
+  return isToolError(seg) ? 'error' : 'done'
+}
+
+export function toolRow(seg: ToolDisplaySegment): ToolRowDisplay {
+  const state = toolState(seg)
+  return {
+    icon: toolIcon(seg.name),
+    verb: toolVerb(seg.name, state === 'running'),
+    target: toolTargetLabel(seg),
+    code: toolTargetIsCode(seg.name),
+    meta: toolResultMeta(seg),
+    state,
+  }
+}
+
+const GROUP_NOUNS: Record<string, readonly [singular: string, plural: string]> = {
+  read_files: ['file', 'files'],
+  write_files: ['file', 'files'],
+  edit_files: ['file', 'files'],
+  delete_files: ['item', 'items'],
+  list_files: ['folder', 'folders'],
+  search_files: ['pattern', 'patterns'],
+  run_commands: ['command', 'commands'],
+  spawn_sub_agents: ['sub-agent', 'sub-agents'],
+}
+
+function baseName(path: string): string {
+  const trimmed = path.replace(/\/+$/, '')
+  return trimmed.slice(trimmed.lastIndexOf('/') + 1) || path
+}
+
+// What a call acts on, for counting the distinct ones in a group.
+function toolSubject(seg: ToolDisplaySegment): string {
+  switch (toolGroupKey(seg.name)) {
+    case 'read_files':
+    case 'write_files':
+    case 'edit_files':
+    case 'delete_files':
+    case 'list_files':
+      return stringArg(seg.args, 'path')
+    case 'search_files':
+      return stringArg(seg.args, 'pattern')
+    case 'run_commands':
+      return firstLine(stringArg(seg.args, 'command'))
+    default:
+      return ''
+  }
+}
+
+// The row standing for several calls of one kind made in a row.
+export function toolGroupRow(group: ToolGroupDisplay): ToolRowDisplay {
+  const first = group.tools[0]
+  if (group.tools.length === 1) return toolRow(first)
+
+  const state = toolGroupState(group)
+  const running = state === 'running'
+  const key = toolGroupKey(first.name)
+  const count = group.tools.length
+  const failed = group.tools.filter(isToolError).length
+  const meta = failed > 0 ? `${failed} failed` : ''
+  const row: ToolRowDisplay = { icon: toolIcon(first.name), verb: toolVerb(first.name, running), target: '', code: false, meta, state }
+
+  const noun = GROUP_NOUNS[key]
+  if (!noun) return { ...row, meta: meta || `${count}×` }
+  if (key === 'spawn_sub_agents') {
+    return { ...row, verb: `${running ? 'Starting' : 'Started'} ${count} sub-agents` }
+  }
+
+  // Commands count each call; the rest count what they touch, so three
+  // reads of one file are that file, three times.
+  const subjects = group.tools.map(toolSubject).filter(Boolean)
+  const distinct = key === 'run_commands' ? subjects : [...new Set(subjects)]
+  if (distinct.length === 1 && key !== 'run_commands') {
+    const target = key === 'search_files' ? truncateEnd(distinct[0]) : truncateMiddle(distinct[0])
+    return { ...row, target, code: true, meta: meta || `${count}×` }
+  }
+  const total = distinct.length || count
+  const names = key === 'search_files' || key === 'run_commands' ? distinct : distinct.map(baseName)
+  return {
+    ...row,
+    verb: `${row.verb} ${total} ${noun[total === 1 ? 0 : 1]}`,
+    target: truncateEnd(names.join(key === 'run_commands' ? ' · ' : ', '), 200),
+    code: true,
+  }
+}
+
+export interface DiffLine {
+  kind: 'add' | 'del' | 'context' | 'gap'
+  text: string
+}
+
+// What opening a row shows: what the call was given, where the row can't
+// show all of it, and what came back.
+export interface ToolDetail {
+  input?: { label: string; text: string; code: boolean }
+  diff?: DiffLine[]
+  output?: { label: string; text: string; error: boolean }
+}
+
+const MAX_DETAIL_CHARS = 20_000
+const MAX_DIFF_LINES = 400
+
+function clip(text: string): string {
+  if (text.length <= MAX_DETAIL_CHARS) return text
+  return `${text.slice(0, MAX_DETAIL_CHARS)}\n… ${(text.length - MAX_DETAIL_CHARS).toLocaleString()} more characters`
+}
+
+// JSON a tool answered with, laid out to be read; anything else as it came.
+function readable(text: string): string {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return text
+  const parsed = parseJSON(trimmed)
+  return parsed !== undefined && parsed !== null && typeof parsed === 'object' ? JSON.stringify(parsed, null, 2) : text
+}
+
+// The lines an edit takes out and puts in. Lines the old and new text share
+// at their start and end, which a model includes to place the edit, show as
+// context.
+function editDiff(args: Record<string, unknown> | null): DiffLine[] {
+  if (!args) return []
+  const edits = Array.isArray(args.edits) && args.edits.length > 0 ? args.edits : [args]
+  const lines: DiffLine[] = []
+  for (const edit of edits) {
+    if (!edit || typeof edit !== 'object') continue
+    const record = edit as Record<string, unknown>
+    const oldText = typeof record.old_text === 'string' ? record.old_text : ''
+    const newText = typeof record.new_text === 'string' ? record.new_text : ''
+    if (!oldText && !newText) continue
+    if (lines.length > 0) lines.push({ kind: 'gap', text: '' })
+    const before = oldText === '' ? [] : oldText.split('\n')
+    const after = newText === '' ? [] : newText.split('\n')
+    let head = 0
+    while (head < before.length && head < after.length && before[head] === after[head]) head++
+    let tail = 0
+    while (
+      tail < before.length - head &&
+      tail < after.length - head &&
+      before[before.length - 1 - tail] === after[after.length - 1 - tail]
+    ) tail++
+    for (const text of before.slice(0, head)) lines.push({ kind: 'context', text })
+    for (const text of before.slice(head, before.length - tail)) lines.push({ kind: 'del', text })
+    for (const text of after.slice(head, after.length - tail)) lines.push({ kind: 'add', text })
+    for (const text of before.slice(before.length - tail)) lines.push({ kind: 'context', text })
+  }
+  if (lines.length <= MAX_DIFF_LINES) return lines
+  const more = lines.length - MAX_DIFF_LINES
+  return [...lines.slice(0, MAX_DIFF_LINES), { kind: 'gap', text: `… ${more.toLocaleString()} more ${pluralize(more, 'line')}` }]
+}
+
+export function toolDetail(seg: ToolDisplaySegment): ToolDetail {
+  const detail: ToolDetail = {}
+  const error = isToolError(seg)
+  const result = hasToolResult(seg) && seg.result.trim() !== '' ? seg.result : null
+  const output = (label: string, errorLabel = 'Error') => {
+    if (result !== null) detail.output = { label: error ? errorLabel : label, text: clip(readable(result)), error }
+  }
+
+  switch (seg.name) {
+    case 'run_command':
+    case 'start_command': {
+      const command = stringArg(seg.args, 'command')
+      const cwd = stringArg(seg.args, 'cwd')
+      // The row already shows a command that fits on it.
+      if (command && (cwd || command.trim() !== toolTargetLabel(seg))) {
+        detail.input = { label: cwd ? `Command, in ${cwd}` : 'Command', text: command, code: true }
+      }
+      output('Output', 'Output')
+      break
+    }
+    case 'edit_file': {
+      const diff = editDiff(parseToolArgs(seg.args))
+      if (diff.length > 0) detail.diff = diff
+      if (error) output('Error')
+      break
+    }
+    case 'write_file': {
+      const content = stringArg(seg.args, 'content')
+      if (content) detail.input = { label: 'Content', text: clip(content), code: true }
+      if (error) output('Error')
+      break
+    }
+    case 'spawn_sub_agent': {
+      const prompt = stringArg(seg.args, 'prompt')
+      if (prompt) detail.input = { label: 'Instructions', text: clip(prompt), code: false }
+      output('Result')
+      break
+    }
+    case 'read_file':
+    case 'read_file_lines':
+    case 'summarize_file':
+    case 'list_files':
+    case 'search_files':
+    case 'read_command_output':
+    case 'stop_command':
+    case 'delete_file':
+    case 'load_skill':
+    case 'read_devpad_docs':
+      output(seg.name === 'read_command_output' ? 'Output' : 'Result')
+      break
+    default: {
+      const args = parseToolArgs(seg.args)
+      if (args ? Object.keys(args).length > 0 : seg.args.trim() !== '') {
+        detail.input = { label: 'Arguments', text: clip(args ? JSON.stringify(args, null, 2) : seg.args), code: true }
+      }
+      output('Result')
+    }
+  }
+  return detail
+}
+
+// Whether opening a call's row would show anything, without working it out.
+export function hasToolDetail(seg: ToolDisplaySegment): boolean {
+  if (seg.images?.length) return true
+  const result = hasToolResult(seg) && seg.result.trim() !== ''
+  switch (seg.name) {
+    case 'run_command':
+    case 'start_command':
+    case 'spawn_sub_agent':
+    case 'edit_file':
+    case 'write_file':
+      return true
+    case 'read_file':
+    case 'read_file_lines':
+    case 'summarize_file':
+    case 'list_files':
+    case 'search_files':
+    case 'read_command_output':
+    case 'stop_command':
+    case 'delete_file':
+    case 'load_skill':
+    case 'read_devpad_docs':
+      return result
+    default:
+      return result || (seg.args.trim() !== '' && seg.args.trim() !== '{}')
+  }
+}
+
+// What a reply's work came to, for the line that stands for it once folded.
+export interface WorkSummary {
+  steps: number
+  parts: string[]
+  failed: number
+}
+
+export function summarizeWork(tools: ToolDisplaySegment[]): WorkSummary {
+  const paths = (names: string[]) =>
+    new Set(tools.filter((tool) => names.includes(tool.name)).map((tool) => stringArg(tool.args, 'path') || tool.toolCallId)).size
+  const calls = (names: string[]) => tools.filter((tool) => names.includes(tool.name)).length
+
+  const edited = paths(['edit_file', 'write_file'])
+  const commands = calls(['run_command', 'start_command'])
+  const read = paths(['read_file', 'read_file_lines', 'summarize_file'])
+  const searches = calls(['search_files'])
+  const agents = calls(['spawn_sub_agent'])
+
+  const parts: string[] = []
+  if (edited > 0) parts.push(`edited ${edited} ${pluralize(edited, 'file')}`)
+  if (commands > 0) parts.push(`ran ${commands} ${pluralize(commands, 'command')}`)
+  if (read > 0) parts.push(`read ${read} ${pluralize(read, 'file')}`)
+  if (searches > 0) parts.push(`${searches} ${pluralize(searches, 'search', 'searches')}`)
+  if (agents > 0) parts.push(`started ${agents} ${pluralize(agents, 'sub-agent')}`)
+
+  return { steps: tools.length, parts, failed: tools.filter(isToolError).length }
 }
