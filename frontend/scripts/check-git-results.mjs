@@ -7,6 +7,11 @@
 //  - HEAD has moved only when an action that can move it did something;
 //  - a request that failed without a result may have run, unless by a 4xx, and
 //    then it may have done all its action can;
+//  - an action that failed keeps unsaved changes in the files it reloads,
+//    unless HEAD moved all the same, and a switch to a project branch that
+//    git failed part-way reloads them too;
+//  - one stopped as its time ran out says so, and that files may have
+//    changed where they reload, even where it left a rebase or merge stopped;
 //  - each outcome's notice: done and unchanged say the caller's words, a
 //    stopped rebase, merge, cherry-pick or revert says what it waits for, a
 //    refusal says why, and a failure shows git's output beneath the
@@ -38,7 +43,7 @@ for (const [name, path] of [['gitCopy', 'utils/gitCopy'], ['gitResult', 'utils/g
 }
 const { GIT_REASON_TEXT, MAY_HAVE_RUN_TEXT, gitReasonText, headLabel, mergeStoppedText, operationTitle, operationWaitsText } = await import(pathToFileURL(join(dir, 'gitCopy.mjs')).href)
 const { ApiError } = await import(pathToFileURL(join(dir, 'client.mjs')).href)
-const { readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, mayHaveRun, projectCheckoutNotice, unansweredGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
+const { readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, failedPartWay, mayHaveRun, projectCheckoutNotice, unansweredGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
 rmSync(dir, { recursive: true, force: true })
 
 let failures = 0
@@ -97,6 +102,37 @@ const MOVED = 'b'.repeat(40)
   check(!pushed.headMoved, 'a push leaves HEAD alone')
   const discarded = readGitResult('discard', { success: true, outcome: 'done', output: '', reloadFiles: true })
   check(discarded.reloadFiles && !discarded.headMoved, 'a discard reloads files')
+}
+
+// Which reloads keep unsaved changes the user agreed to lose.
+{
+  const partWay = readGitResult('checkout', { success: false, outcome: 'failed', output: 'fatal: z.lfs: smudge filter lfs failed', headBefore: HEAD, headAfter: HEAD, reloadFiles: true })
+  check(partWay.reloadFiles && !partWay.headMoved && partWay.keepUnsaved, 'a checkout that failed part-way reloads files and keeps their unsaved changes')
+  const unborn = readGitResult('merge-abort', { success: false, outcome: 'failed', output: '', reloadFiles: true })
+  check(unborn.keepUnsaved, 'a failure on an unborn branch keeps them too')
+  const failedMoved = readGitResult('pull', { success: false, outcome: 'failed', output: '', headBefore: HEAD, headAfter: MOVED, reloadFiles: true })
+  check(!failedMoved.keepUnsaved, 'a failure that moved HEAD is the pull they were given up for')
+  for (const outcome of ['done', 'stopped']) {
+    check(!readGitResult('merge', { success: outcome === 'done', outcome, output: '', headBefore: HEAD, headAfter: MOVED, reloadFiles: true }).keepUnsaved, `a ${outcome} merge loses them as agreed`)
+  }
+  check(unansweredGitRead('checkout', new TypeError('Failed to fetch')).keepUnsaved, 'a checkout whose answer was lost keeps them')
+  const switchFailed = (status, body) => failedPartWay(new ApiError('switching to x: failed', status, body))
+  check(switchFailed(409, { error: 'switching to x: failed', reloadFiles: true }), 'a switch git failed part-way reloads files')
+  check(!switchFailed(409, { error: 'Git is busy.', reason: 'busy' }) && !switchFailed(409, null), 'a switch turned down before git ran reloads none')
+  check(!switchFailed(502, { reloadFiles: true }) && !failedPartWay(new TypeError('Failed to fetch')), 'a switch whose answer was lost is left to what may have run')
+}
+
+// Actions stopped as their time ran out.
+{
+  const w = { done: 'Switched to x', failed: "Couldn't switch to x" }
+  const checkout = notice('checkout', { success: false, outcome: 'failed', reason: 'timed_out', output: '', error: 'signal: terminated', headBefore: HEAD, headAfter: HEAD, reloadFiles: true }, w)
+  check(checkout?.tone === 'error' && checkout.text === `Couldn't switch to x. ${GIT_REASON_TEXT.timed_out({ rewrote: true })}` && /too long/.test(checkout.text) && /files may have changed/.test(checkout.text) && checkout.detail === 'signal: terminated', 'a checkout that ran out of time says so, and that files may have changed')
+  const push = notice('push', { success: false, outcome: 'failed', reason: 'timed_out', output: '', error: 'signal: terminated', reloadFiles: false }, { failed: "Couldn't push" })
+  check(push?.text === "Couldn't push. It took too long, so devpad stopped it.", 'a push that ran out of time says so, and nothing of files')
+  const rebase = notice('rebase', { success: false, outcome: 'stopped', reason: 'timed_out', output: 'Rebasing (2/3)', error: 'signal: terminated', headBefore: HEAD, headAfter: MOVED, reloadFiles: true, operation: { kind: 'rebase', branch: 'feature', step: 2, total: 3, paused: true } }, { done: 'Rebased feature', failed: "Couldn't rebase feature" })
+  check(rebase?.tone === 'error' && rebase.text.startsWith("Couldn't rebase feature. It took too long") && !/Continue|Resolve/.test(rebase.text) && rebase.detail === 'Rebasing (2/3)', 'a rebase stopped as its time ran out says so rather than where it waits')
+  const merge = notice('merge', { success: false, outcome: 'stopped', reason: 'timed_out', output: '', reloadFiles: true, operation: { kind: 'merge' } }, { ...words, stopped: mergeStoppedText('Merging x into y') })
+  check(merge?.tone === 'error' && /too long/.test(merge.text) && !/conflicts/.test(merge.text), 'a merge stopped as its time ran out says nothing of conflicts')
 }
 
 // Notices for each outcome.

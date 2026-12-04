@@ -1035,6 +1035,9 @@ type AgentError struct {
 	// Reason says why a workspace agent refused a repo route that writes
 	// its repo, such as ReasonBusy; empty for any other error.
 	Reason string
+	// ReloadFiles is set where a workspace agent's git failed part-way, as a
+	// switch to a project branch can, and may have rewritten files on disk.
+	ReloadFiles bool
 }
 
 // ReasonBusy is the Reason of a refusal because other git work held the
@@ -1070,9 +1073,13 @@ func parseError(resp *http.Response) error {
 		Conflicts     []string             `json:"conflicts,omitempty"`
 		ConflictCount int                  `json:"conflict_count,omitempty"`
 		Reason        string               `json:"reason,omitempty"`
+		ReloadFiles   bool                 `json:"reloadFiles,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxErrorResponse)).Decode(&errResp); err != nil {
 		return &AgentError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("unexpected status %d", resp.StatusCode)}
 	}
-	return &AgentError{StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts, ConflictCount: errResp.ConflictCount, Reason: errResp.Reason}
+	return &AgentError{
+		StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts,
+		ConflictCount: errResp.ConflictCount, Reason: errResp.Reason, ReloadFiles: errResp.ReloadFiles,
+	}
 }

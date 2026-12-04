@@ -333,6 +333,24 @@ func TestParseErrorKeepsHowManyConflictsTheAgentLeftOut(t *testing.T) {
 	}
 }
 
+// A switch to a project branch that git failed part-way may have rewritten
+// files, which a 409 that turned it down before git ran hasn't.
+func TestParseErrorSaysWhereGitFailedPartWay(t *testing.T) {
+	for _, tc := range []struct {
+		body        string
+		reloadFiles bool
+	}{
+		{`{"error":"switching to x: fatal: z.bin: smudge filter lfs failed","reloadFiles":true}`, true},
+		{`{"error":"Git is busy with stage. Try again once it finishes.","reason":"busy"}`, false},
+	} {
+		err := parseError(&http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(tc.body))})
+		var agentErr *AgentError
+		if !errors.As(err, &agentErr) || agentErr.ReloadFiles != tc.reloadFiles {
+			t.Fatalf("%s: reloadFiles = %v, want %v", tc.body, agentErr.ReloadFiles, tc.reloadFiles)
+		}
+	}
+}
+
 // A workspace agent refuses a repo route with 409 both when other git work
 // holds the repo, which is worth trying again, and for the route's own
 // reasons, which are not; only the reason tells them apart.

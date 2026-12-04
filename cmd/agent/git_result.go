@@ -42,9 +42,10 @@ type gitActionResult struct {
 	// writes the repo, empty on an unborn branch.
 	HeadBefore string `json:"headBefore,omitempty"`
 	HeadAfter  string `json:"headAfter,omitempty"`
-	// ReloadFiles is set when the action rewrote files on disk: HEAD's tree
-	// moved under a checkout, merge or rebase, conflict markers were
-	// written, or files were reset. Open editors are stale until reloaded.
+	// ReloadFiles is set when the action rewrote files on disk, or may have:
+	// HEAD's tree moved under a checkout, merge or rebase, conflict markers
+	// were written, files were reset, or git failed, which can leave the files
+	// it had written by then. Open editors are stale until reloaded.
 	ReloadFiles bool `json:"reloadFiles"`
 	// Operation is the rebase or merge left stopped part-way, if any.
 	Operation *gitOperation `json:"operation,omitempty"`
@@ -183,6 +184,7 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	if errors.As(err, &actionErr) {
 		return nil, err
 	}
+	timedOut := err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
 	// An action that ran out of time, or that the agent stopped, leaves ctx
 	// spent, and what it left behind still has to be read.
 	ctx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
@@ -215,8 +217,12 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 		res.Outcome = outcomeDone
 	}
 	if worktreeActions[req.Action] {
-		res.ReloadFiles = before.tree != after.tree || !sameOperation(before.op, after.op) ||
-			(req.Action == "discard" && err == nil)
+		// Git that fails part-way, as where a filter fails or the action runs
+		// out of time, leaves the files it had written by then. Their status
+		// needn't show it: a merge abort can rewrite a conflicted file and
+		// leave it conflicted in the index.
+		res.ReloadFiles = err != nil || req.Action == "discard" ||
+			before.tree != after.tree || !sameOperation(before.op, after.op)
 	}
 	if req.Action == "commit" && err == nil {
 		res.Commit = after.head
@@ -225,14 +231,17 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 		// Read back, so the result never says a file was left out that wasn't.
 		res.Paths = readGitRepoState(ctx).Conflicted
 	}
-	if err != nil {
+	switch {
+	case timedOut:
+		res.Reason = reasonTimedOut
+	case err != nil:
 		res.Reason = failureReason(ctx, req, out, res)
 	}
 	return res, nil
 }
 
 // plainResult is the result of an action that only moves refs or config,
-// which is done or failed.
+// which is done or failed. ctx is the action's.
 func plainResult(ctx context.Context, req gitActionRequest, out string, err error) (*gitActionResult, error) {
 	var actionErr *gitActionError
 	if errors.As(err, &actionErr) {
@@ -242,7 +251,11 @@ func plainResult(ctx context.Context, req gitActionRequest, out string, err erro
 		return &gitActionResult{Success: true, Outcome: outcomeDone, Output: strings.TrimSpace(out)}, nil
 	}
 	res := &gitActionResult{Outcome: outcomeFailed, Output: strings.TrimSpace(out), Error: err.Error()}
-	res.Reason = failureReason(ctx, req, out, res)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		res.Reason = reasonTimedOut
+	} else {
+		res.Reason = failureReason(ctx, req, out, res)
+	}
 	return res, nil
 }
 

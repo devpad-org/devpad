@@ -10,6 +10,8 @@ export interface GitReasonContext {
   operation?: GitOperation | null
   // The work holding the repo.
   busy?: GitBusy | null
+  // The action may have rewritten files before it ended.
+  rewrote?: boolean
 }
 
 // The work devpad's own actions do, as "Git is busy with …" names it.
@@ -73,6 +75,7 @@ export const GIT_REASON_TEXT: Record<GitReason, (c: GitReasonContext) => string>
   published_commits: () => 'It would rewrite commits the project already has.',
   not_fully_merged: () => "It has commits that aren't merged.",
   ssh_host_key: () => "The server's SSH host key isn't trusted yet.",
+  timed_out: ({ rewrote }) => `It took too long, so devpad stopped it.${rewrote ? ' Some files may have changed already.' : ''}`,
 }
 
 // The sentence for reason, or undefined for one this IDE doesn't know, from

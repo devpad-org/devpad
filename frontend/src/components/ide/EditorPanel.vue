@@ -178,9 +178,9 @@ function repoPath(id: string): string {
 // files beneath them. Files that no longer exist are closed, and one that
 // can't be read stays as it is and says so. Unsaved edits are dropped, which
 // the user agreed to, but in a file edited since the action began, or any
-// where it isn't known to have run: that keeps them, and says so if the file
-// is no longer the one they were made on.
-async function reloadFiles({ files: paths, since, uncertain }: FilesRewrite) {
+// where the action failed or isn't known to have run: that keeps them, and
+// says so if the file is no longer the one they were made on.
+async function reloadFiles({ files: paths, since, keepUnsaved }: FilesRewrite) {
   const dirs = paths?.map((p) => p.replace(/\/$/, ''))
   const within = (id: string) => {
     if (!dirs) return true
@@ -189,7 +189,7 @@ async function reloadFiles({ files: paths, since, uncertain }: FilesRewrite) {
   }
   await Promise.all(openTabs.filter((t) => within(t.id)).map(async (tab) => {
     const disk = await readAgain(tab)
-    if (disk) showDisk(tab.id, disk, editedSince(tab.id, since) || (!!uncertain && isFileDirty(tab.id)))
+    if (disk) showDisk(tab.id, disk, editedSince(tab.id, since) || (!!keepUnsaved && isFileDirty(tab.id)))
   }))
 }
 

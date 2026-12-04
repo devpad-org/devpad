@@ -1922,6 +1922,22 @@ func TestWriteAgentErrorSaysHowManyConflictsItLeavesOut(t *testing.T) {
 	}
 }
 
+// The IDE reloads open files where a switch to a project branch failed
+// part-way, so devpad says so as the agent did.
+func TestWriteAgentErrorSaysWhereGitFailedPartWay(t *testing.T) {
+	for _, reload := range []bool{true, false} {
+		rec := httptest.NewRecorder()
+		WriteAgentError(rec, &agent.AgentError{StatusCode: http.StatusConflict, Message: "switching to x: failed", ReloadFiles: reload})
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if _, said := body["reloadFiles"]; rec.Code != http.StatusConflict || said != reload || (reload && body["reloadFiles"] != true) {
+			t.Fatalf("reloadFiles %v: %d %s", reload, rec.Code, rec.Body)
+		}
+	}
+}
+
 func (f *fakeWorkspaces) standalone(userID, id int64) (*workspace.Workspace, error) {
 	ws, ok := f.byID[id]
 	switch {

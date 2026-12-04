@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -18,17 +19,22 @@ type repoCheckoutResult struct {
 	HookError string `json:"hookError,omitempty"`
 }
 
+// repoCheckoutTimeout is how long a switch to a project branch gets, from
+// receiving its bundle to the end of the switch.
+var repoCheckoutTimeout = repoTimeout
+
 // handleRepoCheckout runs in a project workspace. It stores a bundle of a
 // canonical branch as devpad/<branch>, creates the local branch from it if
 // the workspace does not have one, tracking devpad/<branch>, and switches
 // to the local branch. An existing local branch is never moved, so local
 // commits survive; git switch refuses rather than overwrite uncommitted
 // changes. A post-checkout hook that fails leaves the branch checked out, so
-// it is reported beside the switch, never as its failure. Once the bundle is
-// here the switch runs to its end, whatever becomes of the request, as a git
-// action does; a request that goes away before then fails to send it.
+// it is reported beside the switch, never as its failure, and one that fails
+// part-way says it may have left files changed. Once the bundle is here the
+// switch runs to its end, whatever becomes of the request, as a git action
+// does; a request that goes away before then fails to send it.
 func handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := outliveRequest(r.Context(), repoTimeout)
+	ctx, cancel := outliveRequest(r.Context(), repoCheckoutTimeout)
 	defer cancel()
 
 	branch := r.URL.Query().Get("branch")
@@ -78,22 +84,28 @@ func handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
 	if !headIsBranch(ctx, branch) {
 		// Quiet, so that where its hook fails, what it printed is the hook's.
 		out, err := gitOutput(ctx, "switch", "--quiet", "--no-guess", branch)
+		timedOut := err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
 		// A switch that ran out of time, or that the agent stopped, leaves ctx
 		// spent, and what it left behind still has to be read.
 		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
 		defer cancelRead()
 		ctx = readCtx
 		if err != nil {
+			why := strings.TrimSpace(out)
+			if timedOut {
+				why = "it took too long, so devpad stopped it"
+			} else if why == "" {
+				why = err.Error()
+			}
 			// Git writes the files, then HEAD, then runs the post-checkout
 			// hook and exits as it does, so one that moved HEAD has switched.
 			if !headIsBranch(ctx, branch) {
-				writeErr(w, http.StatusConflict, "switching to "+branch+": "+strings.TrimSpace(out))
+				// Git that failed part-way, as where a filter fails, leaves
+				// the files it had switched as changes.
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "switching to " + branch + ": " + why, "reloadFiles": true})
 				return
 			}
-			result.HookError = strings.TrimSpace(out)
-			if result.HookError == "" {
-				result.HookError = err.Error()
-			}
+			result.HookError = why
 		}
 	}
 

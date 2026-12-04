@@ -719,7 +719,9 @@ func handleServiceError(w http.ResponseWriter, err error) {
 }
 
 // WriteAgentError passes on a repo agent's refusal, such as a merge conflict
-// or a missing file, with its status; anything else is a bad gateway.
+// or a missing file, with its status, and says where a workspace agent's git
+// failed part-way, which may have rewritten files; anything else is a bad
+// gateway.
 func WriteAgentError(w http.ResponseWriter, err *agent.AgentError) {
 	switch err.StatusCode {
 	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge:
@@ -729,6 +731,9 @@ func WriteAgentError(w http.ResponseWriter, err *agent.AgentError) {
 			if err.ConflictsLeftOut() > 0 {
 				body["error"] = fmt.Sprintf("%s in %d files, of which the first %d are listed", err.Message, err.ConflictCount, len(err.Conflicts))
 			}
+		}
+		if err.ReloadFiles {
+			body["reloadFiles"] = true
 		}
 		writeJSON(w, err.StatusCode, body)
 	default:

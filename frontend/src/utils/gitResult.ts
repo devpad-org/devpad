@@ -25,6 +25,10 @@ export interface GitRead {
   // HEAD, or the branch it names, may have moved, so history and how the
   // branch stands against the project are stale.
   headMoved: boolean
+  // Files that reload keep their unsaved changes, which the user agreed to
+  // lose only for an action that did its work: this one failed, or may not
+  // have run.
+  keepUnsaved?: boolean
 }
 
 // What a caller says about its action, for its notice.
@@ -85,11 +89,15 @@ export function readGitResult(action: GitAction, result: GitActionResult): GitRe
     }
   }
   const ran = result.outcome === 'done' || result.outcome === 'stopped'
+  const moved = (result.headBefore ?? '') !== (result.headAfter ?? '')
   return {
     outcome: result.outcome,
     reason: result.reason,
     reloadFiles: !!result.reloadFiles,
-    headMoved: HEAD_ACTIONS.has(action) && (ran || (result.headBefore ?? '') !== (result.headAfter ?? '')),
+    headMoved: HEAD_ACTIONS.has(action) && (ran || moved),
+    // Where HEAD moved all the same, it is the switch, pull or merge the
+    // user agreed to lose them for.
+    keepUnsaved: result.outcome === 'failed' && !moved,
   }
 }
 
@@ -105,7 +113,18 @@ export function mayHaveRun(err: unknown): boolean {
 // if it may have run, else nothing.
 export function unansweredGitRead(action: GitAction, err: unknown): GitRead {
   const ran = mayHaveRun(err)
-  return { outcome: 'failed', reloadFiles: ran && FILE_ACTIONS.has(action), headMoved: ran && HEAD_ACTIONS.has(action) }
+  return { outcome: 'failed', reloadFiles: ran && FILE_ACTIONS.has(action), headMoved: ran && HEAD_ACTIONS.has(action), keepUnsaved: true }
+}
+
+// Whether a request devpad turned down with a 4xx is one git ran and failed,
+// which may have rewritten files part-way all the same, as a switch to a
+// project branch says.
+export function failedPartWay(err: unknown): boolean {
+  return err instanceof ApiError && !mayHaveRun(err) && isRecord(err.body) && err.body.reloadFiles === true
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null
 }
 
 // The notice for a result, or null when there is nothing to say.
@@ -120,6 +139,9 @@ export function gitNoticeFor(read: GitRead, result: GitActionResult, words: GitW
       return text ? { tone: 'info', text } : null
     }
     case 'stopped': {
+      // One devpad stopped where its time ran out waits where git was, which
+      // needn't be at a conflict.
+      if (read.reason === 'timed_out') return failedNotice(read, result, words)
       // A rebase that stopped with no conflict to show for it, such as at an
       // untracked file in its way, says what git said.
       const text = operationStoppedText(result.operation)
@@ -133,11 +155,16 @@ export function gitNoticeFor(read: GitRead, result: GitActionResult, words: GitW
         text: sentences(words.failed, gitReasonText(read.reason, { operation: result.operation }) ?? result.error),
       }
     default:
-      return {
-        tone: 'error',
-        text: sentences(words.failed, gitReasonText(read.reason, { operation: result.operation })),
-        detail: shownOutput(result),
-      }
+      return failedNotice(read, result, words)
+  }
+}
+
+// The notice for an action git ran that didn't do its work.
+function failedNotice(read: GitRead, result: GitActionResult, words: GitWords): GitNotice {
+  return {
+    tone: 'error',
+    text: sentences(words.failed, gitReasonText(read.reason, { operation: result.operation, rewrote: read.reloadFiles })),
+    detail: shownOutput(result),
   }
 }
 

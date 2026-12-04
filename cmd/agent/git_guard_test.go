@@ -203,10 +203,11 @@ func TestGitActionOutcomes(t *testing.T) {
 		}
 	})
 
+	// Files reload, as git that fails can have written some first.
 	t.Run("a merge of no such branch fails", func(t *testing.T) {
 		branchedRepo(t)
 		res := doGitAction(t, `{"action":"merge","branch":"nope"}`)
-		if res.Outcome != outcomeFailed || res.Success || res.ReloadFiles || res.Operation != nil {
+		if res.Outcome != outcomeFailed || res.Success || !res.ReloadFiles || res.Operation != nil || res.HeadBefore != res.HeadAfter {
 			t.Fatalf("merge: %+v", res)
 		}
 	})

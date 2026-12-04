@@ -51,10 +51,11 @@ function.
 | [24](#24-a-connection-that-drops-kills-git-part-way) | A connection that drops kills git part-way | Important | Reproduced | 3 | Resolved |
 | [25](#25-a-switch-whose-post-checkout-hook-fails-leaves-files-stale) | A switch whose post-checkout hook fails leaves files stale | Nit | Reproduced | 3 | Resolved |
 | [26](#26-stopping-a-workspace-kills-git-part-way) | Stopping a workspace kills git part-way | Important | Reproduced | 3 | Resolved |
-| [27](#27-an-action-stopped-at-its-timeout-leaves-files-stale) | An action stopped at its timeout leaves files stale | Nit | Reproduced | 3 | Open |
-| [28](#28-a-switch-a-filter-fails-part-way-leaves-files-stale) | A switch a filter fails part-way leaves files stale | Nit | Reproduced | 3 | Open |
+| [27](#27-an-action-stopped-at-its-timeout-leaves-files-stale) | An action stopped at its timeout leaves files stale | Nit | Reproduced | 3 | Resolved |
+| [28](#28-a-switch-a-filter-fails-part-way-leaves-files-stale) | A switch a filter fails part-way leaves files stale | Nit | Reproduced | 3 | Resolved |
 | [29](#29-a-checkout-whose-post-checkout-hook-fails-says-it-didnt-switch) | A checkout whose post-checkout hook fails says it didn't switch | Nit | Reproduced | 3 | Open |
 | [30](#30-a-stop-whose-connection-drops-leaves-the-workspace-shown-as-running) | A stop whose connection drops leaves the workspace shown as running | Nit | Read | 3 | Open |
+| [31](#31-a-rebase-stopped-part-way-drops-the-commit-it-was-replaying) | A rebase stopped part-way drops the commit it was replaying | Important | Reproduced | 3 | Open |
 
 ## Suggested sessions
 
@@ -71,11 +72,12 @@ together: both come from `refresh` returning early while a HEAD action runs.
 **Session 3, found while fixing 4–7: 17–20, 21, found while fixing 17, 22,
 found while fixing 19, 23, found while fixing 22, 24 and 25, found while
 fixing 23, 26 and 27, found while fixing 24, 28 and 29, found while fixing
-25, and 30, found while fixing 26.** All are in develop too.
+25, 30, found while fixing 26, and 31, found while fixing 27.** All but 31 are
+in develop too; 31 is the rebase's own.
 Fix 17 and 18 together: both are in `handoff`, in `HandoffModal.vue`.
 
-Fix 1–10 before merging. 1–8 can fail, mislead or lose work, and 9 and 10
-leave the user stuck.
+Fix 1–10 and 31 before merging. 1–8 and 31 can fail, mislead or lose work, and
+9 and 10 leave the user stuck.
 
 ---
 
@@ -1046,7 +1048,7 @@ the fix taken out.
 
 ## 27. An action stopped at its timeout leaves files stale
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git_result.go` (`runGitAction`)
 
@@ -1063,11 +1065,48 @@ doesn't say it ran out of time.
 `worktreeActions`, and say so with a reason of its own. A checkout, merge or commit
 may want longer than 30 seconds too, as a hook or filter runs within it.
 
-**Resolution:** —
+**Resolution:** Fixed in "Reload open files where git fails part-way, and say when it ran out of time", with
+28, and with more to it. The scenario was reproduced first with the checkout action, on
+the host and in `devpad-workspace:latest`: a filter held past the timeout left HEAD on
+the old branch and a file as the new one has it, and the result had `reloadFiles`
+false and the error "signal: terminated".
+
+A result now sets `reloadFiles` wherever git failed one of `worktreeActions`, not only
+where its time ran out: 28 shows git failing part-way without that, and comparing
+status before and after, as 28 suggests, misses some of it. A merge abort that a filter
+fails rewrites a conflicted file and leaves it conflicted in the index, so status reads
+just as before (reproduced in both gits). A failure that wrote nothing has open files
+read again for nothing, but loses nothing: the IDE keeps unsaved changes for an action
+that failed with HEAD where it was (`keepUnsaved`, which 23's `uncertain` became), as
+the switch, merge or pull the user agreed to lose them for didn't happen, and marks a
+file whose edits were made on what is no longer on disk, as in 19. One that moved HEAD
+all the same loses them, as agreed.
+
+One stopped as its time ran out has the reason `timed_out`, a fetch or push too, which
+reads "It took too long, so devpad stopped it.", and "Some files may have changed
+already." where files reload. One that left a rebase or merge stopped says the same,
+rather than asking for its conflicts to be resolved.
+
+Every action that writes the repo now gets five minutes, as rebases and those that
+reach a server did: a checkout, a merge, a commit, staging and a discard can all run
+hooks or filters. So a hook that waits on the terminal, as in 24, holds the repo for
+five minutes rather than 30 seconds, unless a terminal or a stop of the workspace ends
+it sooner. A running workspace's agent from before this still answers as before until
+it starts again.
+
+Found on the way and added as 31: a rebase stopped part-way, at its timeout or as the
+workspace stops, drops the commit it was replaying once continued.
+
+Checked in the headless browser of 23, before and after: a checkout that failed part-way
+and one that ran out of time, each with an open file typed in and a clean one, a failed
+pull that moved HEAD, a failure that wrote nothing, and a result from an agent from
+before this. Tests: `TestActionStoppedAtItsTimeout`, on the host and in
+`devpad-workspace:latest`, which fails without it, as does the changed case of
+`TestGitActionOutcomes`, and the new cases of `npm run check-git-results`.
 
 ## 28. A switch a filter fails part-way leaves files stale
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git_result.go` (`runGitAction`),
 `cmd/agent/repo_checkout.go` (`handleRepoCheckout`)
@@ -1087,7 +1126,31 @@ is a 409, which 23 takes to have done nothing.
 status different from before it, and answer a switch to a project branch that did so
 with something other than a 409, such as a result that says it failed.
 
-**Resolution:** —
+**Resolution:** Fixed in "Reload open files where git fails part-way, and say when it ran out of time", with
+27, and otherwise than suggested. The scenario was reproduced first, in git 2.39 and in
+`devpad-workspace:latest`, with `git checkout` and `git switch` alike, and through the
+checkout action and the switch to a project branch on the host.
+
+The checkout action's result reloads files wherever git failed, as 27 says, rather than
+where status changed. The switch to a project branch that git fails is still a 409, as
+an IDE from before this would take any 200 for a switch, but one where git ran carries
+`reloadFiles`, which devpad passes on (`AgentError.ReloadFiles`, `WriteAgentError`).
+The store then reloads open files, keeping unsaved changes, as for a failed action
+(`failedPartWay`). A 409 from before git runs, such as one for busy, doesn't carry it.
+One that ran out of time says so in place of git's output, and a post-checkout hook
+that does says so as the hook's failure, as 25 shows it.
+
+A switch git refused over local changes, before writing anything, carries it too, so
+open files are read again for nothing; they keep their unsaved changes and nothing is
+marked.
+
+Checked in the headless browser of 23, before and after: a switch git failed part-way,
+one that ran out of time and one git refused over local changes, each with an open file
+typed in and a clean one. Tests: `TestFailedActionReloadsFiles` and
+`TestRepoCheckoutThatFailsPartWay`, on the host and in `devpad-workspace:latest`, which
+fail without it but for the case of a switch refused before git runs, and the host's
+`TestParseErrorSaysWhereGitFailedPartWay` and
+`TestWriteAgentErrorSaysWhereGitFailedPartWay`.
 
 ## 29. A checkout whose post-checkout hook fails says it didn't switch
 
@@ -1129,5 +1192,32 @@ starting it does nothing, and its services keep running. Stopping it again puts 
 
 **Fix:** stop on a context of its own, as a rebuild does from `RebuildWorkspace`. A
 restart has the same shape: Docker finishes it, but devpad skips what it does after.
+
+**Resolution:** —
+
+## 31. A rebase stopped part-way drops the commit it was replaying
+
+**Status:** Open · **Severity:** Important · **Evidence:** Reproduced
+
+**Where:** `cmd/agent/git_result.go` (`runGitAction`), `cmd/agent/git.go`
+(`rebaseStop`), `cmd/agent/shutdown.go` (`stopAgent`)
+
+Found while fixing 27, and reproduced with git alone and with the agent's actions, on
+the host and in `devpad-workspace:latest`. Git stopped while a rebase replays a commit,
+as at the action's timeout or as the workspace stops, leaves that commit at the end of
+`rebase-merge/done`, unapplied, with no `message`. Status reads that as a break: paused,
+with nothing to resolve, and Continue open. Continue goes on to the next commit, and the
+one that was stopped is gone from the branch.
+
+**Scenario:** a rebase of a branch with Git LFS files runs out of time part-way, or the
+user stops the workspace as it runs. Source Control shows the rebase paused at commit 3
+of 4 with no conflicts, and Continue finishes it without commit 3, saying it rebased.
+Only the reflog has the commit.
+
+**Fix:** where devpad stops a rebase part-way, put the commit it was replaying back at
+the head of `git-rebase-todo`, so that Continue replays it, as git reschedules a pick it
+couldn't start on; or abort the rebase, which writes the files again. A rebase stopped
+in a terminal, as by ctrl-C, leaves the same state, so status may need to tell it from a
+break too: the last line of `done` is a pick, not a break or exec.
 
 **Resolution:** —

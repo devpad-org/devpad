@@ -117,6 +117,7 @@ export type GitReason =
   | 'published_commits'
   | 'not_fully_merged'
   | 'ssh_host_key'
+  | 'timed_out'
 
 // Work holding a workspace repo: one of devpad's git actions, or git run
 // outside them, such as a rebase in a terminal.

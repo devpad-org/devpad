@@ -15,6 +15,7 @@ import { useFileWatcher } from '@/composables/useFileWatcher'
 import { GIT_REASON_TEXT, MAY_HAVE_RUN_TEXT, gitReasonText } from '@/utils/gitCopy'
 import {
   HEAD_ACTIONS,
+  failedPartWay,
   gitErrorNotice,
   gitNoticeFor,
   gitRefusedNotice,
@@ -62,8 +63,9 @@ export interface FilesRewrite {
   // When the action began, by performance.now(): the user agreed to lose
   // the unsaved changes there were then, and none they have made since.
   since: number
-  // Whether it ran isn't known, so no unsaved changes are given up for it.
-  uncertain?: boolean
+  // No unsaved changes are given up for it: it failed, or it isn't known
+  // to have run.
+  keepUnsaved?: boolean
 }
 
 // An action whose request failed with no result, which git may have run, or
@@ -241,7 +243,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   function tell(rewritten: FilesRewrite | null, headMoved: boolean) {
     if (rewritten) {
       rewrite.value = rewritten
-      if (unanswered && !rewritten.files && !rewritten.uncertain) unanswered.rewrite = null
+      if (unanswered && !rewritten.files && !rewritten.keepUnsaved) unanswered.rewrite = null
     }
     if (headMoved) headRevision.value++
   }
@@ -253,12 +255,12 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     if (!id || (!read.reloadFiles && !read.headMoved)) return
     if (workspaceId.value && workspaceId.value !== id) return
     const last = unanswered?.workspaceId === id ? unanswered : null
-    let next: FilesRewrite | null = read.reloadFiles ? { files, since, uncertain: true } : null
+    let next: FilesRewrite | null = read.reloadFiles ? { files, since, keepUnsaved: true } : null
     if (next && last?.rewrite) {
       next = {
         files: next.files && last.rewrite.files && [...last.rewrite.files, ...next.files],
         since: Math.min(since, last.rewrite.since),
-        uncertain: true,
+        keepUnsaved: true,
       }
     }
     unanswered = {
@@ -401,7 +403,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
         noteUnanswered(id, files, since, read)
       }
       if (gen !== generation) return unboundResult()
-      if (result) tell(read.reloadFiles ? { files, since } : null, read.headMoved)
+      if (result) tell(read.reloadFiles ? { files, since, keepUnsaved: read.keepUnsaved } : null, read.headMoved)
       // A fetch or push that ends while a rebase runs leaves status to it.
       await (HEAD_ACTIONS.has(action) ? readStatus() : refresh())
     } finally {
@@ -421,7 +423,8 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
 
   // Switches the project workspace to a project branch through devpad,
   // which writes the workspace repo as a checkout does. Callers say what it
-  // did themselves, but for a hook that failed, which the notice says.
+  // did themselves, but for a hook that failed, which the notice says. One
+  // git failed part-way reloads open files, as git may have switched some.
   async function checkoutProjectBranch(projectId: number, branch: string, key = 'project-checkout'): Promise<CheckoutResult> {
     const why = whyNot('checkout')
     if (why) throw new Error(why)
@@ -437,7 +440,10 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
       }
       return res
     } catch (e) {
-      if (!mayHaveRun(e)) throw e
+      if (!mayHaveRun(e)) {
+        if (gen === generation && failedPartWay(e)) tell({ since, keepUnsaved: true }, false)
+        throw e
+      }
       noteUnanswered(id, undefined, since, unansweredGitRead('checkout', e))
       const message = e instanceof Error && e.message ? `: ${e.message}` : ''
       throw new Error(`Couldn't switch to ${branch}${message}. ${MAY_HAVE_RUN_TEXT}`)

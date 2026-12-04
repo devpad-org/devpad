@@ -21,34 +21,36 @@ import (
 )
 
 const gitTimeout = 30 * time.Second
-const gitNetworkTimeout = 5 * time.Minute
+
+// gitLongTimeout is how long an action that reaches a server, or that writes
+// the repo, gets.
+var gitLongTimeout = 5 * time.Minute
+
 const maxGitRequestBody = 1 << 20 // 1 MB
 const gitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o NumberOfPasswordPrompts=0 -o ConnectTimeout=15"
 
 var sshHostAuthenticityRE = regexp.MustCompile(`(?is)The authenticity of host '([^']+)' can't be established\.\s*([A-Za-z0-9_-]+) key fingerprint is ([^\s.]+)`)
 
-// gitActionTimeout returns the context timeout appropriate for a given action.
-// Network-heavy actions (clone, push, pull) get a longer timeout, and so do
-// rebases, which replay one commit after another.
-var longRunningActions = map[string]bool{
-	"clone":           true,
-	"push":            true,
-	"pull":            true,
-	"fetch":           true,
-	"delete-branch":   true,
-	"rebase":          true,
-	"rebase-continue": true,
-	"rebase-skip":     true,
+// networkActions reach a server, and get gitLongTimeout.
+var networkActions = map[string]bool{
+	"clone":         true,
+	"push":          true,
+	"pull":          true,
+	"fetch":         true,
+	"delete-branch": true,
 }
 
+// gitActionTimeout is how long an action gets. One that reaches a server gets
+// gitLongTimeout, and so does one that writes the repo: a checkout, a merge,
+// a commit or even staging can run hooks and filters, such as Git LFS's, and
+// a rebase replays one commit after another.
 func gitActionTimeout(action string) time.Duration {
-	if longRunningActions[action] {
-		return gitNetworkTimeout
+	if networkActions[action] || gitWriteActions[action] {
+		return gitLongTimeout
 	}
 	return gitTimeout
 }
 
-// validateGitRef rejects branch/remote names that could be interpreted as flags.
 func validateGitRef(name, field string) error {
 	if strings.HasPrefix(name, "-") {
 		return fmt.Errorf("%s must not start with '-'", field)

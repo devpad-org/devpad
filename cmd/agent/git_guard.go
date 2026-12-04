@@ -50,6 +50,7 @@ const (
 	reasonPublishedCommits    = "published_commits"
 	reasonNotFullyMerged      = "not_fully_merged"
 	reasonSSHHostKey          = "ssh_host_key"
+	reasonTimedOut            = "timed_out"
 )
 
 // gitBusy is work that holds the workspace repo: one of devpad's own
