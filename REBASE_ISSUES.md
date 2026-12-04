@@ -5,6 +5,9 @@ commits not yet in develop: 1a9083a (Stage all) and 3cd03e7 (rebase). Line
 numbers are as of 3cd03e7 and will drift, so each issue also names its
 function.
 
+33–39 were found by a second `/code-review` on 2026-12-04, of the fixes since
+the first: 3cd03e7..8eceac0. Their line numbers are as of 8eceac0.
+
 ## How to use this file
 
 - **Status** is `Open`, `In progress`, `Resolved` or `Won't fix`. Change it in
@@ -57,6 +60,13 @@ function.
 | [30](#30-a-stop-whose-connection-drops-leaves-the-workspace-shown-as-running) | A stop whose connection drops leaves the workspace shown as running | Nit | Read | 3 | Resolved |
 | [31](#31-a-rebase-stopped-part-way-drops-the-commit-it-was-replaying) | A rebase stopped part-way drops the commit it was replaying | Important | Reproduced | 3 | Resolved |
 | [32](#32-the-card-says-to-commit-what-a-stopped-rebase-half-wrote) | The card says to commit what a stopped rebase half wrote | Nit | Read | 3 | Resolved |
+| [33](#33-a-rebase-stopped-before-its-first-commit-reads-as-a-break) | A rebase stopped before its first commit reads as a break | Important | Read | 4 | Open |
+| [34](#34-a-slow-switch-to-a-project-branch-is-given-up-on-at-six-minutes) | A slow switch to a project branch is given up on at six minutes | Nit | Read | 4 | Open |
+| [35](#35-confirming-a-published-rebase-asks-about-unsaved-files-twice) | Confirming a published rebase asks about unsaved files twice | Nit | Read | 4 | Open |
+| [36](#36-a-switch-git-refuses-up-front-reloads-open-files) | A switch git refuses up front reloads open files | Nit | Read | 4 | Open |
+| [37](#37-skip-commit-is-open-at-a-paused-rebase-on-an-older-agent) | Skip commit is open at a paused rebase on an older agent | Nit | Read | 4 | Open |
+| [38](#38-hand-off-is-refused-on-a-branch-with-no-commits) | Hand off is refused on a branch with no commits | Nit | Read | 4 | Open |
+| [39](#39-stopping-git-drops-the-errors-of-its-signals) | Stopping git drops the errors of its signals | Nit | Read | 4 | Open |
 
 ## Suggested sessions
 
@@ -77,8 +87,15 @@ fixing 23, 26 and 27, found while fixing 24, 28 and 29, found while fixing
 fixing 31.** All but 31 and 32 are in develop too; they are the rebase's own.
 Fix 17 and 18 together: both are in `handoff`, in `HandoffModal.vue`.
 
-Fix 1–10 and 31 before merging. 1–8 and 31 can fail, mislead or lose work, and
-9 and 10 leave the user stuck.
+**Session 4, from the second review: 33–39.** 33 is `rebaseStop` again, next
+to 31 and 32. 34 and 36 are both the switch to a project branch, from the host
+to `handleRepoCheckout`. 35 is in `ProjectBranchActions.vue`, 37 is one line in
+`GitOperationCard.vue`, 38 is the `onBranch` check in the agent and the store
+alike, and 39 is `stopRunningGit` and `stopGit`.
+
+Fix 1–10, 31, 33 and 37 before merging. 1–8, 31 and 33 can fail, mislead or
+lose work, 9 and 10 leave the user stuck, and 37 can drop staged changes,
+though only with an agent older than the branch.
 
 ---
 
@@ -1352,3 +1369,167 @@ Continue waits for changes to be committed (in git 2.47, not 2.39, which leaves 
 there); `TestHostTypesKeepEveryGitField` covers the field; and `npm run check-git-results`
 checks the sentences, two of whose checks fail without the change. The agent tests pass on
 the host and in `devpad-workspace:latest`. It wasn't checked in the browser.
+
+## 33. A rebase stopped before its first commit reads as a break
+
+**Status:** Open · **Severity:** Important · **Evidence:** Read
+
+**Where:** `cmd/agent/git.go` (`rebaseStop`, `gitOperationInProgress`),
+`cmd/agent/git_guard.go` (`blockedActions`)
+
+Found by the second review, which reproduced it with git 2.39, not yet in
+`devpad-workspace:latest`. A rebase on the merge backend writes `rebase-merge/` and its
+todo list, then checks out the commit it rebases onto, before it begins a step. Git
+stopped during that checkout, as at the action's timeout or as the workspace stops while
+a filter such as Git LFS's runs, leaves the rebase with no `done`, HEAD still on the
+branch, and the files the checkout had written as changes. `rebaseStop` finds no
+`message` and reads it as paused with `commitFirst`, as at a break, and `stoppedStep`
+finds no step to begin again, so `replays` isn't set. Continue is refused as
+`dirty_worktree`, the card says "Commit them first", and the commit box is open.
+
+**Scenario:** a rebase of feature onto main runs out of time while Git LFS checks out
+main. Source Control shows the rebase paused, with f.txt deleted and .gitattributes
+untracked, and says to commit them. Committing puts the half-finished checkout on
+feature, deleting f.txt. Discarding them instead and pressing Continue replays feature's
+commits onto feature itself, which git drops as already applied: git says it rebased,
+devpad says feature already has the latest main, and feature isn't rebased.
+
+**Fix:** read a rebase with no `done` as one that hasn't begun a step. Block `commit`
+and `rebase-continue` there, or let Continue run only where HEAD is detached at
+`rebase-merge/onto`, and have the card say to abort it, which puts the branch and its
+files back.
+
+**Resolution:** —
+
+## 34. A slow switch to a project branch is given up on at six minutes
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `internal/agent/client.go` (`NewClient`), `internal/workspace/sandbox.go`
+(`CheckoutProjectBranch`), `cmd/agent/repo_checkout.go` (`repoCheckoutTimeout`),
+`docs/04-branches.md`
+
+Found by the second review. The agent gives a switch to a project branch ten minutes
+(`repoCheckoutTimeout`), as the docs say, but the host's agent client has a six-minute
+`http.Client` timeout, which the `context.WithoutCancel` in `CheckoutProjectBranch`
+doesn't lift. The host gives up on a switch that takes longer while the agent goes on.
+
+**Scenario:** a switch to a project branch whose Git LFS checkout takes seven minutes.
+At six, the host's request times out, and the IDE says devpad can't tell how it ended
+rather than that it took too long, while the agent goes on writing files for up to four
+minutes more.
+
+**Fix:** keep the switch, with the bundle's transfer and the reads after it, inside the
+client's timeout, or give `RepoCheckout` a client with a longer one. Make the docs match.
+
+**Resolution:** —
+
+## 35. Confirming a published rebase asks about unsaved files twice
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `frontend/src/components/project/ProjectBranchActions.vue` (`updateFromBase`,
+`confirmRebase`)
+
+Found by the second review. `updateFromBase` syncs the base, then asks whether to lose
+unsaved changes in open files, then rebases. Where the agent refuses the rebase as
+`published_commits` and the user confirms the rewrite, `confirmRebase` calls
+`updateFromBase('rebase')` again, which syncs a second time and asks about unsaved
+changes again.
+
+**Scenario:** with unsaved changes in an open file, the user rebases a published branch
+whose rebase would rewrite published commits. They agree to lose the unsaved changes,
+confirm the rewrite, and are asked about unsaved changes again while devpad syncs again.
+
+**Fix:** once the rewrite is confirmed, run the rebase without syncing or asking again,
+such as with a flag to `updateFromBase`, keeping its `stillOn` checks.
+
+**Resolution:** —
+
+## 36. A switch git refuses up front reloads open files
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `cmd/agent/repo_checkout.go` (`handleRepoCheckout`),
+`frontend/src/utils/gitResult.ts` (`failedPartWay`)
+
+Found by the second review. Every switch to a project branch that git fails without
+moving HEAD answers 409 with `reloadFiles`, as 28 made it, including where git refuses
+before writing anything, as where local changes would be overwritten. The IDE then reads
+every open file again, keeping unsaved changes, and treats the switch as one that may
+have left files changed.
+
+**Scenario:** the user switches to a project branch with a local change to a file that
+the branch changes too. Git refuses before writing anything, but every open file is read
+again, and the switch is reported as one that may have left changes.
+
+**Fix:** set `reloadFiles` only where git may have written files, such as where the
+index or a tracked file differs from before the switch.
+
+**Resolution:** —
+
+## 37. Skip commit is open at a paused rebase on an older agent
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `frontend/src/components/ide/GitOperationCard.vue` (the Skip commit button)
+
+Found by the second review. Skip commit was hidden at a paused rebase
+(`v-if="!operation.paused"`) until 71cddf2, the fix for 13, which leaves it to the
+agent's `nothing_to_skip`. An agent from before then never sends that, and a workspace
+keeps its agent until it restarts, so with one, Skip commit is open at an `edit` or a
+`break`, and says it leaves out a commit there isn't. Fallbacks for older agents were
+put off after the git store, but this one can drop staged changes.
+
+**Scenario:** devpad is updated while a workspace with an older agent waits at an `edit`
+step with changes staged. Skip commit is open, and confirming it runs
+`git rebase --skip`, which resets the staged changes.
+
+**Fix:** also disable Skip commit where `operation.paused`, as before, or rely on the
+agent's reason only where status shows an agent that sends it: `keepsPublished` came
+later, in aff6273.
+
+**Resolution:** —
+
+## 38. Hand off is refused on a branch with no commits
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `cmd/agent/git.go` (`statusBranch`), `cmd/agent/git_result.go`
+(`runGitAction`'s `onBranch` check), `frontend/src/stores/workspaceGit.ts` (`whyNotOn`)
+
+Found by the second review. An action sent with `onBranch` is refused as `other_branch`
+on a branch with no commits yet. `statusBranch` reads the branch with
+`git rev-parse --abbrev-ref HEAD`, which fails on an unborn branch, and returns "", and
+the store's `whyNotOn` compares status's `branch`, which is "" there too.
+
+**Scenario:** in a repo with no commits, the user hands off changed files as a task. The
+dialog creates `handoff/x`, which has no commits either, then stages with `onBranch` set
+to it, and the agent refuses: "Another branch is checked out now."
+
+**Fix:** read the branch with `git symbolic-ref --short HEAD`, which names an unborn
+branch, or skip the check while HEAD has no commit, in the agent and the store alike.
+
+**Resolution:** —
+
+## 39. Stopping git drops the errors of its signals
+
+**Status:** Open · **Severity:** Nit · **Evidence:** Read
+
+**Where:** `cmd/agent/shutdown.go` (`stopRunningGit`), `cmd/agent/git.go` (`stopGit`,
+`killGroupAfter`, `rescheduleStoppedStep`)
+
+Found by the second review. The signals devpad sends to stop git, and the removal of a
+todo list it failed to put in place, drop their errors (`_ = syscall.Kill(...)`,
+`_ = signalProcessGroup(...)`, `_ = os.Remove(next)`). CLAUDE.md allows that only on the
+best-effort cleanup paths it names: Docker resources, SSH injection, sidecars and agent
+readiness. A signal to a process that has already exited fails with ESRCH, which is
+expected.
+
+**Scenario:** none the user sees: a signal that fails for another reason, such as EPERM,
+goes unlogged, so git that wasn't stopped leaves nothing to say why.
+
+**Fix:** log failures other than ESRCH, and other than a missing file for the removal,
+or add stopping git to the paths CLAUDE.md lists.
+
+**Resolution:** —
