@@ -25,7 +25,7 @@ func TestAdapterContract(t *testing.T) {
 		ExpectedProviderID:   "minimax",
 		ExpectedProviderName: "MiniMax",
 		ExpectedProtocol:     aiprovider.ProtocolOpenAIChat,
-		ExpectedModelIDs:     []string{"MiniMax-M3.1-Flash", "MiniMax-M3"},
+		ExpectedModelIDs:     []string{"MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"},
 		Request: aiprovider.StreamRequest{
 			Model: "MiniMax-M3",
 			Turns: []domain.Turn{domain.NewTextTurn(domain.RoleUser, "hello")},
@@ -182,51 +182,55 @@ func TestBuildChatRequest_M3DisabledThinking(t *testing.T) {
 	}
 }
 
-func TestBuildChatRequest_M31FlashUsesReasoningContentAndEffort(t *testing.T) {
-	model, ok := domain.ModelByID(NewAdapter().Models(), "MiniMax-M3.1-Flash")
-	if !ok {
-		t.Fatal("expected MiniMax-M3.1-Flash model")
-	}
-	if model.Thinking.CanDisable {
-		t.Fatal("expected MiniMax M3.1 Flash thinking to be always on")
-	}
+func TestBuildChatRequest_AlwaysReasoningModelsUseReasoningContentAndEffort(t *testing.T) {
+	for _, modelID := range []string{"MiniMax-M4", "MiniMax-M3.1-Flash"} {
+		t.Run(modelID, func(t *testing.T) {
+			model, ok := domain.ModelByID(NewAdapter().Models(), modelID)
+			if !ok {
+				t.Fatalf("expected %s model", modelID)
+			}
+			if model.Thinking.CanDisable {
+				t.Fatalf("expected %s thinking to be always on", modelID)
+			}
 
-	req := aiprovider.StreamRequest{
-		Model: "MiniMax-M3.1-Flash",
-		Turns: []domain.Turn{
-			domain.NewTextTurn(domain.RoleUser, "Check the repo."),
-			{
-				Role: domain.RoleAssistant,
-				Parts: []domain.Part{
-					{Kind: domain.PartThinking, Thinking: &domain.ThinkingPart{Text: "Inspect files first."}},
-					{Kind: domain.PartText, Text: "Looking now."},
+			req := aiprovider.StreamRequest{
+				Model: modelID,
+				Turns: []domain.Turn{
+					domain.NewTextTurn(domain.RoleUser, "Check the repo."),
+					{
+						Role: domain.RoleAssistant,
+						Parts: []domain.Part{
+							{Kind: domain.PartThinking, Thinking: &domain.ThinkingPart{Text: "Inspect files first."}},
+							{Kind: domain.PartText, Text: "Looking now."},
+						},
+					},
+					domain.NewTextTurn(domain.RoleUser, "Thanks."),
 				},
-			},
-			domain.NewTextTurn(domain.RoleUser, "Thanks."),
-		},
-	}
+			}
 
-	body := buildChatRequest(req, model)
+			body := buildChatRequest(req, model)
 
-	if !body.ReasoningSplit {
-		t.Fatal("expected reasoning_split to be enabled for MiniMax M3.1 Flash")
-	}
-	if body.Thinking == nil || body.Thinking.Type != "adaptive" {
-		t.Fatalf("expected adaptive thinking, got %+v", body.Thinking)
-	}
-	if body.ReasoningEffort != "high" {
-		t.Fatalf("expected default reasoning_effort high, got %q", body.ReasoningEffort)
-	}
-	if body.Messages[1].ReasoningContent != "Inspect files first." {
-		t.Fatalf("expected assistant reasoning_content to be preserved, got %q", body.Messages[1].ReasoningContent)
-	}
-	if len(body.Messages[1].ReasoningDetails) != 0 {
-		t.Fatal("expected MiniMax M3.1 Flash to omit reasoning_details")
-	}
+			if !body.ReasoningSplit {
+				t.Fatalf("expected reasoning_split to be enabled for %s", modelID)
+			}
+			if body.Thinking == nil || body.Thinking.Type != "adaptive" {
+				t.Fatalf("expected adaptive thinking, got %+v", body.Thinking)
+			}
+			if body.ReasoningEffort != "high" {
+				t.Fatalf("expected default reasoning_effort high, got %q", body.ReasoningEffort)
+			}
+			if body.Messages[1].ReasoningContent != "Inspect files first." {
+				t.Fatalf("expected assistant reasoning_content to be preserved, got %q", body.Messages[1].ReasoningContent)
+			}
+			if len(body.Messages[1].ReasoningDetails) != 0 {
+				t.Fatalf("expected %s to omit reasoning_details", modelID)
+			}
 
-	req.Thinking = &domain.ThinkingConfig{Effort: "low"}
-	if effort := buildChatRequest(req, model).ReasoningEffort; effort != "low" {
-		t.Fatalf("expected requested reasoning_effort low, got %q", effort)
+			req.Thinking = &domain.ThinkingConfig{Effort: "low"}
+			if effort := buildChatRequest(req, model).ReasoningEffort; effort != "low" {
+				t.Fatalf("expected requested reasoning_effort low, got %q", effort)
+			}
+		})
 	}
 }
 

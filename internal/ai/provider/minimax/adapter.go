@@ -21,14 +21,16 @@ const (
 
 	minimaxM3ModelID = "MiniMax-M3"
 
-	// M3.1 Flash always reasons, takes a top-level reasoning_effort, and
-	// returns its thinking as reasoning_content instead of reasoning_details.
+	// M4 and M3.1 Flash always reason, take a top-level reasoning_effort, and
+	// return their thinking as reasoning_content instead of reasoning_details.
+	minimaxM4ModelID       = "MiniMax-M4"
 	minimaxM31FlashModelID = "MiniMax-M3.1-Flash"
 	defaultReasoningEffort = "high"
 
-	// MiniMax documents no default output limit for M3-series models, and
-	// thinking counts toward it, so requests ask for the 128K it recommends.
-	// A reply cut off at the limit fails the run.
+	// MiniMax documents no default output limit, and thinking counts toward
+	// it, so requests ask for the 128K it recommends for every model (M4 takes
+	// at most 256K, the M3 series 512K). A reply cut off at the limit fails
+	// the run.
 	maxCompletionTokens = 131072
 )
 
@@ -104,9 +106,9 @@ func (a *Adapter) Protocol() aiprovider.Protocol {
 
 func (a *Adapter) Models() []domain.Model {
 	// Prices are USD per million tokens from
-	// https://platform.minimax.io/docs/guides/pricing (October 2026), at the
-	// standard service tier devpad requests. A prompt over 512K tokens is
-	// billed at M3's long-context prices. Automatic caching charges nothing
+	// https://platform.minimax.io/docs/pricing/overview (December 2026), at
+	// the standard service tier devpad requests. Only M3 bills a prompt over
+	// 512K tokens at long-context prices. Automatic caching charges nothing
 	// to write the cache.
 	return []domain.Model{
 		{
@@ -122,6 +124,20 @@ func (a *Adapter) Models() []domain.Model {
 				DefaultEffort:    defaultReasoningEffort,
 			},
 			Pricing: &domain.Pricing{TokenPrices: domain.TokenPrices{Input: 0.15, Output: 0.60, CacheRead: 0.015}},
+		},
+		{
+			ID:         minimaxM4ModelID,
+			Name:       "MiniMax M4",
+			ProviderID: providerID,
+			Vision:     true,
+			Thinking: domain.ThinkingCapability{
+				Supported:        true,
+				EnabledByDefault: true,
+				CanDisable:       false,
+				SupportedEfforts: []string{"low", "medium", "high", "xhigh", "max"},
+				DefaultEffort:    defaultReasoningEffort,
+			},
+			Pricing: &domain.Pricing{TokenPrices: domain.TokenPrices{Input: 0.80, Output: 3.10, CacheRead: 0.05}},
 		},
 		{
 			ID:         minimaxM3ModelID,
@@ -233,7 +249,7 @@ func buildChatRequest(req aiprovider.StreamRequest, model domain.Model) chatRequ
 // usesReasoningContent reports whether the model exchanges reasoning through
 // reasoning_content and accepts reasoning_effort, rather than reasoning_details.
 func usesReasoningContent(model domain.Model) bool {
-	return strings.EqualFold(model.ID, minimaxM31FlashModelID)
+	return strings.EqualFold(model.ID, minimaxM4ModelID) || strings.EqualFold(model.ID, minimaxM31FlashModelID)
 }
 
 func requestedReasoningEffort(model domain.Model, thinkingCfg *domain.ThinkingConfig) string {
@@ -251,7 +267,7 @@ func requestedReasoningEffort(model domain.Model, thinkingCfg *domain.ThinkingCo
 
 func thinkingConfig(model domain.Model, thinkingEnabled bool) *thinking {
 	if !model.Thinking.Supported ||
-		(!strings.EqualFold(model.ID, minimaxM3ModelID) && !strings.EqualFold(model.ID, minimaxM31FlashModelID)) {
+		(!strings.EqualFold(model.ID, minimaxM3ModelID) && !usesReasoningContent(model)) {
 		return nil
 	}
 	if thinkingEnabled {
