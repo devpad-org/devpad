@@ -20,8 +20,10 @@
 //    conflicts to be resolved, and one git stopped on an error shows it;
 //  - a rebase that can't go on, with nothing left to resolve, says why
 //    rather than asking for Continue;
-//  - a switch to a project branch whose hook failed says it switched, and
-//    shows what the hook said until it is dismissed;
+//  - a checkout, or a switch to a project branch, whose post-checkout hook
+//    failed says it switched, and shows what the hook said until it is
+//    dismissed, and a new branch's refreshes history, though HEAD's commit
+//    is where it was;
 //  - every reason has its sentence, and one this IDE predates falls back to
 //    the agent's own.
 // Run with `npm run check-git-results` (`npm run build` runs it too); exits
@@ -209,6 +211,19 @@ const MOVED = 'b'.repeat(40)
   check(clean.tone === 'success' && clean.text === 'Switched to task/1' && !clean.detail, 'a switch says so')
   const hooked = projectCheckoutNotice({ ...res, hookError: 'git-lfs was not found' })
   check(hooked.tone === 'error' && /^Switched to task\/1\b.*hook failed/.test(hooked.text) && hooked.detail === 'git-lfs was not found', 'a switch whose hook failed says it switched, with what the hook said beneath')
+
+  // The checkout actions say it as the switch does.
+  const switched = { success: false, outcome: 'done', output: 'git-lfs was not found', error: 'exit status 1', headBefore: HEAD, headAfter: MOVED, reloadFiles: true, hookError: 'git-lfs was not found' }
+  const checkout = notice('checkout', switched, { done: 'Switched to task/1', failed: "Couldn't switch to task/1" })
+  check(checkout?.tone === 'error' && checkout.text === hooked.text && checkout.detail === hooked.detail, 'a checkout whose hook failed says it switched, as a switch to a project branch does')
+  const read = readGitResult('checkout', switched)
+  check(read.outcome === 'done' && read.reloadFiles && read.headMoved && !read.keepUnsaved, 'a checkout whose hook failed reloads files as one that switched')
+  const created = { ...switched, headAfter: HEAD, reloadFiles: false }
+  check(readGitResult('checkout-new', created).headMoved, 'a new branch whose hook failed refreshes history, though HEAD\'s commit is where it was')
+  check(notice('checkout-new', created, { done: 'Created x from main', failed: "Couldn't create x" })?.text === 'Created x from main, but the post-checkout hook failed.', 'a new branch whose hook failed says it was created')
+  const quiet = notice('checkout-new', created, { failed: "Couldn't create x" })
+  check(quiet?.tone === 'error' && quiet.text === 'The post-checkout hook failed.' && quiet.detail === 'git-lfs was not found', 'a hook that failed is said where the caller has no words for done')
+  check(notice('checkout', { ...switched, success: true, hookError: undefined }, { done: 'Switched to x', failed: "Couldn't switch to x" })?.tone === 'success', 'a checkout whose hook passed says it switched')
 }
 
 // The sentences.

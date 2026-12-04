@@ -6,6 +6,7 @@ import { taskApi, type Task } from '@/api/tasks'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import { GIT_REASON_TEXT } from '@/utils/gitCopy'
+import type { GitWords } from '@/utils/gitResult'
 import { ideShellKey } from '@/components/ide/ideShell'
 import AgentModelPicker from './AgentModelPicker.vue'
 import { branchActionError } from './branchErrors'
@@ -276,10 +277,13 @@ watch(
   },
 )
 
-// Runs one of the plan's git steps, throwing what stopped it.
-async function gitStep(action: GitAction, opts: GitActionOptions, failed: string) {
-  const { read, notice } = await git.run(action, opts, { failed }, { quiet: true, key: 'handoff' })
-  if (read.outcome !== 'done') throw new Error(notice ? (notice.detail ? `${notice.text}: ${notice.detail}` : notice.text) : failed)
+// Runs one of the plan's git steps, throwing what stopped it. A step done
+// with something to say, as a branch created whose post-checkout hook
+// failed, says it in Source Control, as the hand off goes on.
+async function gitStep(action: GitAction, opts: GitActionOptions, words: GitWords) {
+  const { read, notice } = await git.run(action, opts, words, { quiet: true, key: 'handoff' })
+  if (read.outcome !== 'done') throw new Error(notice ? (notice.detail ? `${notice.text}: ${notice.detail}` : notice.text) : words.failed)
+  if (notice?.tone === 'error') git.notify(notice)
 }
 
 async function handoff() {
@@ -318,12 +322,12 @@ async function handoff() {
     const message = commitMessage.value.trim()
     if (create) {
       step.value = `Creating ${branch}…`
-      await gitStep('checkout-new', { branch, onBranch: startStatus.value?.branch }, "Couldn't create the branch")
+      await gitStep('checkout-new', { branch, onBranch: startStatus.value?.branch }, { done: `Created ${branch}`, failed: "Couldn't create the branch" })
     }
     if (commit) {
       step.value = 'Committing your changes…'
-      await gitStep('stage', { onBranch: branch }, "Couldn't stage your changes")
-      await gitStep('commit', { message, onBranch: branch }, "Couldn't commit your changes")
+      await gitStep('stage', { onBranch: branch }, { failed: "Couldn't stage your changes" })
+      await gitStep('commit', { message, onBranch: branch }, { failed: "Couldn't commit your changes" })
     }
     if (publish) {
       step.value = `Publishing ${branch}…`

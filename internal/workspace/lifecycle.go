@@ -7,9 +7,22 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/devpad-org/devpad/internal/container"
 )
+
+// lifecycleTimeout bounds a start, stop or restart, which runs on a context
+// of its own (outliveCaller).
+const lifecycleTimeout = 5 * time.Minute
+
+// outliveCaller is the context of a start, stop or restart, which runs to
+// its end whatever becomes of its caller: Docker finishes what it was asked
+// when the request goes away, as when the tab that asked closes, so devpad
+// records it and starts or stops the workspace's services all the same.
+func outliveCaller(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), lifecycleTimeout)
+}
 
 // CreateSandbox creates a workspace that belongs to a project and owns one of
 // its branches. The repo is seeded separately via SeedSandboxRepo.
@@ -272,6 +285,8 @@ func (s *service) StartSandbox(ctx context.Context, userID, workspaceID int64) (
 
 // start starts a workspace's container under the caller's lifecycle hold.
 func (s *service) start(ctx context.Context, ws *Workspace) (*Workspace, error) {
+	ctx, cancel := outliveCaller(ctx)
+	defer cancel()
 	if ws.Status == StatusRunning {
 		return ws, nil
 	}
@@ -299,14 +314,8 @@ func (s *service) start(ctx context.Context, ws *Workspace) (*Workspace, error) 
 		return nil, fmt.Errorf("updating workspace status: %w", err)
 	}
 
-	// The workspace has started whether or not its caller is still there to
-	// see it, and the start hook may resume an agent in it, so neither
-	// waiting for the agent nor giving it the git identity stops with the
-	// caller.
-	started := context.WithoutCancel(ctx)
-
 	// Wait for the agent to be ready before performing post-start actions.
-	if err := s.waitForAgent(started, ws); err != nil {
+	if err := s.waitForAgent(ctx, ws); err != nil {
 		log.Printf("workspace %d: agent not ready after start: %v", ws.ID, err)
 	}
 
@@ -330,15 +339,21 @@ func (s *service) start(ctx context.Context, ws *Workspace) (*Workspace, error) 
 
 	// Before the start hook, so an agent resumed by it commits as the user
 	// now wants.
-	s.logSyncGitIdentity(started, ws)
+	s.logSyncGitIdentity(ctx, ws)
 
+	// The start hook may resume an agent in the workspace, which outlives
+	// the start.
 	if s.startHook != nil {
-		s.startHook.WorkspaceStarted(started, ws)
+		s.startHook.WorkspaceStarted(context.WithoutCancel(ctx), ws)
 	}
 	return ws, nil
 }
 
+// Stop stops a workspace's container and its services. It runs to its end
+// whatever becomes of its caller (outliveCaller).
 func (s *service) Stop(ctx context.Context, userID, workspaceID int64) (*Workspace, error) {
+	ctx, cancel := outliveCaller(ctx)
+	defer cancel()
 	ws, err := s.Get(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
@@ -377,8 +392,11 @@ func (s *service) Stop(ctx context.Context, userID, workspaceID int64) (*Workspa
 // agent first if it is outdated, so one restart brings it up to date.
 // Terminals and running processes restart with it; the volume and attached
 // services are untouched. A stopped workspace is refused rather than
-// started, so a sandbox cannot start this way.
+// started, so a sandbox cannot start this way. It runs to its end whatever
+// becomes of its caller (outliveCaller).
 func (s *service) Restart(ctx context.Context, userID, workspaceID int64) (*Workspace, error) {
+	ctx, cancel := outliveCaller(ctx)
+	defer cancel()
 	ws, err := s.Get(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err

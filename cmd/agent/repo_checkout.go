@@ -91,12 +91,7 @@ func handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
 		defer cancelRead()
 		ctx = readCtx
 		if err != nil {
-			why := strings.TrimSpace(out)
-			if timedOut {
-				why = "it took too long, so devpad stopped it"
-			} else if why == "" {
-				why = err.Error()
-			}
+			why := whyGitFailed(out, err, timedOut)
 			// Git writes the files, then HEAD, then runs the post-checkout
 			// hook and exits as it does, so one that moved HEAD has switched.
 			if !headIsBranch(ctx, branch) {

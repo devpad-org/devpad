@@ -767,6 +767,10 @@ type GitActionResult struct {
 	ReloadFiles bool          `json:"reloadFiles,omitempty"`
 	Operation   *GitOperation `json:"operation,omitempty"`
 	Commit      string        `json:"commit,omitempty"`
+	// HookError is what the post-checkout hook said, or how it ended, where
+	// it failed once a checkout had switched branches, which is done all the
+	// same.
+	HookError string `json:"hookError,omitempty"`
 	// Paths are the files the outcome is about: those Stage all left out
 	// because they conflict, or those a conflict_markers refusal names.
 	Paths      []string             `json:"paths,omitempty"`

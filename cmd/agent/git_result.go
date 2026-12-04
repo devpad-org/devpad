@@ -51,6 +51,10 @@ type gitActionResult struct {
 	Operation *gitOperation `json:"operation,omitempty"`
 	// Commit is the commit a commit action made.
 	Commit string `json:"commit,omitempty"`
+	// HookError is what the post-checkout hook said, or how it ended, where
+	// it failed once a checkout had switched branches, which is done all the
+	// same.
+	HookError string `json:"hookError,omitempty"`
 	// Paths are the files the outcome is about: those Stage all left out
 	// because they conflict, or those a conflict_markers refusal, or an
 	// unstage refused for conflicts_unresolved, names.
@@ -87,6 +91,14 @@ type repoSnapshot struct {
 	// ref is the branch HEAD names, empty while it is detached.
 	ref, head, tree string
 	op              *gitOperation
+}
+
+// checkoutActions switch to the branch they name, so one that git failed
+// with HEAD on that branch, where it wasn't before, has switched: git writes
+// the files, then HEAD, then runs the post-checkout hook and exits as it does.
+var checkoutActions = map[string]bool{
+	"checkout":     true,
+	"checkout-new": true,
 }
 
 // indexActions write only the index, or the files they name: none moves
@@ -203,12 +215,18 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	}
 	if err != nil {
 		res.Error = err.Error()
+		if checkoutActions[req.Action] && before.ref != after.ref && after.ref == "refs/heads/"+req.Branch {
+			res.HookError = whyGitFailed(out, err, timedOut)
+		}
 	}
 	moved := before.ref != after.ref || before.head != after.head || before.tree != after.tree
 	switch {
 	case after.op != nil && !sameOperation(before.op, after.op):
 		// A rebase or merge stopped, or a rebase went on to stop again.
 		res.Outcome = outcomeStopped
+	case res.HookError != "":
+		// It switched, which the hook's failure is said beside.
+		res.Outcome = outcomeDone
 	case err != nil:
 		res.Outcome = outcomeFailed
 	case headActions[req.Action] && !moved && after.op == nil:
@@ -232,12 +250,26 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 		res.Paths = readGitRepoState(ctx).Conflicted
 	}
 	switch {
+	case res.HookError != "":
+		// Done, so there is no failure to give a reason for.
 	case timedOut:
 		res.Reason = reasonTimedOut
 	case err != nil:
 		res.Reason = failureReason(ctx, req, out, res)
 	}
 	return res, nil
+}
+
+// whyGitFailed says why git failed, for showing: what it printed, else how
+// it ended, or that it ran out of time.
+func whyGitFailed(out string, err error, timedOut bool) string {
+	if timedOut {
+		return "it took too long, so devpad stopped it"
+	}
+	if why := strings.TrimSpace(out); why != "" {
+		return why
+	}
+	return err.Error()
 }
 
 // plainResult is the result of an action that only moves refs or config,

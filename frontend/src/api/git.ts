@@ -220,6 +220,9 @@ export interface GitActionResult {
   operation?: GitOperation
   // The commit a commit action made.
   commit?: string
+  // What the post-checkout hook said, or how it ended, where it failed once
+  // a checkout had switched branches, which is done all the same.
+  hookError?: string
   // The conflicted files Stage all left out, or those a conflict_markers
   // refusal names.
   paths?: string[]

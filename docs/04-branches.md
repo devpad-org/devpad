@@ -7,7 +7,7 @@ Every change reaches a project's protected branches through a merge request. Bra
 
 ## The project's branches {#project-branches}
 
-The project's branches are those in its canonical repo: the ones you've published, the ones agents work on (`task/<id>`), and the protected branches. In your workspace, `git fetch devpad` shows them as `devpad/<branch>`. The branch picker in **Source Control** groups branches as **Local**, **Project** and **Remote**, and tags each one the project or an agent has. If your repo's post-checkout hook fails as devpad switches to a project branch, as Git LFS's does where `git-lfs` isn't installed, the branch is checked out all the same, and Source Control says so and shows what the hook printed.
+The project's branches are those in its canonical repo: the ones you've published, the ones agents work on (`task/<id>`), and the protected branches. In your workspace, `git fetch devpad` shows them as `devpad/<branch>`. The branch picker in **Source Control** groups branches as **Local**, **Project** and **Remote**, and tags each one the project or an agent has. If your repo's post-checkout hook fails as you switch to a branch or create one, as Git LFS's does where `git-lfs` isn't installed, the branch is checked out all the same, and Source Control says so and shows what the hook printed.
 
 ## Protected branches {#protected-branches}
 

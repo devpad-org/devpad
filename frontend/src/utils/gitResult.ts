@@ -34,7 +34,8 @@ export interface GitRead {
 // What a caller says about its action, for its notice.
 export interface GitWords {
   // What a done action did, or how to say it from the result, such as the
-  // commit a commit made; no notice when absent.
+  // commit a commit made; no notice when absent, but for a checkout whose
+  // post-checkout hook failed.
   done?: string | ((result: GitActionResult) => string)
   // What an action that had nothing to do found; done's words when absent.
   unchanged?: string
@@ -132,6 +133,7 @@ export function gitNoticeFor(read: GitRead, result: GitActionResult, words: GitW
   switch (read.outcome) {
     case 'done': {
       const text = typeof words.done === 'function' ? words.done(result) : words.done
+      if (result.hookError) return hookFailedNotice(text, result.hookError)
       return text ? { tone: 'success', text } : null
     }
     case 'unchanged': {
@@ -192,8 +194,16 @@ export function gitErrorNotice(words: GitWords, err: unknown): GitNotice {
 // The notice for a project branch the workspace switched to. A post-checkout
 // hook that failed leaves it checked out.
 export function projectCheckoutNotice(res: CheckoutResult): GitNotice {
-  if (!res.hookError) return { tone: 'success', text: `Switched to ${res.branch}` }
-  return { tone: 'error', text: `Switched to ${res.branch}, but the post-checkout hook failed.`, detail: res.hookError }
+  const done = `Switched to ${res.branch}`
+  return res.hookError ? hookFailedNotice(done, res.hookError) : { tone: 'success', text: done }
+}
+
+// The notice for a checkout whose post-checkout hook failed once it had
+// switched, after what it did, such as "Switched to x", with what the hook
+// said beneath. It stays until dismissed, as an error.
+function hookFailedNotice(done: string | undefined, hookError: string): GitNotice {
+  const text = done ? `${done.replace(/[.!]$/, '')}, but the post-checkout hook failed.` : 'The post-checkout hook failed.'
+  return { tone: 'error', text, detail: hookError }
 }
 
 // Joins a headline and the sentence that explains it.

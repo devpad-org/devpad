@@ -1507,24 +1507,29 @@ func actionFetch(ctx context.Context, req gitActionRequest) (string, error) {
 	return gitOutput(ctx, args...)
 }
 
+// actionCheckout switches to a local branch, or to a remote's through a new
+// local branch tracking it. Checkouts run quiet, so that where the
+// post-checkout hook fails, what they printed is the hook's.
 func actionCheckout(ctx context.Context, req gitActionRequest) (string, error) {
 	if req.Branch == "" {
 		return "", &gitActionError{"branch is required"}
 	}
-	if req.Remote != "" {
-		if gitExec(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+req.Branch) == nil {
-			return gitOutput(ctx, "checkout", req.Branch)
-		}
-		return gitOutput(ctx, "checkout", "--track", req.Remote+"/"+req.Branch)
+	// On it already, there is nothing to switch. Git run anyway could fail
+	// for another reason, which HEAD couldn't tell from its hook's failure.
+	if headIsBranch(ctx, req.Branch) {
+		return "", nil
 	}
-	return gitOutput(ctx, "checkout", req.Branch)
+	if req.Remote != "" && gitExec(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+req.Branch) != nil {
+		return gitOutput(ctx, "checkout", "--quiet", "--track", req.Remote+"/"+req.Branch)
+	}
+	return gitOutput(ctx, "checkout", "--quiet", req.Branch)
 }
 
 func actionCheckoutNew(ctx context.Context, req gitActionRequest) (string, error) {
 	if req.Branch == "" {
 		return "", &gitActionError{"branch is required"}
 	}
-	return gitOutput(ctx, "checkout", "-b", req.Branch)
+	return gitOutput(ctx, "checkout", "--quiet", "-b", req.Branch)
 }
 
 func actionMerge(ctx context.Context, req gitActionRequest) (string, error) {

@@ -53,8 +53,8 @@ function.
 | [26](#26-stopping-a-workspace-kills-git-part-way) | Stopping a workspace kills git part-way | Important | Reproduced | 3 | Resolved |
 | [27](#27-an-action-stopped-at-its-timeout-leaves-files-stale) | An action stopped at its timeout leaves files stale | Nit | Reproduced | 3 | Resolved |
 | [28](#28-a-switch-a-filter-fails-part-way-leaves-files-stale) | A switch a filter fails part-way leaves files stale | Nit | Reproduced | 3 | Resolved |
-| [29](#29-a-checkout-whose-post-checkout-hook-fails-says-it-didnt-switch) | A checkout whose post-checkout hook fails says it didn't switch | Nit | Reproduced | 3 | Open |
-| [30](#30-a-stop-whose-connection-drops-leaves-the-workspace-shown-as-running) | A stop whose connection drops leaves the workspace shown as running | Nit | Read | 3 | Open |
+| [29](#29-a-checkout-whose-post-checkout-hook-fails-says-it-didnt-switch) | A checkout whose post-checkout hook fails says it didn't switch | Nit | Reproduced | 3 | Resolved |
+| [30](#30-a-stop-whose-connection-drops-leaves-the-workspace-shown-as-running) | A stop whose connection drops leaves the workspace shown as running | Nit | Read | 3 | Resolved |
 | [31](#31-a-rebase-stopped-part-way-drops-the-commit-it-was-replaying) | A rebase stopped part-way drops the commit it was replaying | Important | Reproduced | 3 | Open |
 
 ## Suggested sessions
@@ -1154,7 +1154,7 @@ fail without it but for the case of a switch refused before git runs, and the ho
 
 ## 29. A checkout whose post-checkout hook fails says it didn't switch
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Reproduced
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Reproduced
 
 **Where:** `cmd/agent/git_result.go` (`runGitAction`)
 
@@ -1172,11 +1172,36 @@ out. Where the two branches are at the same commit, as a new one is, `headBefore
 didn't before, call it done, with a reason or a field that has the notice say the hook
 failed, as `projectCheckoutNotice` does.
 
-**Resolution:** —
+**Resolution:** Fixed in "Say a checkout whose hook fails has switched, and finish a stop whose request goes away", with 30,
+as suggested, with a field. The scenario was reproduced first with the actions on the
+host, and in git 2.39 with `git checkout -b` and `--track` as well: each had switched,
+and the checkout action's result was `failed`.
+
+Where git fails a `checkout` or `checkout-new` and HEAD names the branch it was to switch
+to, as it didn't before, the outcome is `done`, with no reason, and `hookError` has what
+the hook printed, or how it ended if it printed nothing, or that it took too long
+(`whyGitFailed`, which 25's switch now shares). `success` and `error` stay as git left
+them, for an IDE from before outcomes. The checkouts run with `--quiet`, so what they
+print is the hook's. As in 25, on the branch already the action doesn't run git at all,
+and is unchanged: the picker asks that only of a remote's branch whose local branch is
+checked out.
+
+Source Control says "Switched to x, but the post-checkout hook failed.", or "Created x
+from y, but …", with the hook's output beneath, until it's dismissed, in the words of
+25's switch, which both now use (`hookFailedNotice`). As the outcome is done, views of
+history refresh, a new branch's too, and open files reload as after any switch. A hand
+off whose new branch's hook fails now goes on, where it stopped, and says so in Source
+Control. A running workspace's agent from before this still answers `failed` until it
+starts again.
+
+Tests: `TestCheckoutWhosePostCheckoutHookFails`, on the host and in
+`devpad-workspace:latest`, which fails without it, `TestHostTypesKeepEveryGitField` for
+the new field, and the new cases of `npm run check-git-results`, three of which fail
+without it. It wasn't checked in the browser.
 
 ## 30. A stop whose connection drops leaves the workspace shown as running
 
-**Status:** Open · **Severity:** Nit · **Evidence:** Read
+**Status:** Resolved · **Severity:** Nit · **Evidence:** Read
 
 **Where:** `internal/workspace/lifecycle.go` (`Stop`), `internal/workspace/handler.go`
 (`HandleStop`)
@@ -1193,7 +1218,24 @@ starting it does nothing, and its services keep running. Stopping it again puts 
 **Fix:** stop on a context of its own, as a rebuild does from `RebuildWorkspace`. A
 restart has the same shape: Docker finishes it, but devpad skips what it does after.
 
-**Resolution:** —
+**Resolution:** Fixed in "Say a checkout whose hook fails has switched, and finish a stop whose request goes away", with 29,
+as suggested, and for a start too. Docker's half was reproduced first, with `curl` giving
+up after a second on a stop of a container that ignores SIGTERM: Docker stopped it ten
+seconds later. Devpad's half was reproduced with a test whose Docker fake gives up as
+its context ends, as Docker's client does: the restart failed before syncing the
+services' variables, and the stop left the workspace running, its services too.
+
+A start, stop or restart now runs on a context of its own (`outliveCaller`), with five
+minutes. A start had the same shape: it waited for the agent on a context of its own,
+but updated the agent, started the services and synced their variables on the request's,
+so a tab closed as the agent came up left the workspace running without its services.
+The start hook still gets a context that outlives the start, for an agent it resumes.
+A sandbox's stop as its task's or review's round ends, and its start, are the same now:
+a stop asked on a context that has ended still stops.
+
+Tests: `TestLifecycleOutlivesItsRequest`, which fails without it at the restart, and
+without the stop's or the start's part at that part. It wasn't checked against a
+running devpad.
 
 ## 31. A rebase stopped part-way drops the commit it was replaying
 
