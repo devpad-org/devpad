@@ -21,7 +21,7 @@ import { confirmDiscardKey } from './ideShell'
 // The Git Graph: the workspace's history across branches, Push, Pull and
 // Fetch, and the diff of a file picked in Source Control. It reads history
 // again whenever the workspace git store reads status, and its actions run
-// through the store, whose notice in Source Control says how they went.
+// through the store, whose notice says how they went.
 const props = defineProps<{
   workspaceId: number
   // The project the workspace belongs to, whose branch pipelines show

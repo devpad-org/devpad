@@ -12,6 +12,7 @@ import {
 } from '@/api/git'
 import { projectApi, type CheckoutResult } from '@/api/projects'
 import { useFileWatcher } from '@/composables/useFileWatcher'
+import { useToastStore } from '@/stores/toasts'
 import { GIT_REASON_TEXT, MAY_HAVE_RUN_TEXT, gitReasonText } from '@/utils/gitCopy'
 import {
   HEAD_ACTIONS,
@@ -29,8 +30,8 @@ import {
   type GitWords,
 } from '@/utils/gitResult'
 
-// How long a notice that isn't an error stays up.
-const NOTICE_MS = 5000
+// The key of the toast that shows a notice, so only the latest shows.
+const NOTICE_KEY = 'git'
 // How long the repo stays quiet before status is read again.
 const REFRESH_DEBOUNCE_MS = 1000
 // How long until status is read again to see whether an action whose answer
@@ -127,7 +128,6 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   const busyPaths = computed<ReadonlySet<string>>(() => new Set(runs.value.flatMap((r) => (r.path === undefined ? [] : [r.path]))))
   // The action running here that can move HEAD, or null.
   const headRun = computed(() => runs.value.find((r) => HEAD_ACTIONS.has(r.action)) ?? null)
-  const notice = ref<GitNotice | null>(null)
   // What an action last rewrote on disk, a new one each time, so open
   // editors reload it.
   const rewrite = shallowRef<FilesRewrite | null>(null)
@@ -150,9 +150,9 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   // Told to the rest of the IDE once status shows the repo is free.
   let unanswered: Unanswered | null = null
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
-  let noticeTimer: ReturnType<typeof setTimeout> | null = null
   let hostKeyAnswer: ((trusted: boolean) => void) | null = null
 
+  const toasts = useToastStore()
   // Pinia makes the store inside whichever component first asks for it, and
   // the watcher must not close with that component.
   const watcher = useFileWatcher(() => workspaceId.value, { closeOnUnmount: false })
@@ -355,7 +355,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     }
   }
 
-  // Runs a git action in the bound workspace, says what it came to in the
+  // Runs a git action in the bound workspace, says what it came to in a
   // notice, and tells the rest of the IDE: open files reload when it
   // rewrote them, and views of history when HEAD moved, or once it's over
   // where it failed with no result. Status is read again before it resolves,
@@ -498,18 +498,15 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     answer?.(trusted)
   }
 
-  // Shows a notice in Source Control; one that isn't an error goes after a
-  // few seconds.
+  // Shows a notice as a toast, in place of the last one: an error stays
+  // until dismissed, and anything else goes after a few seconds.
   function notify(next: GitNotice) {
-    if (noticeTimer) clearTimeout(noticeTimer)
-    notice.value = next
-    noticeTimer = next.tone === 'error' ? null : setTimeout(() => (notice.value = null), NOTICE_MS)
+    toasts.show({ ...next, key: NOTICE_KEY })
   }
 
+  // Takes down the notice of a workspace no longer bound.
   function dismissNotice() {
-    if (noticeTimer) clearTimeout(noticeTimer)
-    noticeTimer = null
-    notice.value = null
+    toasts.dismissKey(NOTICE_KEY)
   }
 
   return {
@@ -520,7 +517,6 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     runs,
     headRun,
     busyPaths,
-    notice,
     rewrite,
     headRevision,
     hostKey,
@@ -539,6 +535,5 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     acceptHostKey,
     declineHostKey,
     notify,
-    dismissNotice,
   }
 })

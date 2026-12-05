@@ -4,11 +4,15 @@ import { ApiError } from '@/api/client'
 import { projectServiceApi } from '@/api/services'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useServiceStore } from '@/stores/services'
+import { useToastStore } from '@/stores/toasts'
 import ServiceLogo from '@/components/ide/ServiceLogo.vue'
 import SelectMenu, { type SelectMenuOption } from '@/components/SelectMenu.vue'
 import ProjectCard from './ProjectCard.vue'
 import type { CardStatus } from './card'
 import { serviceCatalogItem, serviceCatalogOrder, serviceTypeLabel } from '@/components/ide/serviceCatalog'
+
+// The key of the toast that says what adding or removing a service did.
+const TOAST_KEY = 'project-services'
 
 // The services each new sandbox gets its own copy of, and the project
 // workspace when it is made or rebuilt or asks for them.
@@ -24,10 +28,12 @@ const store = useActiveProjectStore()
 // Shared with the project workspace's services panel, which can add the
 // workspace's services to the project.
 const serviceStore = useServiceStore()
+const toasts = useToastStore()
 
 const loaded = ref(false)
+// Why the services couldn't be read. What adding or removing one did, or
+// couldn't, is said in a toast.
 const error = ref('')
-const notice = ref('')
 const adding = ref(false)
 const removing = ref<string | null>(null)
 const addingToWorkspace = ref(false)
@@ -96,20 +102,23 @@ function failure(e: unknown, fallback: string) {
   return e instanceof ApiError && e.status < 500 ? e.message : fallback
 }
 
+function failed(text: string) {
+  toasts.show({ tone: 'error', text, key: TOAST_KEY })
+}
+
 async function add() {
   const id = store.projectId
   const entry = selectedEntry.value
   if (id === null || !entry || !canAdd.value) return
   adding.value = true
-  error.value = ''
-  notice.value = ''
+  toasts.dismissKey(TOAST_KEY)
   try {
     await projectServiceApi.add(id, entry.type, { acceptLicense: !!entry.license && accepted.value })
     selected.value = ''
     accepted.value = false
     await load()
   } catch (e) {
-    error.value = failure(e, `Failed to add ${serviceTypeLabel(entry.type)}`)
+    failed(failure(e, `Failed to add ${serviceTypeLabel(entry.type)}`))
   } finally {
     adding.value = false
   }
@@ -119,13 +128,12 @@ async function remove(type: string) {
   const id = store.projectId
   if (id === null) return
   removing.value = type
-  error.value = ''
-  notice.value = ''
+  toasts.dismissKey(TOAST_KEY)
   try {
     await projectServiceApi.remove(id, type)
     await load()
   } catch (e) {
-    error.value = failure(e, `Failed to remove ${serviceTypeLabel(type)}`)
+    failed(failure(e, `Failed to remove ${serviceTypeLabel(type)}`))
   } finally {
     removing.value = null
   }
@@ -137,16 +145,19 @@ async function addToWorkspace() {
   if (id === null || workspaceId === null) return
   const names = missing.value
   addingToWorkspace.value = true
-  error.value = ''
-  notice.value = ''
+  toasts.dismissKey(TOAST_KEY)
   try {
     await projectServiceApi.addToWorkspace(id)
     await serviceStore.fetchServices(workspaceId)
-    notice.value = props.workspaceStatus === 'running'
-      ? `Added ${names.join(', ')} to your workspace. New terminals have ${names.length === 1 ? 'its' : 'their'} connection variables.`
-      : `Added ${names.join(', ')} to your workspace. ${names.length === 1 ? 'It starts' : 'They start'} with the workspace.`
+    toasts.show({
+      tone: 'success',
+      text: props.workspaceStatus === 'running'
+        ? `Added ${names.join(', ')} to your workspace. New terminals have ${names.length === 1 ? 'its' : 'their'} connection variables.`
+        : `Added ${names.join(', ')} to your workspace. ${names.length === 1 ? 'It starts' : 'They start'} with the workspace.`,
+      key: TOAST_KEY,
+    })
   } catch (e) {
-    error.value = failure(e, 'Failed to add the services to your workspace')
+    failed(failure(e, 'Failed to add the services to your workspace'))
   } finally {
     addingToWorkspace.value = false
   }
@@ -243,7 +254,6 @@ watch(() => [store.projectId, props.workspaceId, props.workspaceStatus], () => v
     </div>
 
     <p v-if="error" class="notice notice-error card-message">{{ error }}</p>
-    <p v-if="notice" class="notice notice-success card-message">{{ notice }}</p>
   </ProjectCard>
 </template>
 

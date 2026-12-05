@@ -28,6 +28,8 @@
 //    failed says it switched, and shows what the hook said until it is
 //    dismissed, and a new branch's refreshes history, though HEAD's commit
 //    is where it was;
+//  - checking out an agent's branch says whether the workspace got it new or
+//    switched to its own copy, and when that copy isn't the agent's;
 //  - every reason has its sentence, and one this IDE predates falls back to
 //    the agent's own.
 // Run with `npm run check-git-results` (`npm run build` runs it too); exits
@@ -49,7 +51,7 @@ for (const [name, path] of [['gitCopy', 'utils/gitCopy'], ['gitResult', 'utils/g
 }
 const { GIT_REASON_TEXT, MAY_HAVE_RUN_TEXT, gitReasonText, headLabel, mergeStoppedText, operationTitle, operationWaitsText } = await import(pathToFileURL(join(dir, 'gitCopy.mjs')).href)
 const { ApiError } = await import(pathToFileURL(join(dir, 'client.mjs')).href)
-const { blockedReason, readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, failedPartWay, mayHaveRun, projectCheckoutNotice, unansweredGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
+const { agentCheckoutNotice, blockedReason, readGitResult, gitNoticeFor, gitRefusedNotice, gitErrorNotice, failedPartWay, mayHaveRun, projectCheckoutNotice, unansweredGitRead } = await import(pathToFileURL(join(dir, 'gitResult.mjs')).href)
 rmSync(dir, { recursive: true, force: true })
 
 let failures = 0
@@ -215,6 +217,16 @@ const MOVED = 'b'.repeat(40)
   check(clean.tone === 'success' && clean.text === 'Switched to task/1' && !clean.detail, 'a switch says so')
   const hooked = projectCheckoutNotice({ ...res, hookError: 'git-lfs was not found' })
   check(hooked.tone === 'error' && /^Switched to task\/1\b.*hook failed/.test(hooked.text) && hooked.detail === 'git-lfs was not found', 'a switch whose hook failed says it switched, with what the hook said beneath')
+
+  // An agent's branch, checked out from its task or the Agents panel.
+  const made = agentCheckoutNotice({ ...res, created: true })
+  check(made.tone === 'success' && made.text === 'Checked out task/1', "an agent's branch the workspace didn't have says it was checked out")
+  const same = agentCheckoutNotice(res)
+  check(same.tone === 'success' && same.text === 'Switched to task/1', "a switch to the workspace's copy of an agent's branch says so")
+  const differs = agentCheckoutNotice({ ...res, sha: MOVED })
+  check(differs.tone === 'info' && /^Switched to task\/1\. .*merge devpad\/task\/1\b/.test(differs.text), "a switch to a copy that isn't the agent's says to merge the agent's in")
+  const agentHooked = agentCheckoutNotice({ ...res, created: true, hookError: 'git-lfs was not found' })
+  check(agentHooked.tone === 'error' && /^Checked out task\/1\b.*hook failed/.test(agentHooked.text) && agentHooked.detail === 'git-lfs was not found', "an agent's branch whose hook failed says it was checked out, with what the hook said beneath")
 
   // The checkout actions say it as the switch does.
   const switched = { success: false, outcome: 'done', output: 'git-lfs was not found', error: 'exit status 1', headBefore: HEAD, headAfter: MOVED, reloadFiles: true, hookError: 'git-lfs was not found' }

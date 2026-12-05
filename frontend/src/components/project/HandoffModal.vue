@@ -279,7 +279,7 @@ watch(
 
 // Runs one of the plan's git steps, throwing what stopped it. A step done
 // with something to say, as a branch created whose post-checkout hook
-// failed, says it in Source Control, as the hand off goes on.
+// failed, says it in a toast, as the hand off goes on.
 async function gitStep(action: GitAction, opts: GitActionOptions, words: GitWords) {
   const { read, notice } = await git.run(action, opts, words, { quiet: true, key: 'handoff' })
   if (read.outcome !== 'done') throw new Error(notice ? (notice.detail ? `${notice.text}: ${notice.detail}` : notice.text) : words.failed)

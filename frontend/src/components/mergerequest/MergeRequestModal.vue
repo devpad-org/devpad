@@ -33,8 +33,6 @@ provide(mergeRequestKey, state)
 const {
   mr,
   loadError,
-  actionError,
-  notice,
   section,
   files,
   totals,
@@ -144,22 +142,12 @@ onUnmounted(() => {
         </div>
 
         <div class="modal-body">
-          <div v-if="loadError || actionError || notice || unpublishedCommits > 0" class="notices">
+          <div v-if="loadError || unpublishedCommits > 0" class="notices">
             <MrPublishBanner />
             <p v-if="loadError" class="notice notice-error notice-row">
               <MrIcon name="alert" :size="14" />
               {{ loadError }}
             </p>
-            <p v-if="actionError" class="notice notice-error notice-row">
-              <MrIcon name="alert" :size="14" />
-              {{ actionError }}
-            </p>
-            <Transition name="fade">
-              <p v-if="notice" class="notice notice-success notice-row">
-                <MrIcon name="check" :size="14" />
-                {{ notice }}
-              </p>
-            </Transition>
           </div>
 
           <MrOverview v-if="section === 'overview'" />
