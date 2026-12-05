@@ -76,7 +76,9 @@ async function save() {
 
     <div v-if="loading" class="loading-state">Loading budgets...</div>
 
-    <form v-else class="card" @submit.prevent="save">
+    <!-- Without the saved budgets the fields would read as no limit, and Save
+         would remove them. -->
+    <form v-else-if="!loadError" class="card" @submit.prevent="save">
       <div class="form-field">
         <label for="budget-task">Per task (USD)</label>
         <input id="budget-task" v-model="form.taskUsd" type="number" min="0" step="any" placeholder="No limit" />
