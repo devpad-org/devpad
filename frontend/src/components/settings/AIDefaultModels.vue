@@ -197,7 +197,9 @@ onUnmounted(() => {
 
     <div v-if="loading" class="loading-state">Loading agents...</div>
 
-    <div v-else class="card-list">
+    <!-- Without the saved choices the summary card would read as Automatic
+         whatever was chosen. -->
+    <div v-else-if="!loadError" class="card-list">
       <div v-for="agent in agents" :key="agent.agentId" class="card">
         <div class="card-header">
           <span class="card-name">{{ agent.name }}</span>
