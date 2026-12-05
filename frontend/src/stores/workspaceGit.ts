@@ -3,28 +3,32 @@ import { computed, ref, shallowRef } from 'vue'
 import {
   REPO_WRITE_ACTIONS,
   gitApi,
-  gitSshHostKeyFromError,
+  newGitJobId,
   type GitAction,
   type GitActionOptions,
   type GitActionResult,
+  type GitJob,
   type GitSshHostKey,
   type GitStatus,
 } from '@/api/git'
 import { projectApi, type CheckoutResult } from '@/api/projects'
 import { useFileWatcher } from '@/composables/useFileWatcher'
 import { useToastStore } from '@/stores/toasts'
-import { GIT_REASON_TEXT, MAY_HAVE_RUN_TEXT, gitReasonText } from '@/utils/gitCopy'
+import { GIT_REASON_TEXT, gitReasonText, lostJobText } from '@/utils/gitCopy'
 import {
   HEAD_ACTIONS,
   blockedReason,
-  failedPartWay,
+  checkoutFailedText,
+  checkoutResultOf,
   gitErrorNotice,
+  gitLostNotice,
   gitNoticeFor,
   gitRefusedNotice,
+  jobIsLost,
   mayHaveRun,
   projectCheckoutNotice,
   readGitResult,
-  unansweredGitRead,
+  unreadGitRead,
   type GitNotice,
   type GitRead,
   type GitWords,
@@ -34,18 +38,47 @@ import {
 const NOTICE_KEY = 'git'
 // How long the repo stays quiet before status is read again.
 const REFRESH_DEBOUNCE_MS = 1000
-// How long until status is read again to see whether an action whose answer
-// was lost has ended.
-const UNANSWERED_RETRY_MS = 3000
+// How long one request waits for a job to end, inside what a proxy in front
+// of devpad lets a request take. A job that takes longer is asked for again.
+const JOB_WAIT_MS = 25_000
+// How long until a job is asked for again after a request for it failed, as
+// while the connection is down, and the longest that grows to.
+const JOB_RETRY_MS = 2000
+const JOB_RETRY_MAX_MS = 10_000
+// How often status is read while a job from elsewhere runs, to see it end.
+const ELSEWHERE_POLL_MS = 3000
 
-// An action this browser is running.
+// An action this browser is running, as a job in the workspace.
 export interface GitRun {
   action: GitAction
   // The control that started it, such as a branch's row, for its spinner.
   key: string
   // The file a per-file action acts on.
   path?: string
+  // The job running it, which this browser named.
+  job: string
+  // When it began, by Date.now().
+  startedAt: number
+  // It has been asked to stop.
+  stopping?: boolean
 }
+
+// A job running in the workspace, started here or elsewhere, such as in
+// another tab or before this page loaded, as the row that offers to stop it
+// shows it.
+export interface GitJobRow {
+  id: string
+  action: string
+  // When it began, by Date.now().
+  startedAt: number
+  stopping: boolean
+}
+
+// How a job this browser followed came out: its result, or that the
+// workspace has no such job: lost, where it had answered for it before, as
+// once it has started again, and unseen, where it never did, the request
+// that would have started it included.
+type JobEnd = { result: GitActionResult } | 'lost' | 'unseen'
 
 export interface GitRunOptions {
   // The control that starts it; the action's name when absent.
@@ -70,15 +103,13 @@ export interface FilesRewrite {
   keepUnsaved?: boolean
 }
 
-// An action whose request failed with no result, which git may have run, or
-// be running still.
-interface Unanswered {
+// What actions may have done in a workspace the store was no longer bound
+// to when they ended, which the IDE is told once it is bound there again.
+interface Owed {
   workspaceId: number
-  // What it may have rewritten, or null when it rewrites nothing.
+  // What they may have rewritten, or null when they rewrite nothing.
   rewrite: FilesRewrite | null
   headMoved: boolean
-  // The IDE was told once, while status couldn't be read.
-  told: boolean
 }
 
 // What an action came to.
@@ -147,8 +178,10 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   // A refresh was put off by an action that moves HEAD running here, and no
   // read has begun since.
   let refreshOwed = false
-  // Told to the rest of the IDE once status shows the repo is free.
-  let unanswered: Unanswered | null = null
+  let owed: Owed | null = null
+  // The jobs status last listed that this browser doesn't follow, with the
+  // action each runs.
+  let elsewhere = new Map<string, string>()
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let hostKeyAnswer: ((trusted: boolean) => void) | null = null
 
@@ -171,9 +204,10 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     loading.value = false
     runs.value = []
     refreshOwed = false
+    elsewhere = new Map()
     // The editor keeps its files while the workspace is down, so what an
     // action there may have done still matters once it's back.
-    if (id && unanswered?.workspaceId !== id) unanswered = null
+    if (id && owed?.workspaceId !== id) owed = null
     clearRefreshTimer()
     dismissNotice()
     answerHostKey(false)
@@ -218,11 +252,12 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
       if (seq !== statusSeq) return
       status.value = next
       error.value = ''
-      settleUnanswered(next)
+      settleOwed()
+      noteElsewhere(next)
     } catch (e) {
       if (seq !== statusSeq) return
       error.value = e instanceof Error ? e.message : 'Failed to load git status'
-      settleUnanswered(null)
+      settleOwed()
     } finally {
       if (seq === statusSeq) loading.value = false
     }
@@ -239,23 +274,19 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   }
 
   // Tells the rest of the IDE what an action rewrote, and whether HEAD may
-  // have moved. One that surely rewrote files reloads all that an earlier
-  // one whose answer was lost could have.
+  // have moved.
   function tell(rewritten: FilesRewrite | null, headMoved: boolean) {
-    if (rewritten) {
-      rewrite.value = rewritten
-      if (unanswered && !rewritten.files && !rewritten.keepUnsaved) unanswered.rewrite = null
-    }
+    if (rewritten) rewrite.value = rewritten
     if (headMoved) headRevision.value++
   }
 
-  // Notes an action that failed with no result, which the rest of the IDE is
-  // told of once status shows the repo is free: until then git may still be
-  // rewriting files.
-  function noteUnanswered(id: number, files: readonly string[] | undefined, since: number, read: GitRead) {
+  // Notes what an action that ended once the store was bound elsewhere, or
+  // to nothing, may have done in its workspace, for when it is bound there
+  // again: the editor keeps its files meanwhile.
+  function owe(id: number, files: readonly string[] | undefined, since: number, read: GitRead) {
     if (!id || (!read.reloadFiles && !read.headMoved)) return
     if (workspaceId.value && workspaceId.value !== id) return
-    const last = unanswered?.workspaceId === id ? unanswered : null
+    const last = owed?.workspaceId === id ? owed : null
     let next: FilesRewrite | null = read.reloadFiles ? { files, since, keepUnsaved: true } : null
     if (next && last?.rewrite) {
       next = {
@@ -264,29 +295,109 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
         keepUnsaved: true,
       }
     }
-    unanswered = {
-      workspaceId: id,
-      rewrite: next ?? last?.rewrite ?? null,
-      headMoved: read.headMoved || !!last?.headMoved,
-      told: false,
-    }
-    scheduleRefresh()
+    owed = { workspaceId: id, rewrite: next ?? last?.rewrite ?? null, headMoved: read.headMoved || !!last?.headMoved }
+    if (workspaceId.value === id) scheduleRefresh()
   }
 
-  // Tells the rest of the IDE of an action whose result was lost, once
-  // status, just read, shows none of devpad's actions holds the repo. While
-  // one does, status is read again in a moment. So it is where it couldn't
-  // be read, but the IDE is told then too, so that open files it can't read
-  // either say so.
-  function settleUnanswered(read: GitStatus | null) {
-    const lost = unanswered
-    if (!lost) return
-    const over = !!read && (!read.busy || !!read.busy.terminal)
-    if (over) unanswered = null
-    else scheduleRefresh(UNANSWERED_RETRY_MS)
-    if (!over && (read || lost.told)) return
-    lost.told = true
-    tell(lost.rewrite && { ...lost.rewrite }, lost.headMoved)
+  // Tells the rest of the IDE what is owed for the workspace now bound, once
+  // its status has been read, or couldn't be: open files that can't be read
+  // either then say so.
+  function settleOwed() {
+    const o = owed
+    if (!o || o.workspaceId !== workspaceId.value) return
+    owed = null
+    tell(o.rewrite && { ...o.rewrite }, o.headMoved)
+  }
+
+  // Whether this browser follows the job id.
+  function follows(id: string): boolean {
+    return runs.value.some((r) => r.job === id)
+  }
+
+  // Looks, in status just read, for jobs this browser doesn't follow, which
+  // another tab started, or this one before the page loaded. One that status
+  // listed last time and no longer does has ended, with nothing here to read
+  // what it did, so the IDE is told all it may have done. While any runs,
+  // status is read again in a moment, since a fetch that ends changes no
+  // file for the watcher to see.
+  function noteElsewhere(next: GitStatus) {
+    const now = new Map<string, string>()
+    for (const job of next.jobs ?? []) {
+      if (!follows(job.id)) now.set(job.id, job.action)
+    }
+    for (const [id, action] of elsewhere) {
+      if (now.has(id) || follows(id)) continue
+      const read = unreadGitRead(action)
+      tell(read.reloadFiles ? { since: performance.now(), keepUnsaved: true } : null, read.headMoved)
+    }
+    elsewhere = now
+    if (now.size > 0) scheduleRefresh(ELSEWHERE_POLL_MS)
+  }
+
+  // The jobs running in the workspace: this browser's own, then those from
+  // elsewhere, as status last listed them.
+  const jobs = computed<GitJobRow[]>(() => {
+    const listed = new Map((status.value?.jobs ?? []).map((job) => [job.id, job]))
+    const own = runs.value.map((r) => ({ id: r.job, action: r.action, startedAt: r.startedAt, stopping: !!r.stopping || !!listed.get(r.job)?.stopping }))
+    const others = [...listed.values()]
+      .filter((job) => !follows(job.id))
+      .map((job) => ({ id: job.id, action: job.action, startedAt: Date.parse(job.startedAt) || Date.now(), stopping: !!job.stopping }))
+    return [...own, ...others]
+  })
+
+  // Starts a job with start, which is given how long its request may wait
+  // for the job to end, and follows it to its end, however long that takes
+  // and whatever becomes of the requests meanwhile: the workspace keeps the
+  // job, so one whose answer is lost is asked for again by its ID. It throws
+  // only where start was turned down, so that there is no job.
+  async function followJob(id: number, jobId: string, start: (waitMs: number) => Promise<GitJob>): Promise<JobEnd> {
+    const gen = generation
+    let job: GitJob | null = null
+    try {
+      job = await start(JOB_WAIT_MS)
+    } catch (e) {
+      if (!mayHaveRun(e)) throw e
+    }
+    let retry = JOB_RETRY_MS
+    while (job?.state !== 'done') {
+      try {
+        job = await gitApi.job(id, jobId, JOB_WAIT_MS)
+        retry = JOB_RETRY_MS
+      } catch (e) {
+        const gone = job ? 'lost' : 'unseen'
+        if (jobIsLost(e)) return gone
+        // Once the store is bound elsewhere, a job devpad won't answer for,
+        // as after signing out, is given up rather than asked for for good.
+        if (gen !== generation && !mayHaveRun(e)) return gone
+        await new Promise((resolve) => setTimeout(resolve, retry))
+        retry = Math.min(retry * 2, JOB_RETRY_MAX_MS)
+      }
+    }
+    return job.result ? { result: job.result } : 'lost'
+  }
+
+  // Asks a job running in the workspace to stop, which stops its git as
+  // ctrl-C would in a terminal. The job then ends as any does, saying what
+  // it had done by then, to whoever follows it.
+  async function stopJob(jobId: string) {
+    const id = workspaceId.value
+    if (!id) return
+    setStopping(jobId, true)
+    try {
+      await gitApi.stopJob(id, jobId)
+    } catch (e) {
+      // Gone already, there is nothing to stop.
+      if (jobIsLost(e) || id !== workspaceId.value) return
+      setStopping(jobId, false)
+      notify({ tone: 'error', text: "Couldn't stop it.", detail: e instanceof Error ? e.message : undefined })
+      return
+    }
+    // One from elsewhere says it is stopping in status.
+    if (id === workspaceId.value && !follows(jobId)) void refresh()
+  }
+
+  function setStopping(jobId: string, stopping: boolean) {
+    runs.value = runs.value.map((r) => (r.job === jobId ? { ...r, stopping } : r))
   }
 
   // Why action can't run now, or '' when it can: an action running here
@@ -306,15 +417,12 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     if (!s) return ''
     const reason = blockedReason(s, action)
     if (reason) return gitReasonText(reason, { operation: s.operation, busy: s.busy }) ?? "Git can't do that right now."
-    // An agent from before status said which actions busy blocks only says
-    // the repo is busy.
-    if (s.busy && !Object.values(s.blocked ?? {}).includes('busy')) return GIT_REASON_TEXT.busy({ busy: s.busy })
     return ''
   }
 
   // Why an action started for branch can't run now, or '' when it can:
   // status shows another checked out. The agent refuses it too, for what
-  // status hasn't caught up with, but one from before onBranch doesn't.
+  // status hasn't caught up with.
   function whyNotOn(branch: string | undefined): string {
     const s = status.value
     if (!branch || !s || error.value || s.operation || s.branch === branch) return ''
@@ -340,28 +448,33 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     return runs.value.some((r) => r.key === key)
   }
 
-  // Marks an action running until the returned release is called, which
-  // runs a refresh the action put off, and does nothing once the store is
-  // bound elsewhere.
-  function begin(run: GitRun): () => void {
+  // Marks an action running, as a job it names, until the returned release
+  // is called, which runs a refresh the action put off, and does nothing
+  // once the store is bound elsewhere.
+  function begin(action: GitAction, key: string, path?: string): { job: string; release: () => void } {
     const gen = generation
-    runs.value = [...runs.value, run]
+    const job = newGitJobId()
+    runs.value = [...runs.value, { action, key, path, job, startedAt: Date.now() }]
     // A read already under way could answer half-way through the action.
-    if (status.value && HEAD_ACTIONS.has(run.action)) statusSeq++
-    return () => {
-      if (gen !== generation) return
-      runs.value = runs.value.filter((r) => r !== run)
-      if (refreshOwed) void refresh()
+    if (status.value && HEAD_ACTIONS.has(action)) statusSeq++
+    return {
+      job,
+      release: () => {
+        if (gen !== generation) return
+        runs.value = runs.value.filter((r) => r.job !== job)
+        if (refreshOwed) void refresh()
+      },
     }
   }
 
-  // Runs a git action in the bound workspace, says what it came to in a
-  // notice, and tells the rest of the IDE: open files reload when it
-  // rewrote them, and views of history when HEAD moved, or once it's over
-  // where it failed with no result. Status is read again before it resolves,
-  // so a next action sees the state this one left. An action status says
-  // can't run is refused here, with the reason. One that ends after the store
-  // is bound to another workspace tells its caller nothing (unboundResult).
+  // Runs a git action in the bound workspace, as a job it follows to its
+  // end, says what it came to in a notice, and tells the rest of the IDE:
+  // open files reload when it rewrote them, and views of history when HEAD
+  // moved, or all it may have done where its job was lost. Status is read
+  // again before it resolves, so a next action sees the state this one left.
+  // An action status says can't run is refused here, with the reason. One
+  // that ends after the store is bound to another workspace tells its caller
+  // nothing (unboundResult).
   function run(action: GitAction, opts: GitActionOptions, words: GitWords, ro: GitRunOptions = {}): Promise<GitRunResult> {
     return runSince(performance.now(), action, opts, words, ro)
   }
@@ -378,33 +491,35 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     }
 
     // The action holds its controls until status shows what it left.
-    const release = begin({
-      action,
-      key: ro.key ?? (ro.path === undefined ? action : `${action}:${ro.path}`),
-      path: ro.path,
-    })
+    const { job, release } = begin(action, ro.key ?? (ro.path === undefined ? action : `${action}:${ro.path}`), ro.path)
 
     let result: GitActionResult | null = null
     let read: GitRead
     let note: GitNotice | null
-    let prompt: GitSshHostKey | null = null
     // A discard rewrites only the files it names, and an editor open on any
     // other file keeps its unsaved changes.
     const files = action === 'discard' && opts.files?.length ? [...opts.files] : undefined
     try {
       try {
-        result = await gitApi.action(id, action, opts)
-        read = readGitResult(action, result)
-        note = gitNoticeFor(read, result, words)
-        prompt = result.sshHostKey ?? null
+        const end = await followJob(id, job, (waitMs) => gitApi.startJob(id, job, action, opts, waitMs))
+        if (typeof end === 'string') {
+          read = unreadGitRead(action)
+          note = gitLostNotice(words, end === 'lost')
+        } else {
+          result = end.result
+          read = readGitResult(action, result)
+          note = gitNoticeFor(read, result, words)
+        }
       } catch (e) {
-        read = unansweredGitRead(action, e)
+        // Turned down before it started, so nothing ran.
+        read = { outcome: 'refused', reloadFiles: false, headMoved: false }
         note = gitErrorNotice(words, e)
-        prompt = gitSshHostKeyFromError(e)
-        noteUnanswered(id, files, since, read)
       }
-      if (gen !== generation) return unboundResult()
-      if (result) tell(read.reloadFiles ? { files, since, keepUnsaved: read.keepUnsaved } : null, read.headMoved)
+      if (gen !== generation) {
+        owe(id, files, since, read)
+        return unboundResult()
+      }
+      tell(read.reloadFiles ? { files, since, keepUnsaved: read.keepUnsaved } : null, read.headMoved)
       // A fetch or push that ends while a rebase runs leaves status to it.
       await (HEAD_ACTIONS.has(action) ? readStatus() : refresh())
     } finally {
@@ -414,8 +529,8 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
 
     // Git couldn't reach a server whose key it doesn't know yet: once the
     // user trusts it, the action runs again.
-    if (prompt) {
-      if (await askHostKey(prompt)) return runSince(since, action, opts, words, ro)
+    if (result?.sshHostKey) {
+      if (await askHostKey(result.sshHostKey)) return runSince(since, action, opts, words, ro)
       return gen === generation ? { read, result, notice: null } : unboundResult()
     }
     if (note && !ro.quiet) notify(note)
@@ -423,31 +538,28 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   }
 
   // Switches the project workspace to a project branch through devpad,
-  // which writes the workspace repo as a checkout does. Callers say what it
-  // did themselves, but for a hook that failed, which the notice says. One
-  // git failed part-way reloads open files, as git may have switched some.
+  // which writes the workspace repo as a checkout does, and is a job like
+  // one. Callers say what it did themselves, but for a hook that failed,
+  // which the notice says; a switch that didn't happen throws, with why.
+  // Either way open files reload where git rewrote them, or may have.
   async function checkoutProjectBranch(projectId: number, branch: string, key = 'project-checkout'): Promise<CheckoutResult> {
     const why = whyNot('checkout')
     if (why) throw new Error(why)
     const id = workspaceId.value
     const gen = generation
     const since = performance.now()
-    const release = begin({ action: 'checkout', key })
+    const { job, release } = begin('checkout', key)
     try {
-      const res = await projectApi.checkoutBranch(projectId, branch)
-      if (gen === generation) {
-        tell({ since }, true)
-        if (res.hookError) notify(projectCheckoutNotice(res))
-      }
+      // Turned down before it started, this throws what devpad said.
+      const end = await followJob(id, job, (waitMs) => projectApi.checkoutBranch(projectId, branch, job, waitMs))
+      const read = typeof end === 'string' ? unreadGitRead('checkout') : readGitResult('checkout', end.result)
+      if (gen !== generation) owe(id, undefined, since, read)
+      else tell(read.reloadFiles ? { since, keepUnsaved: read.keepUnsaved } : null, read.headMoved)
+      if (typeof end === 'string') throw new Error(`Couldn't switch to ${branch}. ${lostJobText(end === 'lost')}`)
+      if (read.outcome !== 'done' && read.outcome !== 'unchanged') throw new Error(checkoutFailedText(read, end.result))
+      const res = checkoutResultOf(end.result, branch)
+      if (gen === generation && res.hookError) notify(projectCheckoutNotice(res))
       return res
-    } catch (e) {
-      if (!mayHaveRun(e)) {
-        if (gen === generation && failedPartWay(e)) tell({ since, keepUnsaved: true }, false)
-        throw e
-      }
-      noteUnanswered(id, undefined, since, unansweredGitRead('checkout', e))
-      const message = e instanceof Error && e.message ? `: ${e.message}` : ''
-      throw new Error(`Couldn't switch to ${branch}${message}. ${MAY_HAVE_RUN_TEXT}`)
     } finally {
       if (gen === generation) await readStatus()
       release()
@@ -472,10 +584,13 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     acceptingHostKey.value = true
     hostKeyError.value = ''
     try {
-      const result = await gitApi.acceptSshHostKey(id, key)
+      const job = newGitJobId()
+      const end = await followJob(id, job, (waitMs) =>
+        gitApi.startJob(id, job, 'accept-ssh-host-key', { host: key.host, keyType: key.keyType, fingerprint: key.fingerprint }, waitMs)
+      )
       if (hostKey.value !== key) return
-      if (!result.success) {
-        hostKeyError.value = result.error || 'Failed to accept the SSH host key'
+      if (typeof end === 'string' || !end.result.success) {
+        hostKeyError.value = (typeof end !== 'string' && end.result.error) || 'Failed to accept the SSH host key'
         return
       }
       answerHostKey(true)
@@ -515,6 +630,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     loading,
     error,
     runs,
+    jobs,
     headRun,
     busyPaths,
     rewrite,
@@ -530,6 +646,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     can,
     running,
     run,
+    stopJob,
     checkoutProjectBranch,
     askHostKey,
     acceptHostKey,

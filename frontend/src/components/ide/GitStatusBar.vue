@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useGitJobClock } from '@/composables/useGitJobClock'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
-import { headLabel } from '@/utils/gitCopy'
+import { actionDoingText, elapsedText, headLabel } from '@/utils/gitCopy'
 import GitRemotesModal from './GitRemotesModal.vue'
 
 // The bar along the IDE's foot: the branch, its changes and how it stands
@@ -58,6 +59,16 @@ const statusTone = computed(() => {
   return changeCount.value > 0 ? 'warning' : 'success'
 })
 
+// Git taking its time, wherever in the IDE the user is: Source Control
+// shows each such action, with a way to stop it.
+const { now, slow } = useGitJobClock()
+const jobLabel = computed(() => {
+  const job = slow.value[0]
+  if (!job) return ''
+  const more = slow.value.length > 1 ? ` and ${slow.value.length - 1} more` : ''
+  return `${actionDoingText(job.action)}${more}… ${elapsedText(now.value - job.startedAt)}`
+})
+
 function openGitPanel() {
   emit('open-git')
 }
@@ -100,6 +111,17 @@ function openGitPanel() {
       @click="openGitPanel"
     >
       <span class="git-status-label">{{ syncLabel }}</span>
+    </button>
+
+    <button
+      v-if="jobLabel"
+      type="button"
+      class="git-status-item git-status-job"
+      title="Open source control to see it, or stop it"
+      @click="openGitPanel"
+    >
+      <span class="job-spinner" aria-hidden="true" />
+      <span class="git-status-label" role="status">{{ jobLabel }}</span>
     </button>
 
     <span v-if="error" class="git-status-message" role="status">{{ error }}</span>
@@ -184,6 +206,20 @@ function openGitPanel() {
   white-space: nowrap;
   color: var(--error);
   font-weight: 500;
+}
+
+.git-status-job {
+  font-variant-numeric: tabular-nums;
+}
+
+.job-spinner {
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+  border: 1.5px solid var(--spinner-track);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
 }
 
 .git-status-end {

@@ -9,6 +9,8 @@ import {
 } from '@/api/git'
 import { useCommitPipelines } from '@/composables/useCommitPipelines'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { GIT_REASON_TEXT } from '@/utils/gitCopy'
+import { agentOutdated } from '@/utils/gitResult'
 import { fullTime, timeAgo, unixSecondsToIso } from '@/utils/time'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import ProjectBranchActions from '@/components/project/ProjectBranchActions.vue'
@@ -16,6 +18,7 @@ import PipelineStatusIcon from '@/components/pipeline/PipelineStatusIcon.vue'
 import { PIPELINE_STATUS, commitPipelineLabel } from '@/components/pipeline/pipelineFormat'
 import GitBranchPicker from './GitBranchPicker.vue'
 import GitConfigModal from './GitConfigModal.vue'
+import GitJobsCard from './GitJobsCard.vue'
 import GitOperationCard from './GitOperationCard.vue'
 import { ideShellKey } from './ideShell'
 
@@ -56,6 +59,11 @@ const git = useWorkspaceGitStore()
 const status = computed(() => git.status)
 const loading = computed(() => git.loading)
 const error = computed(() => git.error)
+// The workspace has run since before devpad was updated, so its agent can't
+// run git actions as this devpad starts them: it says so here, where the
+// greyed-out buttons only do when pointed at.
+const outdated = computed(() => agentOutdated(git.status))
+const OUTDATED_TEXT = GIT_REASON_TEXT.agent_outdated({})
 
 const commitMsg = ref('')
 const picker = ref<InstanceType<typeof GitBranchPicker> | null>(null)
@@ -344,6 +352,12 @@ watch(
         </button>
       </div>
     </div>
+
+    <!-- Git taking its time, such as a clone, with a way to stop it -->
+    <GitJobsCard class="git-jobs" />
+
+    <!-- An agent from before git jobs, on which every action is greyed out -->
+    <p v-if="outdated" class="git-outdated" role="status">{{ OUTDATED_TEXT }}</p>
 
     <!-- Not a repo -->
     <div v-if="status && !status.isRepo" class="git-empty">
@@ -706,6 +720,23 @@ watch(
   gap: var(--space-2);
   padding: 10px var(--space-3);
   border-bottom: 0.5px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.git-jobs {
+  margin: 10px var(--space-3) 0;
+  flex-shrink: 0;
+}
+
+.git-outdated {
+  margin: 10px var(--space-3) 0;
+  padding: var(--space-2) 10px;
+  border: 0.5px solid var(--warning-border);
+  border-radius: var(--radius-md);
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-size: 0.72rem;
+  line-height: 1.45;
   flex-shrink: 0;
 }
 

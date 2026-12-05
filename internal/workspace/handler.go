@@ -176,6 +176,11 @@ func handleServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
+	if errors.Is(err, ErrAgentOutdated) {
+		// Says why, for the IDE to tell from a refusal of the agent's own.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "reason": "agent_outdated"})
+		return
+	}
 	if errors.Is(err, ErrDefaultAgentNotFound) {
 		writeError(w, http.StatusNotFound, "agent not found")
 		return

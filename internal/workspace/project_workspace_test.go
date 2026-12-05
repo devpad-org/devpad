@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/devpad-org/devpad/internal/agent"
 )
 
 func TestCreateProjectWorkspaceNeverInjectsSSHKeys(t *testing.T) {
@@ -67,12 +70,21 @@ func TestProjectWorkspaceRepoOperations(t *testing.T) {
 		t.Fatalf("unexpected seed request: %v", got)
 	}
 
-	checkout, err := svc.CheckoutProjectBranch(ctx, 1, ws.ID, "task/1", strings.NewReader("task-bundle"))
+	job, err := svc.CheckoutProjectBranch(ctx, 1, ws.ID, "job-12345678", "task/1", strings.NewReader("task-bundle"), time.Second)
 	if err != nil {
 		t.Fatalf("checkout: %v", err)
 	}
-	if checkout.Branch != "task/1" || checkout.Upstream != "devpad/task/1" || !checkout.Created || checkout.HookError != "hook said" || ra.bodies["/api/repo/checkout"] != "task-bundle" {
-		t.Fatalf("unexpected checkout: %+v body=%q", checkout, ra.bodies["/api/repo/checkout"])
+	if !job.Done() || job.ID != "job-12345678" || job.Result == nil || job.Result.Checkout == nil || job.Result.HookError != "hook said" || job.Result.HeadAfter != "local" {
+		t.Fatalf("unexpected checkout job: %+v, result %+v", job, job.Result)
+	}
+	if got, want := *job.Result.Checkout, (agent.GitProjectCheckout{Branch: "task/1", Upstream: "devpad/task/1", UpstreamSHA: "up", Created: true}); got != want {
+		t.Fatalf("checkout brought in %+v, want %+v", got, want)
+	}
+	if ra.bodies["/api/git/jobs/checkout"] != "task-bundle" {
+		t.Fatalf("bundle sent = %q", ra.bodies["/api/git/jobs/checkout"])
+	}
+	if got := ra.paths(); got[len(got)-1] != "/api/git/jobs/checkout?branch=task%2F1&job=job-12345678&wait_ms=1000" {
+		t.Fatalf("unexpected checkout request: %v", got)
 	}
 
 	bundle, err := svc.BundleProjectBranch(ctx, 1, ws.ID, "feature/y")
@@ -89,28 +101,43 @@ func TestProjectWorkspaceRepoOperations(t *testing.T) {
 	}
 }
 
-// A switch to a project branch is waited for once its bundle is sent, as a
-// git action is, and given up if the bundle ends with the request first.
-func TestProjectCheckoutIsWaitedForOnceSent(t *testing.T) {
+// A switch to a project branch is the agent's job once its bundle is sent:
+// until then devpad says it is starting, and one whose bundle ends with the
+// request first is given up.
+func TestProjectCheckoutStartsOnceItsBundleIsSent(t *testing.T) {
 	svc, ra := setupSandboxService(t)
 	ws, err := svc.CreateProjectWorkspace(context.Background(), 1, ProjectWorkspaceSpec{ProjectID: 7, Name: "proj"})
 	if err != nil {
 		t.Fatalf("create project workspace: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := context.Background()
+	arrived, answer := make(chan struct{}), make(chan struct{})
 	ra.mu.Lock()
 	ra.checkout = func(w http.ResponseWriter, r *http.Request) {
-		cancel()
-		select {
-		case <-r.Context().Done():
-		case <-time.After(200 * time.Millisecond):
-			json.NewEncoder(w).Encode(map[string]any{"branch": "main"})
-		}
+		close(arrived)
+		<-answer
+		json.NewEncoder(w).Encode(map[string]any{"id": r.URL.Query().Get("job"), "action": "checkout", "state": "running"})
 	}
 	ra.mu.Unlock()
-	if res, err := svc.CheckoutProjectBranch(ctx, 1, ws.ID, "main", strings.NewReader("bundle")); err != nil || res.Branch != "main" {
-		t.Fatalf("switch whose request went away: %+v %v", res, err)
+	done := make(chan error, 1)
+	go func() {
+		job, err := svc.CheckoutProjectBranch(ctx, 1, ws.ID, "job-12345678", "main", strings.NewReader("bundle"), 0)
+		if err == nil && (job.Done() || job.ID != "job-12345678") {
+			err = fmt.Errorf("unexpected job: %+v", job)
+		}
+		done <- err
+	}()
+	<-arrived
+	// The fake agent has no such job to read yet.
+	if job, err := svc.GitJob(ctx, 1, ws.ID, "job-12345678", 10*time.Millisecond); err != nil || job.State != agent.GitJobStarting {
+		t.Fatalf("while its bundle is on its way: %+v %v", job, err)
+	}
+	close(answer)
+	if err := <-done; err != nil {
+		t.Fatalf("switch: %v", err)
+	}
+	if _, err := svc.GitJob(ctx, 1, ws.ID, "job-12345678", 0); !noSuchGitJob(err) {
+		t.Fatalf("once started, the agent's answer stands: %v", err)
 	}
 
 	// The bundle comes from the project's repo under the same request.
@@ -119,7 +146,7 @@ func TestProjectCheckoutIsWaitedForOnceSent(t *testing.T) {
 		send.Write([]byte("half a bun"))
 		send.CloseWithError(context.Canceled)
 	}()
-	if _, err := svc.CheckoutProjectBranch(context.Background(), 1, ws.ID, "main", bundle); !errors.Is(err, context.Canceled) {
+	if _, err := svc.CheckoutProjectBranch(ctx, 1, ws.ID, "job-87654321", "main", bundle, 0); !errors.Is(err, context.Canceled) {
 		t.Fatalf("switch whose bundle ended early: %v", err)
 	}
 }
@@ -141,7 +168,7 @@ func TestProjectWorkspaceOperationsRejectOtherWorkspaces(t *testing.T) {
 	}
 
 	for _, id := range []int64{plain.ID, sandbox.ID} {
-		if _, err := svc.CheckoutProjectBranch(ctx, 1, id, "main", strings.NewReader("")); !errors.Is(err, ErrNotProjectWorkspace) {
+		if _, err := svc.CheckoutProjectBranch(ctx, 1, id, "job-12345678", "main", strings.NewReader(""), 0); !errors.Is(err, ErrNotProjectWorkspace) {
 			t.Fatalf("checkout on workspace %d: expected ErrNotProjectWorkspace, got %v", id, err)
 		}
 		if _, err := svc.BundleProjectBranch(ctx, 1, id, "main"); !errors.Is(err, ErrNotProjectWorkspace) {

@@ -3,7 +3,10 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -623,9 +626,10 @@ type GitStatus struct {
 	Blocked map[string]string `json:"blocked,omitempty"`
 	// Busy is work holding the repo, nil when there is none.
 	Busy *GitBusy `json:"busy,omitempty"`
-	// KeepsPublished is set by an agent whose rebase takes KeepPublished,
-	// which an older one would ignore.
-	KeepsPublished bool `json:"keepsPublished,omitempty"`
+	// Jobs are the git actions running in the workspace, none an empty
+	// list. It is nil, and sent as null, for an agent from before git
+	// actions ran as jobs, on which devpad runs none (ErrAgentOutdated).
+	Jobs []GitJob `json:"jobs"`
 }
 
 // GitBusy is work holding a workspace repo: one of devpad's git actions,
@@ -634,7 +638,47 @@ type GitBusy struct {
 	Action   string     `json:"action"`
 	Terminal bool       `json:"terminal,omitempty"`
 	Since    *time.Time `json:"since,omitempty"`
+	// Job is the job running devpad's action, by which it can be stopped.
+	Job string `json:"job,omitempty"`
 }
+
+// GitJob is a git action running in a workspace, or one that has ended,
+// with what it came to. The agent keeps it, so that the request that
+// started it needn't last as long as git does: a caller reads it by the ID
+// it chose for it.
+type GitJob struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	// State is "running" or "done", or "starting" for one devpad has yet
+	// to hand the agent.
+	State      string     `json:"state"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	// Stopping is set once a running job has been asked to stop.
+	Stopping bool `json:"stopping,omitempty"`
+	// Result is what a job that is done came to.
+	Result *GitActionResult `json:"result,omitempty"`
+}
+
+// Done reports whether the job has ended.
+func (j *GitJob) Done() bool { return j.State == GitJobDone }
+
+const (
+	// GitJobDone is the state of a job that has ended.
+	GitJobDone = "done"
+	// GitJobStarting is the state devpad gives a job it is still starting,
+	// which the agent doesn't have yet.
+	GitJobStarting = "starting"
+)
+
+// ErrAgentOutdated is returned for a git action in a workspace whose agent
+// is from before they ran as jobs. A workspace keeps its agent until it
+// starts again, and devpad runs no action it couldn't follow or stop.
+var ErrAgentOutdated = errors.New("the workspace's agent is from before this version of devpad: restart the workspace to update it")
+
+// MaxGitJobWait is the longest one request waits for a job to end, inside
+// the client's own timeout. A caller waits longer in several.
+const MaxGitJobWait = 5 * time.Minute
 
 // GitOperation is a rebase, merge, cherry-pick or revert that has stopped
 // part-way, usually on a conflict. The workspace reports it, so it is fit
@@ -779,8 +823,23 @@ type GitActionResult struct {
 	HookError string `json:"hookError,omitempty"`
 	// Paths are the files the outcome is about: those Stage all left out
 	// because they conflict, or those a conflict_markers refusal names.
-	Paths      []string             `json:"paths,omitempty"`
+	Paths []string `json:"paths,omitempty"`
+	// Checkout is what a switch to a project branch brought in.
+	Checkout   *GitProjectCheckout  `json:"checkout,omitempty"`
 	SSHHostKey *GitSSHHostKeyPrompt `json:"sshHostKey,omitempty"`
+}
+
+// GitProjectCheckout is what a switch to a project branch brought into a
+// project workspace's repo.
+type GitProjectCheckout struct {
+	Branch string `json:"branch"`
+	// Upstream is the local ref holding devpad's copy, devpad/<branch>,
+	// and UpstreamSHA its commit, which differs from the result's HeadAfter
+	// when the local branch already existed and has diverged.
+	Upstream    string `json:"upstream"`
+	UpstreamSHA string `json:"upstreamSha,omitempty"`
+	// Created is set when the workspace had no such branch.
+	Created bool `json:"created,omitempty"`
 }
 
 // GitStatus returns the current git status of the workspace.
@@ -1002,32 +1061,109 @@ func (c *Client) GitRemotes(ctx context.Context) ([]GitRemote, error) {
 	return result.Remotes, nil
 }
 
-// GitAction performs a git action (stage, unstage, commit, push, pull, etc).
-func (c *Client) GitAction(ctx context.Context, req GitActionRequest) (*GitActionResult, error) {
-	payload, err := json.Marshal(req)
+// StartGitJob starts a git action (stage, commit, push, pull and the rest)
+// as the job id, which the caller chooses, and returns the job, once it has
+// ended if that is within wait. Starting an ID again only finds its job. An
+// agent from before jobs is refused with ErrAgentOutdated, having run
+// nothing.
+func (c *Client) StartGitJob(ctx context.Context, id string, req GitActionRequest, wait time.Duration) (*GitJob, error) {
+	payload, err := json.Marshal(struct {
+		ID string `json:"id"`
+		GitActionRequest
+	}{id, req})
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
 	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/git/action", bytes.NewReader(payload))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/git/jobs"+gitJobWait(wait), bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	return c.doGitJob(httpReq, "starting git job", true)
+}
 
-	resp, err := c.do(httpReq)
+// GitJob reads the job id, first waiting up to wait for it to end. A job
+// the agent doesn't have, as once the workspace has started again, is a 404
+// AgentError.
+func (c *Client) GitJob(ctx context.Context, id string, wait time.Duration) (*GitJob, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/git/jobs/"+url.PathEscape(id)+gitJobWait(wait), nil)
 	if err != nil {
-		return nil, fmt.Errorf("git action: %w", err)
+		return nil, err
+	}
+	return c.doGitJob(req, "reading git job", false)
+}
+
+// StopGitJob asks the job id to stop, which stops its git as ctrl-C would,
+// and returns the job as it stands: it ends once git has gone.
+func (c *Client) StopGitJob(ctx context.Context, id string) (*GitJob, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/git/jobs/"+url.PathEscape(id)+"/stop", nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.doGitJob(req, "stopping git job", false)
+}
+
+// gitJobWait is the query that has a request wait for its job.
+func gitJobWait(wait time.Duration) string {
+	if wait <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("?wait_ms=%d", min(wait, MaxGitJobWait).Milliseconds())
+}
+
+// doGitJob sends a request the agent answers with a job. Where it starts
+// one, a 404 is an agent with no such route, from before jobs.
+func (c *Client) doGitJob(req *http.Request, what string, starts bool) (*GitJob, error) {
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	defer resp.Body.Close()
+	if starts && resp.StatusCode == http.StatusNotFound {
+		return nil, ErrAgentOutdated
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, parseError(resp)
 	}
-	var result GitActionResult
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decoding git action result: %w", err)
+	var job GitJob
+	if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
+		return nil, fmt.Errorf("decoding git job: %w", err)
 	}
-	return &result, nil
+	return &job, nil
+}
+
+// RunGitAction runs a git action to its end, for devpad's own use, and
+// returns what it came to. If ctx ends first, the action is asked to stop.
+func (c *Client) RunGitAction(ctx context.Context, req GitActionRequest) (*GitActionResult, error) {
+	id, err := NewGitJobID()
+	if err != nil {
+		return nil, err
+	}
+	job, err := c.StartGitJob(ctx, id, req, MaxGitJobWait)
+	for err == nil && !job.Done() {
+		job, err = c.GitJob(ctx, id, MaxGitJobWait)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_, _ = c.StopGitJob(stopCtx, id)
+		}
+		return nil, err
+	}
+	if job.Result == nil {
+		return nil, errors.New("the git job ended with no result")
+	}
+	return job.Result, nil
+}
+
+// NewGitJobID makes an ID for a job devpad starts itself.
+func NewGitJobID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("naming a git job: %w", err)
+	}
+	return "devpad-" + hex.EncodeToString(b), nil
 }
 
 // AgentError represents an error response from the workspace agent,

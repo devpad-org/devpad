@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -21,18 +23,69 @@ import (
 	"github.com/devpad-org/devpad/internal/agent"
 )
 
-func doGitAction(t *testing.T, body string) gitActionResult {
+var testJobs atomic.Int64
+
+// newJobID names a job, as its caller does.
+func newJobID() string {
+	return fmt.Sprintf("test-job-%d", testJobs.Add(1))
+}
+
+// decodeJob reads the job a request answered with.
+func decodeJob(t *testing.T, rec *httptest.ResponseRecorder) gitJobView {
 	t.Helper()
-	rec := httptest.NewRecorder()
-	handleGitAction(rec, httptest.NewRequest(http.MethodPost, "/api/git/action", strings.NewReader(body)))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("%s: status %d: %s", body, rec.Code, rec.Body)
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
-	var res gitActionResult
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+	var job gitJobView
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil {
 		t.Fatalf("decoding %s: %v", rec.Body, err)
 	}
-	return res
+	return job
+}
+
+// startGitAction starts body's action as the job id, and returns the job as
+// the start answers with it, which waits up to wait for it to end.
+func startGitAction(t *testing.T, id, body string, wait time.Duration) gitJobView {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	target := fmt.Sprintf("/api/git/jobs?wait_ms=%d", wait.Milliseconds())
+	handleStartGitJob(rec, httptest.NewRequest(http.MethodPost, target, strings.NewReader(`{"id":"`+id+`",`+strings.TrimPrefix(body, "{"))))
+	return decodeJob(t, rec)
+}
+
+// readGitJob reads the job id, first waiting up to wait for it to end.
+func readGitJob(t *testing.T, id string, wait time.Duration) gitJobView {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/git/jobs/%s?wait_ms=%d", id, wait.Milliseconds()), nil)
+	req.SetPathValue("id", id)
+	handleGitJob(rec, req)
+	return decodeJob(t, rec)
+}
+
+// stopGitJob asks the job id to stop.
+func stopGitJob(t *testing.T, id string) gitJobView {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/git/jobs/"+id+"/stop", nil)
+	req.SetPathValue("id", id)
+	handleStopGitJob(rec, req)
+	return decodeJob(t, rec)
+}
+
+// jobResult is what a job that is done came to.
+func jobResult(t *testing.T, job gitJobView) gitActionResult {
+	t.Helper()
+	if job.State != gitJobDone || job.Result == nil || job.FinishedAt == nil {
+		t.Fatalf("job isn't done: %+v", job)
+	}
+	return *job.Result
+}
+
+// doGitAction runs body's action as a job, to its end.
+func doGitAction(t *testing.T, body string) gitActionResult {
+	t.Helper()
+	return jobResult(t, startGitAction(t, newJobID(), body, time.Minute))
 }
 
 // branchedRepo makes a repo on feature, which adds b.txt to main's a.txt,
@@ -343,7 +396,7 @@ func TestGitActionsRefusedWhileBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	unlock, held := lockGitWrites(context.Background(), "rebase")
+	unlock, held := lockGitWrites(context.Background(), "rebase", "")
 	if held != nil {
 		t.Fatalf("lock held by %+v", held)
 	}
@@ -383,28 +436,10 @@ func TestGitActionsRefusedWhileBusy(t *testing.T) {
 	}
 }
 
-// gitActionAsync runs a git action in the background, for an action that
-// waits on the lock.
-func gitActionAsync(body string) <-chan *httptest.ResponseRecorder {
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		rec := httptest.NewRecorder()
-		handleGitAction(rec, httptest.NewRequest(http.MethodPost, "/api/git/action", strings.NewReader(body)))
-		done <- rec
-	}()
-	return done
-}
-
-func decodeGitResult(t *testing.T, rec *httptest.ResponseRecorder) gitActionResult {
+// waitGitJob waits for the job id to end, and returns what it came to.
+func waitGitJob(t *testing.T, id string) gitActionResult {
 	t.Helper()
-	var res gitActionResult
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", rec.Code, rec.Body)
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-		t.Fatalf("decoding %s: %v", rec.Body, err)
-	}
-	return res
+	return jobResult(t, readGitJob(t, id, time.Minute))
 }
 
 // Staging one file and then another before the first has finished queues
@@ -421,23 +456,21 @@ func TestQuickGitActionsWaitForEachOther(t *testing.T) {
 
 	t.Run("a stage waits for a stage", func(t *testing.T) {
 		gitLockWait = 10 * time.Second
-		unlock, _ := lockGitWrites(context.Background(), "stage")
+		unlock, _ := lockGitWrites(context.Background(), "stage", "")
 		t.Cleanup(unlock)
-		done := gitActionAsync(`{"action":"stage","files":["b.txt"]}`)
-		select {
-		case rec := <-done:
-			t.Fatalf("didn't wait: %s", rec.Body)
-		case <-time.After(100 * time.Millisecond):
+		id := newJobID()
+		if job := startGitAction(t, id, `{"action":"stage","files":["b.txt"]}`, 100*time.Millisecond); job.State != gitJobRunning {
+			t.Fatalf("didn't wait: %+v", job.Result)
 		}
 		unlock()
-		if res := decodeGitResult(t, <-done); res.Outcome != outcomeDone {
+		if res := waitGitJob(t, id); res.Outcome != outcomeDone {
 			t.Fatalf("stage after the wait: %+v", res)
 		}
 	})
 
 	t.Run("only for so long", func(t *testing.T) {
 		gitLockWait = 50 * time.Millisecond
-		unlock, _ := lockGitWrites(context.Background(), "commit")
+		unlock, _ := lockGitWrites(context.Background(), "commit", "")
 		t.Cleanup(unlock)
 		if res := doGitAction(t, `{"action":"unstage","files":["b.txt"]}`); res.Outcome != outcomeRefused || res.Reason != reasonBusy {
 			t.Fatalf("unstage behind a commit that doesn't end: %+v", res)
@@ -451,7 +484,7 @@ func TestQuickGitActionsWaitForEachOther(t *testing.T) {
 	} {
 		t.Run(tc.body+" never waits for "+tc.holder, func(t *testing.T) {
 			gitLockWait = 10 * time.Second
-			unlock, _ := lockGitWrites(context.Background(), tc.holder)
+			unlock, _ := lockGitWrites(context.Background(), tc.holder, "")
 			t.Cleanup(unlock)
 			start := time.Now()
 			res := doGitAction(t, tc.body)
@@ -1030,7 +1063,7 @@ func TestRepoCheckoutRefusedWhileTheRepoIsHeld(t *testing.T) {
 	doGitAction(t, `{"action":"merge-abort"}`)
 
 	// A commit is quick, but a checkout never waits on one.
-	unlock, _ := lockGitWrites(context.Background(), "commit")
+	unlock, _ := lockGitWrites(context.Background(), "commit", "")
 	t.Cleanup(unlock)
 	if code, reason := post(); code != http.StatusConflict || reason != reasonBusy || called {
 		t.Fatalf("checkout while busy: %d %s, called %v", code, reason, called)
@@ -1152,29 +1185,59 @@ func TestFrontendKnowsWhichActionsWriteTheRepo(t *testing.T) {
 }
 
 func TestHostTypesKeepEveryGitField(t *testing.T) {
-	conflictingRepo(t)
+	repo := conflictingRepo(t)
 	doGitAction(t, `{"action":"rebase","branch":"main"}`)
-	unlock, _ := lockGitWrites(context.Background(), "rebase-continue")
+	// A job that is running, for status to list.
+	started := filepath.Join(t.TempDir(), "started")
+	runGit(t, repo, "remote", "add", "slow", repo)
+	runGit(t, repo, "config", "remote.slow.uploadpack", "echo $$ >'"+started+"'; sleep 60; git-upload-pack")
+	id := newJobID()
+	startGitAction(t, id, `{"action":"fetch","remote":"slow"}`, 0)
+	filterPID(t, started)
+	unlock, _ := lockGitWrites(context.Background(), "rebase-continue", "a-job")
 	t.Cleanup(unlock)
 	rec := httptest.NewRecorder()
 	handleGitStatus(rec, httptest.NewRequest(http.MethodGet, "/api/git/status", nil))
 	unlock()
+	stopping := stopGitJob(t, id)
 	status := rec.Body.Bytes()
-	for _, p := range []string{"operation.step", "busy.since", "blocked.commit", "files[].statusCode", "keepsPublished"} {
+	for _, p := range []string{"operation.step", "busy.since", "busy.job", "blocked.commit", "files[].statusCode", "jobs[].id", "jobs[].startedAt"} {
 		if !jsonPaths(t, status)[p] {
 			t.Fatalf("status lacks %s, so the test can't check it: %s", p, status)
 		}
 	}
 	assertSamePaths(t, "status", status, roundTrip[agent.GitStatus](t, status))
 
-	result, err := json.Marshal(gitActionResult{
+	result := gitActionResult{
 		Success: true, Outcome: outcomeStopped, Reason: reasonBusy, Output: "o", Error: "e",
 		HeadBefore: "a", HeadAfter: "b", ReloadFiles: true, Commit: "c", HookError: "h", Paths: []string{"p"},
 		Operation:  &gitOperation{Kind: "rebase", Branch: "feature", Step: 1, Total: 2, Paused: true, CommitFirst: true, Replays: true, NotBegun: true},
+		Checkout:   &projectCheckout{Branch: "b", Upstream: "devpad/b", UpstreamSHA: "u", Created: true},
 		SSHHostKey: &sshHostKeyPrompt{Host: "h", KeyType: "k", Fingerprint: "f", RawOutput: "r"},
-	})
+	}
+	encoded, err := json.Marshal(result)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertSamePaths(t, "action result", result, roundTrip[agent.GitActionResult](t, result))
+	assertSamePaths(t, "action result", encoded, roundTrip[agent.GitActionResult](t, encoded))
+
+	// A job, as it runs once asked to stop, and once it is done.
+	if !stopping.Stopping || stopping.State != gitJobRunning {
+		t.Fatalf("the job asked to stop: %+v", stopping)
+	}
+	finished := time.Now()
+	for name, job := range map[string]gitJobView{
+		"running job": stopping,
+		"done job":    {ID: "i", Action: "a", State: gitJobDone, StartedAt: finished, FinishedAt: &finished, Result: &result},
+	} {
+		encoded, err := json.Marshal(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSamePaths(t, name, encoded, roundTrip[agent.GitJob](t, encoded))
+	}
+	if agent.GitJobDone != gitJobDone {
+		t.Fatalf("the host takes a job to be done at %q, the agent at %q", agent.GitJobDone, gitJobDone)
+	}
+	waitGitJob(t, id)
 }

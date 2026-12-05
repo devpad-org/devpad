@@ -43,6 +43,10 @@ type service struct {
 	// (lockAgentSync).
 	agentSyncMu    sync.Mutex
 	agentSyncLocks map[int64]chan struct{}
+
+	// gitJobsStarting are the git jobs devpad is starting (GitJobStarting).
+	gitJobsMu       sync.Mutex
+	gitJobsStarting map[gitJobKey]*startingGitJob
 }
 
 // NewService creates a new workspace Service.

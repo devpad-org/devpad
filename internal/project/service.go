@@ -66,7 +66,7 @@ type Service interface {
 	Push(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
 	Workspace(ctx context.Context, userID, projectID int64) (*workspace.Workspace, error)
 	OpenWorkspace(ctx context.Context, userID, projectID int64) (ws *workspace.Workspace, created bool, err error)
-	CheckoutWorkspaceBranch(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoCheckout, error)
+	CheckoutWorkspaceBranch(ctx context.Context, userID, projectID int64, id, branch string, wait time.Duration) (*agent.GitJob, error)
 	PublishWorkspaceBranch(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
 	SyncWorkspaceBase(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
 	// FetchWorkspaceBranches refreshes the project workspace's devpad/<branch>

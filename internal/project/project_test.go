@@ -470,14 +470,16 @@ func (a *fakeRepoAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // fakeWorkspaces is an in-memory workspace service for sandboxes.
 type fakeWorkspaces struct {
-	mu        sync.Mutex
-	nextID    int64
-	byID      map[int64]*workspace.Workspace
-	seeds     map[int64]string // workspace ID -> base branch + bundle seen
-	seedErr   error
-	deleteErr error
-	commands  map[int64]string
-	startErr  error
+	mu     sync.Mutex
+	nextID int64
+	byID   map[int64]*workspace.Workspace
+	seeds  map[int64]string // workspace ID -> base branch + bundle seen
+	// startingJobs are the git jobs noted as starting and not yet started.
+	startingJobs map[string]bool
+	seedErr      error
+	deleteErr    error
+	commands     map[int64]string
+	startErr     error
 	// commandOutput answers reads of a workspace's command output; unset,
 	// every command has exited with status 0.
 	commandOutput func(id, cursor int64) (*agent.CommandOutput, error)
@@ -576,12 +578,31 @@ func (f *fakeWorkspaces) RebuildProjectContainer(_ context.Context, _, id int64,
 	return ws, nil
 }
 
-func (f *fakeWorkspaces) CheckoutProjectBranch(_ context.Context, _, id int64, branch string, bundle io.Reader) (*agent.RepoCheckout, error) {
+func (f *fakeWorkspaces) CheckoutProjectBranch(_ context.Context, _, id int64, job, branch string, bundle io.Reader, _ time.Duration) (*agent.GitJob, error) {
 	body, _ := io.ReadAll(bundle)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.seeds[id] = "checkout " + branch + " <- " + string(body)
-	return &agent.RepoCheckout{Branch: branch, Upstream: "devpad/" + branch}, nil
+	if !f.startingJobs[job] {
+		return nil, fmt.Errorf("job %s was never noted as starting", job)
+	}
+	return &agent.GitJob{ID: job, Action: "checkout", State: agent.GitJobDone, Result: &agent.GitActionResult{
+		Success: true, Outcome: "done", Checkout: &agent.GitProjectCheckout{Branch: branch, Upstream: "devpad/" + branch},
+	}}, nil
+}
+
+func (f *fakeWorkspaces) GitJobStarting(_ int64, job string) func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.startingJobs == nil {
+		f.startingJobs = map[string]bool{}
+	}
+	f.startingJobs[job] = true
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.startingJobs, job)
+	}
 }
 
 func (f *fakeWorkspaces) BundleProjectBranch(_ context.Context, _, id int64, branch string) (io.ReadCloser, error) {

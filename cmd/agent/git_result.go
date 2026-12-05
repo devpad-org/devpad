@@ -59,7 +59,9 @@ type gitActionResult struct {
 	// Paths are the files the outcome is about: those Stage all left out
 	// because they conflict, or those a conflict_markers refusal, or an
 	// unstage refused for conflicts_unresolved, names.
-	Paths      []string          `json:"paths,omitempty"`
+	Paths []string `json:"paths,omitempty"`
+	// Checkout is what a switch to a project branch brought into the repo.
+	Checkout   *projectCheckout  `json:"checkout,omitempty"`
 	SSHHostKey *sshHostKeyPrompt `json:"sshHostKey,omitempty"`
 }
 
@@ -157,59 +159,87 @@ func refusal(reason string, st gitRepoState, busy *gitBusy) *gitActionResult {
 	}
 }
 
+// stopCause is why ctx, a job's, has ended: the user stopped the job, or the
+// agent is stopping, and "" while it hasn't.
+func stopCause(ctx context.Context) string {
+	switch cause := context.Cause(ctx); {
+	case cause == nil:
+		return ""
+	case errors.Is(cause, errGitJobStopped):
+		return reasonCancelled
+	default:
+		return reasonWorkspaceStopped
+	}
+}
+
+// invalid is the result of an action whose request names too little to run,
+// in the action's own words.
+func invalid(err *gitActionError) *gitActionResult {
+	return &gitActionResult{Outcome: outcomeRefused, Error: err.msg}
+}
+
 // runGitAction runs one git action: refused while other work holds the
 // repo or its state blocks the action, else run, and its outcome read from
-// the repo before and after. A *gitActionError from fn is returned as the
-// error, for a 400. ctx is the request's, and only the wait for the lock ends
-// with it.
-func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (*gitActionResult, error) {
+// the repo before and after. ctx is its job's, which nothing ends for taking
+// long: only the user stopping the job does, or the agent stopping, and git
+// is then asked to stop where it stands (stopGit).
+func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) *gitActionResult {
 	if gitWriteActions[req.Action] {
-		unlock, held := lockGitWrites(ctx, req.Action)
+		unlock, held := lockGitWrites(ctx, req.Action, req.job)
 		if held != nil {
-			return refusal(reasonBusy, gitRepoState{}, held), nil
+			if cause := stopCause(ctx); cause != "" {
+				return refusal(cause, gitRepoState{}, nil)
+			}
+			return refusal(reasonBusy, gitRepoState{}, held)
 		}
 		defer unlock()
 		if busy := terminalGitOperation(); busy != nil {
-			return refusal(reasonBusy, gitRepoState{}, busy), nil
+			return refusal(reasonBusy, gitRepoState{}, busy)
 		}
 	}
-
-	// From here the action runs to its end or its timeout, whatever becomes
-	// of the request: a connection that drops, as when a tab closes, is no
-	// reason to stop git with half its files written.
-	ctx, cancel := outliveRequest(ctx, gitActionTimeout(req.Action))
-	defer cancel()
 
 	op := gitOperationInProgress(ctx)
 	st := repoStateOf(op, parseGitStatus(ctx))
 	// A rebase stopped part-way detaches HEAD and has its own reason below.
 	if op == nil && req.OnBranch != "" && statusBranch(ctx) != req.OnBranch {
-		return refusal(reasonOtherBranch, st, nil), nil
+		return refusal(reasonOtherBranch, st, nil)
 	}
 	if reason := blockedActions(st)[req.Action]; reason != "" {
-		return refusal(reason, st, nil), nil
+		return refusal(reason, st, nil)
 	}
 	if res := checkPreconditions(ctx, req, st); res != nil {
-		return res, nil
+		return res
 	}
 	if len(req.Files) == 0 {
 		req.unmerged = st.Conflicted
 	}
 
 	if !gitWriteActions[req.Action] {
+		// Stopped before git ran, there is nothing git left to read.
+		if cause := stopCause(ctx); cause != "" {
+			return refusal(cause, st, nil)
+		}
 		out, err := fn(ctx, req)
 		return plainResult(ctx, req, out, err)
 	}
 
 	before := readRepoSnapshot(ctx, op)
+	// Stopped by now, the reads above may have been cut short, and git would
+	// not start: nothing has changed, and nothing above is to be trusted.
+	if cause := stopCause(ctx); cause != "" {
+		return refusal(cause, gitRepoState{}, nil)
+	}
 	out, err := fn(ctx, req)
 	var actionErr *gitActionError
 	if errors.As(err, &actionErr) {
-		return nil, err
+		return invalid(actionErr)
 	}
-	timedOut := err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
-	// An action that ran out of time, or that the agent stopped, leaves ctx
-	// spent, and what it left behind still has to be read.
+	stopped := ""
+	if err != nil {
+		stopped = stopCause(ctx)
+	}
+	// An action that was stopped leaves ctx spent, and what it left behind
+	// still has to be read.
 	ctx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
 	defer cancelRead()
 	if err != nil && rebaseActions[req.Action] {
@@ -231,11 +261,12 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 		HeadBefore: before.head,
 		HeadAfter:  after.head,
 		Operation:  after.op,
+		Checkout:   req.checkout,
 	}
 	if err != nil {
 		res.Error = err.Error()
 		if checkoutActions[req.Action] && before.ref != after.ref && after.ref == "refs/heads/"+req.Branch {
-			res.HookError = whyGitFailed(out, err, timedOut)
+			res.HookError = whyGitFailed(out, err, stopped)
 		}
 	}
 	moved := before.ref != after.ref || before.head != after.head || before.tree != after.tree
@@ -254,8 +285,8 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 		res.Outcome = outcomeDone
 	}
 	if worktreeActions[req.Action] {
-		// Git that fails part-way, as where a filter fails or the action runs
-		// out of time, leaves the files it had written by then. Their status
+		// Git that fails part-way, as where a filter fails or the action is
+		// stopped, leaves the files it had written by then. Their status
 		// needn't show it: a merge abort can rewrite a conflicted file and
 		// leave it conflicted in the index.
 		res.ReloadFiles = err != nil || req.Action == "discard" ||
@@ -271,19 +302,22 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) (
 	switch {
 	case res.HookError != "":
 		// Done, so there is no failure to give a reason for.
-	case timedOut:
-		res.Reason = reasonTimedOut
+	case stopped != "":
+		res.Reason = stopped
 	case err != nil:
 		res.Reason = failureReason(ctx, req, out, res)
 	}
-	return res, nil
+	return res
 }
 
-// whyGitFailed says why git failed, for showing: what it printed, else how
-// it ended, or that it ran out of time.
-func whyGitFailed(out string, err error, timedOut bool) string {
-	if timedOut {
-		return "it took too long, so devpad stopped it"
+// whyGitFailed says why git failed, for showing: that it was stopped, and
+// why, else what it printed, or how it ended.
+func whyGitFailed(out string, err error, stopped string) string {
+	switch stopped {
+	case reasonCancelled:
+		return "it was stopped"
+	case reasonWorkspaceStopped:
+		return "the workspace stopped"
 	}
 	if why := strings.TrimSpace(out); why != "" {
 		return why
@@ -293,21 +327,24 @@ func whyGitFailed(out string, err error, timedOut bool) string {
 
 // plainResult is the result of an action that only moves refs or config,
 // which is done or failed. ctx is the action's.
-func plainResult(ctx context.Context, req gitActionRequest, out string, err error) (*gitActionResult, error) {
+func plainResult(ctx context.Context, req gitActionRequest, out string, err error) *gitActionResult {
 	var actionErr *gitActionError
 	if errors.As(err, &actionErr) {
-		return nil, err
+		return invalid(actionErr)
 	}
 	if err == nil {
-		return &gitActionResult{Success: true, Outcome: outcomeDone, Output: strings.TrimSpace(out)}, nil
+		return &gitActionResult{Success: true, Outcome: outcomeDone, Output: strings.TrimSpace(out)}
 	}
 	res := &gitActionResult{Outcome: outcomeFailed, Output: strings.TrimSpace(out), Error: err.Error()}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		res.Reason = reasonTimedOut
-	} else {
-		res.Reason = failureReason(ctx, req, out, res)
+	if stopped := stopCause(ctx); stopped != "" {
+		res.Reason = stopped
+		return res
 	}
-	return res, nil
+	// What says why is read on a context of the action's own length.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitTimeout)
+	defer cancel()
+	res.Reason = failureReason(ctx, req, out, res)
+	return res
 }
 
 // failureReason says why git failed an action, where devpad can tell from

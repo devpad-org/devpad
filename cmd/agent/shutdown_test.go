@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -28,17 +30,20 @@ type servedAgent struct {
 // git bridge, whose requests last until they are ended.
 func serveAgent(t *testing.T) servedAgent {
 	t.Helper()
-	stopping, stop, grace := agentStopping, stopRequests, gitFinishGrace
+	stopping, stop, grace, jobs := agentStopping, stopRequests, gitFinishGrace, gitJobs
 	agentStopping, stopRequests = context.WithCancel(context.Background())
+	// Its own, as an agent that has stopped starts no more jobs.
+	gitJobs = newGitJobRegistry()
 	t.Cleanup(func() {
 		stopRequests()
-		agentStopping, stopRequests, gitFinishGrace = stopping, stop, grace
+		agentStopping, stopRequests, gitFinishGrace, gitJobs = stopping, stop, grace, jobs
 	})
 
 	untilEnded := func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/git/action", handleGitAction)
-	mux.HandleFunc("POST /api/repo/checkout", gitWriteRoute("checkout", handleRepoCheckout))
+	mux.HandleFunc("POST /api/git/jobs", handleStartGitJob)
+	mux.HandleFunc("GET /api/git/jobs/{id}", handleGitJob)
+	mux.HandleFunc("POST /api/git/jobs/checkout", handleRepoCheckout)
 	mux.HandleFunc("GET /poll", untilEnded)
 	listen := func() net.Listener {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -86,19 +91,65 @@ func (a servedAgent) waitStopped(t *testing.T) time.Duration {
 	return time.Since(start)
 }
 
-// post sends a request, and returns its answer's status, 0 if none came.
-func (a servedAgent) post(path, body string) <-chan int {
-	status := make(chan int, 1)
+// agentAnswer is what a request to the agent was answered with: status is 0
+// if no answer came.
+type agentAnswer struct {
+	status int
+	body   []byte
+}
+
+// post sends a request, and returns its answer once it comes.
+func (a servedAgent) post(path, body string) <-chan agentAnswer {
+	answer := make(chan agentAnswer, 1)
 	go func() {
 		res, err := http.Post(a.url+path, "", strings.NewReader(body))
 		if err != nil {
-			status <- 0
+			answer <- agentAnswer{}
 			return
 		}
-		res.Body.Close()
-		status <- res.StatusCode
+		defer res.Body.Close()
+		data, _ := io.ReadAll(res.Body)
+		answer <- agentAnswer{status: res.StatusCode, body: data}
 	}()
-	return status
+	return answer
+}
+
+// get sends a GET, and returns its answer once it comes.
+func (a servedAgent) get(path string) <-chan agentAnswer {
+	answer := make(chan agentAnswer, 1)
+	go func() {
+		res, err := http.Get(a.url + path)
+		if err != nil {
+			answer <- agentAnswer{}
+			return
+		}
+		defer res.Body.Close()
+		data, _ := io.ReadAll(res.Body)
+		answer <- agentAnswer{status: res.StatusCode, body: data}
+	}()
+	return answer
+}
+
+// job waits for the answer to a request about a job, and returns the
+// job as it stood.
+func (a servedAgent) job(t *testing.T, answer <-chan agentAnswer) gitJobView {
+	t.Helper()
+	got := <-answer
+	if got.status != http.StatusOK {
+		t.Fatalf("the request was answered %d: %s", got.status, got.body)
+	}
+	var job gitJobView
+	if err := json.Unmarshal(got.body, &job); err != nil {
+		t.Fatalf("decoding %s: %v", got.body, err)
+	}
+	return job
+}
+
+// result waits for the answer to a request that waited for a job, and
+// returns what the job came to.
+func (a servedAgent) result(t *testing.T, answer <-chan agentAnswer) gitActionResult {
+	t.Helper()
+	return jobResult(t, a.job(t, answer))
 }
 
 func TestStoppingAgentWithNothingToWaitFor(t *testing.T) {
@@ -117,7 +168,11 @@ func TestStoppingAgentLetsGitFinish(t *testing.T) {
 	a := serveAgent(t)
 	gitFinishGrace = 10 * time.Second
 
-	status := a.post("/api/git/action", `{"action":"checkout","branch":"feature"}`)
+	// One request starts the job and goes, and another waits for it.
+	if started := a.job(t, a.post("/api/git/jobs", `{"id":"let-finish","action":"checkout","branch":"feature"}`)); started.State != gitJobRunning {
+		t.Fatalf("started: %+v", started)
+	}
+	answer := a.get("/api/git/jobs/let-finish?wait_ms=60000")
 	filterPID(t, started)
 	a.stop()
 	select {
@@ -133,8 +188,8 @@ func TestStoppingAgentLetsGitFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.waitStopped(t)
-	if got := <-status; got != http.StatusOK {
-		t.Fatalf("checkout answered %d", got)
+	if res := a.result(t, answer); res.Outcome != outcomeDone {
+		t.Fatalf("checkout: %+v", res)
 	}
 	if branch := runGit(t, repo, "branch", "--show-current"); branch != "feature" {
 		t.Fatalf("on %s", branch)
@@ -147,19 +202,20 @@ func TestStoppingAgentLetsGitFinish(t *testing.T) {
 // What doesn't finish in time is stopped, and leaves no lock for the next
 // action, once the workspace is back, to fail on.
 func TestStoppingAgentStopsGit(t *testing.T) {
+	const action = "/api/git/jobs?wait_ms=60000"
 	for _, tc := range []struct {
 		name, path string
 		script     string
 		body       func(t *testing.T, repo string) string
 	}{
-		{"an action", "/api/git/action", "sleep 60", func(*testing.T, string) string {
-			return `{"action":"checkout","branch":"feature"}`
+		{"an action", action, "sleep 60", func(*testing.T, string) string {
+			return `{"id":"stopped-action","action":"checkout","branch":"feature"}`
 		}},
-		{"a switch to a project branch", "/api/repo/checkout?branch=feature", "sleep 60", func(t *testing.T, repo string) string {
+		{"a switch to a project branch", "/api/git/jobs/checkout?branch=feature&job=stopped-switch&wait_ms=60000", "sleep 60", func(t *testing.T, repo string) string {
 			return string(bundleFrom(t, repo, "feature"))
 		}},
-		{"one whose filter ignores it", "/api/git/action", "trap '' TERM; while :; do sleep 0.05; done", func(*testing.T, string) string {
-			return `{"action":"checkout","branch":"feature"}`
+		{"one whose filter ignores it", action, "trap '' TERM; while :; do sleep 0.05; done", func(*testing.T, string) string {
+			return `{"id":"stopped-all-the-same","action":"checkout","branch":"feature"}`
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -171,14 +227,15 @@ func TestStoppingAgentStopsGit(t *testing.T) {
 			a := serveAgent(t)
 			gitFinishGrace = 200 * time.Millisecond
 
-			status := a.post(tc.path, body)
+			answer := a.post(tc.path, body)
 			pid := filterPID(t, started)
 			a.stop()
 			if took := a.waitStopped(t); took > 5*time.Second {
 				t.Fatalf("took %v", took)
 			}
-			if got := <-status; got == 0 {
-				t.Fatal("the request got no answer")
+			// The request that waits for the job hears how it ended.
+			if res := a.result(t, answer); res.Outcome != outcomeFailed || res.Reason != reasonWorkspaceStopped || !res.ReloadFiles {
+				t.Fatalf("stopped with the agent: %+v", res)
 			}
 			if exists(filepath.Join(repo, ".git", "index.lock"))() {
 				t.Fatal("left index.lock")

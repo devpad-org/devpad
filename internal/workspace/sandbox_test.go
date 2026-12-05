@@ -51,12 +51,12 @@ func (a *recordingAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case "/api/command":
 		json.NewEncoder(w).Encode(map[string]any{"output": "", "exit_code": 0})
-	case "/api/git/action":
+	case "/api/git/jobs":
 		if gitAction != nil {
 			gitAction(w, r)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"success": true})
+		json.NewEncoder(w).Encode(doneGitJob(map[string]any{"success": true}))
 	case "/api/repo/seed":
 		if onSeed != nil {
 			onSeed()
@@ -66,16 +66,27 @@ func (a *recordingAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("bundle:" + r.URL.Query().Get("branch")))
 	case "/api/repo/fetch-base":
 		json.NewEncoder(w).Encode(map[string]string{"branch": "devpad/" + r.URL.Query().Get("branch"), "sha": "def"})
-	case "/api/repo/checkout":
+	case "/api/git/jobs/checkout":
 		if checkout != nil {
 			checkout(w, r)
 			return
 		}
 		branch := r.URL.Query().Get("branch")
-		json.NewEncoder(w).Encode(map[string]any{"branch": branch, "sha": "local", "upstream": "devpad/" + branch, "upstreamSha": "up", "created": true, "hookError": "hook said"})
+		job := doneGitJob(map[string]any{
+			"success": true, "outcome": "done", "headAfter": "local", "hookError": "hook said",
+			"checkout": map[string]any{"branch": branch, "upstream": "devpad/" + branch, "upstreamSha": "up", "created": true},
+		})
+		job["id"], job["action"] = r.URL.Query().Get("job"), "checkout"
+		json.NewEncoder(w).Encode(job)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// doneGitJob is a git job that has ended with result, as the agent answers
+// with one.
+func doneGitJob(result map[string]any) map[string]any {
+	return map[string]any{"id": "a-git-job", "state": "done", "result": result}
 }
 
 func (a *recordingAgent) paths() []string {

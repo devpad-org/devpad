@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -20,36 +19,14 @@ import (
 	"unicode"
 )
 
+// gitTimeout is how long git gets to read the repo for a request. A git
+// action gets as long as it takes (git_job.go).
 const gitTimeout = 30 * time.Second
-
-// gitLongTimeout is how long an action that reaches a server, or that writes
-// the repo, gets.
-var gitLongTimeout = 5 * time.Minute
 
 const maxGitRequestBody = 1 << 20 // 1 MB
 const gitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o NumberOfPasswordPrompts=0 -o ConnectTimeout=15"
 
 var sshHostAuthenticityRE = regexp.MustCompile(`(?is)The authenticity of host '([^']+)' can't be established\.\s*([A-Za-z0-9_-]+) key fingerprint is ([^\s.]+)`)
-
-// networkActions reach a server, and get gitLongTimeout.
-var networkActions = map[string]bool{
-	"clone":         true,
-	"push":          true,
-	"pull":          true,
-	"fetch":         true,
-	"delete-branch": true,
-}
-
-// gitActionTimeout is how long an action gets. One that reaches a server gets
-// gitLongTimeout, and so does one that writes the repo: a checkout, a merge,
-// a commit or even staging can run hooks and filters, such as Git LFS's, and
-// a rebase replays one commit after another.
-func gitActionTimeout(action string) time.Duration {
-	if networkActions[action] || gitWriteActions[action] {
-		return gitLongTimeout
-	}
-	return gitTimeout
-}
 
 func validateGitRef(name, field string) error {
 	if strings.HasPrefix(name, "-") {
@@ -186,8 +163,9 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 		"operation": op,
 		"blocked":   statusBlocked(repoStateOf(op, files), busy),
 		"busy":      busy,
-		// Says a rebase takes keepPublished, which an older agent would ignore.
-		"keepsPublished": true,
+		// The actions running as jobs, which an agent from before jobs
+		// doesn't list: devpad runs no action on one that doesn't.
+		"jobs": gitJobs.runningJobs(),
 	})
 }
 
@@ -389,8 +367,8 @@ var rescheduledSteps = map[string]bool{
 // Git moves each step to done as it begins it. Where it stops at one, it
 // leaves the step's message, as at a conflict or an edit, or puts it back,
 // and a break or an exec has nothing more to do. Git stopped by a signal, as
-// where devpad stops it at an action's timeout or as the workspace stops, or
-// as ctrl-C does in a terminal, leaves the step done with no message, and
+// where the user stops the action's job or the workspace stops, or as ctrl-C
+// does in a terminal, leaves the step done with no message, and
 // git's own Continue goes on to the next one, leaving out the commit it was
 // replaying. Git removes REBASE_HEAD as it begins each step, and names in it
 // the commit of a step it stops at or puts back, as rescheduleStoppedStep
@@ -1372,6 +1350,13 @@ type gitActionRequest struct {
 	// unmerged are the conflicted paths Stage all and Unstage all leave
 	// out, filled in from the repo's state, never from the request.
 	unmerged []string
+	// job is the job running the action.
+	job string
+	// bundle and checkout are a switch to a project branch's: the bundle of
+	// the branch devpad sent, and what the switch brought in, filled in as
+	// it goes.
+	bundle   string
+	checkout *projectCheckout
 }
 
 type sshHostKeyPrompt struct {
@@ -1381,7 +1366,8 @@ type sshHostKeyPrompt struct {
 	RawOutput   string `json:"rawOutput,omitempty"`
 }
 
-// gitActionError is a validation error that should be returned as a 400 response.
+// gitActionError says an action's request names too little to run it, which
+// refuses the action in these words.
 type gitActionError struct {
 	msg string
 }
@@ -1389,7 +1375,7 @@ type gitActionError struct {
 func (e *gitActionError) Error() string { return e.msg }
 
 // gitActionFunc executes a single git action and returns its output.
-// Returning a *gitActionError signals a 400 (bad request) to the handler.
+// Returning a *gitActionError refuses the action.
 type gitActionFunc func(ctx context.Context, req gitActionRequest) (string, error)
 
 // gitActions maps action names to their handler functions.
@@ -1419,39 +1405,6 @@ var gitActions = map[string]gitActionFunc{
 	"remote-remove":       actionRemoteRemove,
 	"remote-rename":       actionRemoteRename,
 	"remote-set-url":      actionRemoteSetURL,
-}
-
-func handleGitAction(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxGitRequestBody)
-
-	var req gitActionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	if err := validateGitActionInputs(req); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	fn, ok := gitActions[req.Action]
-	if !ok {
-		writeErr(w, http.StatusBadRequest, "unknown action: "+req.Action)
-		return
-	}
-
-	res, err := runGitAction(r.Context(), req, fn)
-	if err != nil {
-		var actionErr *gitActionError
-		if errors.As(err, &actionErr) {
-			writeErr(w, http.StatusBadRequest, actionErr.msg)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
 }
 
 // validateGitActionInputs performs shared input sanitization to prevent flag injection
