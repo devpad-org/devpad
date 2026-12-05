@@ -3,6 +3,7 @@ import DocLink from '@/components/DocLink.vue'
 import { ref, onMounted, onUnmounted } from 'vue'
 import { aiApi, type AIModel, type BuiltInAgentDefaults } from '@/api/ai'
 import { useAiModelStore } from '@/stores/aiModels'
+import { useToastStore } from '@/stores/toasts'
 import { thinkingEffortLabel } from '@/utils/aiModels'
 import SelectMenu, { type SelectMenuOption } from '@/components/SelectMenu.vue'
 import { useAllAIModels } from './useAllAIModels'
@@ -11,6 +12,7 @@ import { useAllAIModels } from './useAllAIModels'
 const { models } = useAllAIModels()
 
 const aiModelStore = useAiModelStore()
+const toasts = useToastStore()
 
 const agents = ref<BuiltInAgentDefaults[]>([])
 const forms = ref<Record<string, { model: string; effort: string }>>({})
@@ -18,7 +20,7 @@ const forms = ref<Record<string, { model: string; effort: string }>>({})
 const savedSummary = ref('')
 const summaryModel = ref('')
 const loading = ref(true)
-const error = ref('')
+const loadError = ref('')
 
 onMounted(async () => {
   try {
@@ -28,7 +30,7 @@ onMounted(async () => {
     savedSummary.value = summary.model
     summaryModel.value = summary.model
   } catch {
-    error.value = 'Failed to load default models'
+    loadError.value = 'Failed to load default models'
   } finally {
     loading.value = false
   }
@@ -73,27 +75,29 @@ function missingKey(model: string): boolean {
 
 // Each card (an agent ID, or 'summary') saves as soon as one of its menus
 // changes. Its saves run one at a time, and a change made while one is in
-// flight is sent when it returns, so the last choice is the one kept.
-type SaveStatus = { state: 'saving' } | { state: 'saved' } | { state: 'error'; message: string }
-const status = ref<Record<string, SaveStatus>>({})
+// flight is sent when it returns, so the last choice is the one kept. The
+// card says it is saving and that it saved in a slot kept for it; a save
+// that failed is undone, and a toast says why.
+type SaveState = 'saving' | 'saved'
+const status = ref<Record<string, SaveState>>({})
 const saves: Record<string, { running: boolean; again: boolean; clear?: ReturnType<typeof setTimeout> }> = {}
 
 const SAVED_SHOWN_MS = 2000
 
 function statusLabel(id: string): string {
-  const state = status.value[id]?.state
+  const state = status.value[id]
   return state === 'saving' ? 'Saving...' : state === 'saved' ? 'Saved' : ''
 }
 
-function saveError(id: string): string {
-  const s = status.value[id]
-  return s?.state === 'error' ? s.message : ''
+// The key of the toast that says why a card's choice wasn't saved.
+function toastKey(id: string): string {
+  return `settings-ai-default-${id}`
 }
 
 // save sends the card's current choice and records what the server kept;
 // settle then puts that back in the card's menus, so a choice that failed
-// to save is undone.
-async function autosave(id: string, save: () => Promise<void>, settle: () => void) {
+// to save is undone. name is the card's, for the toast.
+async function autosave(id: string, name: string, save: () => Promise<void>, settle: () => void) {
   const card = (saves[id] ??= { running: false, again: false })
   clearTimeout(card.clear)
   if (card.running) {
@@ -101,7 +105,8 @@ async function autosave(id: string, save: () => Promise<void>, settle: () => voi
     return
   }
   card.running = true
-  status.value[id] = { state: 'saving' }
+  status.value[id] = 'saving'
+  toasts.dismissKey(toastKey(id))
   let failure: unknown = null
   do {
     card.again = false
@@ -115,13 +120,12 @@ async function autosave(id: string, save: () => Promise<void>, settle: () => voi
   card.running = false
   settle()
   if (failure) {
-    status.value[id] = {
-      state: 'error',
-      message: `Not saved: ${failure instanceof Error ? failure.message : 'the server did not answer'}`,
-    }
+    delete status.value[id]
+    const reason = failure instanceof Error ? failure.message : 'the server did not answer'
+    toasts.show({ tone: 'error', text: `Couldn't save the default for ${name}: ${reason}`, key: toastKey(id) })
     return
   }
-  status.value[id] = { state: 'saved' }
+  status.value[id] = 'saved'
   card.clear = setTimeout(() => delete status.value[id], SAVED_SHOWN_MS)
   // Pickers in this browser read the defaults from the models store.
   void aiModelStore.fetchModels()
@@ -130,6 +134,7 @@ async function autosave(id: string, save: () => Promise<void>, settle: () => voi
 function saveAgent(agentId: string) {
   void autosave(
     agentId,
+    agents.value.find((a) => a.agentId === agentId)?.name ?? 'Default model',
     async () => {
       const form = forms.value[agentId]
       if (!form) return
@@ -163,6 +168,7 @@ function setSummaryModel(model: string) {
   summaryModel.value = model
   void autosave(
     'summary',
+    'File summaries',
     async () => {
       savedSummary.value = (await aiApi.setSummaryModel(summaryModel.value)).model
     },
@@ -187,7 +193,7 @@ onUnmounted(() => {
       </p>
     </header>
 
-    <div v-if="error" class="alert alert-error">{{ error }}</div>
+    <div v-if="loadError" class="alert alert-error">{{ loadError }}</div>
 
     <div v-if="loading" class="loading-state">Loading agents...</div>
 
@@ -196,7 +202,7 @@ onUnmounted(() => {
         <div class="card-header">
           <span class="card-name">{{ agent.name }}</span>
           <span class="card-state">
-            <span class="save-status" :class="status[agent.agentId]?.state" role="status">
+            <span class="save-status" :class="status[agent.agentId]" role="status">
               {{ statusLabel(agent.agentId) }}
             </span>
             <span v-if="agent.model" class="badge active">Custom</span>
@@ -232,7 +238,6 @@ onUnmounted(() => {
           <p v-if="missingKey(forms[agent.agentId].model)" class="card-hint">
             You have no key for this model's provider, so the default is skipped until you add one.
           </p>
-          <p v-if="saveError(agent.agentId)" class="save-error" role="alert">{{ saveError(agent.agentId) }}</p>
         </template>
       </div>
 
@@ -240,7 +245,7 @@ onUnmounted(() => {
         <div class="card-header">
           <span class="card-name">File summaries</span>
           <span class="card-state">
-            <span class="save-status" :class="status.summary?.state" role="status">{{ statusLabel('summary') }}</span>
+            <span class="save-status" :class="status.summary" role="status">{{ statusLabel('summary') }}</span>
             <span v-if="savedSummary" class="badge active">Custom</span>
             <span v-else class="badge">Automatic</span>
           </span>
@@ -265,7 +270,6 @@ onUnmounted(() => {
         <p v-if="missingKey(summaryModel)" class="card-hint">
           You have no key for this model's provider, so summaries use the cheapest model you have a key for.
         </p>
-        <p v-if="saveError('summary')" class="save-error" role="alert">{{ saveError('summary') }}</p>
       </div>
     </div>
   </div>
@@ -297,14 +301,8 @@ onUnmounted(() => {
   color: var(--success);
 }
 
-.card-hint,
-.save-error {
+.card-hint {
   margin: var(--space-3) 0 0;
   line-height: 1.5;
-}
-
-.save-error {
-  font-size: 0.8rem;
-  color: var(--error);
 }
 </style>

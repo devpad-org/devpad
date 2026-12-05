@@ -2,11 +2,16 @@
 import DocLink from '@/components/DocLink.vue'
 import { ref, onMounted } from 'vue'
 import { settingsApi } from '@/api/settings'
+import { useToastStore } from '@/stores/toasts'
+
+// The key of the toast that says what generating or copying the key did.
+const TOAST_KEY = 'settings-ssh-key'
+
+const toasts = useToastStore()
 
 const loading = ref(true)
 const publicKey = ref('')
-const error = ref('')
-const success = ref('')
+const loadError = ref('')
 const submitting = ref(false)
 const showRegenerateConfirm = ref(false)
 const copied = ref(false)
@@ -15,23 +20,23 @@ onMounted(async () => {
   try {
     publicKey.value = (await settingsApi.getSSHKey()).publicKey
   } catch {
-    error.value = 'Failed to load SSH key'
+    loadError.value = 'Failed to load SSH key'
   } finally {
     loading.value = false
   }
 })
 
 async function generate() {
-  error.value = ''
-  success.value = ''
+  toasts.dismissKey(TOAST_KEY)
   submitting.value = true
   try {
     const regenerating = showRegenerateConfirm.value
     publicKey.value = (await settingsApi.generateSSHKey()).publicKey
-    success.value = regenerating ? 'SSH key regenerated successfully' : 'SSH key generated successfully'
+    toasts.show({ tone: 'success', text: regenerating ? 'SSH key regenerated' : 'SSH key generated', key: TOAST_KEY })
     showRegenerateConfirm.value = false
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to generate SSH key'
+    const reason = e instanceof Error && e.message ? e.message : 'the server did not answer'
+    toasts.show({ tone: 'error', text: `Couldn't generate the SSH key: ${reason}`, key: TOAST_KEY })
   } finally {
     submitting.value = false
   }
@@ -45,13 +50,12 @@ async function copy() {
       copied.value = false
     }, 2000)
   } catch {
-    error.value = 'Failed to copy to clipboard'
+    toasts.show({ tone: 'error', text: 'Failed to copy to clipboard', key: TOAST_KEY })
   }
 }
 
 function openRegenerateConfirm() {
-  error.value = ''
-  success.value = ''
+  toasts.dismissKey(TOAST_KEY)
   showRegenerateConfirm.value = true
 }
 </script>
@@ -70,8 +74,7 @@ function openRegenerateConfirm() {
       your Git provider's SSH key settings.
     </p>
 
-    <div v-if="error" class="alert alert-error">{{ error }}</div>
-    <div v-if="success" class="alert alert-success">{{ success }}</div>
+    <div v-if="loadError" class="alert alert-error">{{ loadError }}</div>
 
     <div v-if="loading" class="loading-state">Loading SSH key...</div>
 
@@ -80,11 +83,13 @@ function openRegenerateConfirm() {
         Regenerating your SSH key will invalidate the current key. You will need to update your public key in any Git
         hosting services where it is configured. Existing workspaces will receive the new key on their next start.
       </p>
-      <div class="card-buttons">
-        <button class="btn-secondary" @click="showRegenerateConfirm = false">Cancel</button>
-        <button class="btn-danger" :disabled="submitting" @click="generate">
-          {{ submitting ? 'Regenerating...' : 'Regenerate SSH key' }}
-        </button>
+      <div class="card-actions">
+        <div class="card-buttons">
+          <button class="btn-secondary" @click="showRegenerateConfirm = false">Cancel</button>
+          <button class="btn-danger" :disabled="submitting" @click="generate">
+            {{ submitting ? 'Regenerating...' : 'Regenerate SSH key' }}
+          </button>
+        </div>
       </div>
     </div>
 
