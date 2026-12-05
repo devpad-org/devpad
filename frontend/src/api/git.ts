@@ -52,7 +52,7 @@ export interface GitJob {
 }
 
 
-// The actions POST /git/action takes.
+// The actions a git job runs (POST /git/jobs).
 export type GitAction =
   | 'stage'
   | 'unstage'

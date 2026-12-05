@@ -238,6 +238,25 @@ func TestRepoCheckoutRejections(t *testing.T) {
 	}
 }
 
+// A switch to a project branch is a checkout, so it is refused as one is
+// while a merge is stopped, before anything of the bundle is fetched.
+func TestRepoCheckoutRefusedDuringAMerge(t *testing.T) {
+	bundle := bundleFrom(t, initCanonical(t), "main")
+	work := conflictingRepo(t)
+	doGitAction(t, `{"action":"merge","branch":"main"}`)
+
+	result := checkoutFrom(t, work, "main", bundle)
+	if result.Outcome != outcomeRefused || result.Reason != reasonOperationInProgress || result.ReloadFiles {
+		t.Fatalf("a switch during a merge: %+v", result)
+	}
+	if got := runGit(t, work, "branch", "--show-current"); got != "feature" {
+		t.Fatalf("on %q", got)
+	}
+	if got := runGit(t, work, "for-each-ref", "refs/remotes/devpad"); got != "" {
+		t.Fatalf("fetched %s", got)
+	}
+}
+
 // checkoutFrom switches work to branch from a bundle that may not hold it.
 func checkoutFrom(t *testing.T, work, branch string, bundle []byte) gitActionResult {
 	t.Helper()

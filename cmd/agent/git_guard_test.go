@@ -1039,7 +1039,10 @@ func TestStoppedRebaseRefusesBranchActions(t *testing.T) {
 	}
 }
 
-func TestRepoCheckoutRefusedWhileTheRepoIsHeld(t *testing.T) {
+// A repo route under gitWriteRoute is refused where the repo's state blocks
+// the action it is named for: here a checkout's name on a route of the
+// test's own, since none of devpad's is named for an action a merge blocks.
+func TestRepoRouteRefusedWhileTheRepoIsHeld(t *testing.T) {
 	called := false
 	route := gitWriteRoute("checkout", func(w http.ResponseWriter, r *http.Request) {
 		called = true
@@ -1049,7 +1052,7 @@ func TestRepoCheckoutRefusedWhileTheRepoIsHeld(t *testing.T) {
 	// tells the host whether it is worth trying again.
 	post := func() (int, string) {
 		rec := httptest.NewRecorder()
-		route(rec, httptest.NewRequest(http.MethodPost, "/api/repo/checkout?branch=main", nil))
+		route(rec, httptest.NewRequest(http.MethodPost, "/api/repo/held", nil))
 		var refused struct{ Reason string }
 		_ = json.Unmarshal(rec.Body.Bytes(), &refused)
 		return rec.Code, refused.Reason
@@ -1058,7 +1061,7 @@ func TestRepoCheckoutRefusedWhileTheRepoIsHeld(t *testing.T) {
 	conflictingRepo(t)
 	doGitAction(t, `{"action":"merge","branch":"main"}`)
 	if code, reason := post(); code != http.StatusConflict || reason != reasonOperationInProgress || called {
-		t.Fatalf("checkout during a merge: %d %s, called %v", code, reason, called)
+		t.Fatalf("a route during a merge: %d %s, called %v", code, reason, called)
 	}
 	doGitAction(t, `{"action":"merge-abort"}`)
 

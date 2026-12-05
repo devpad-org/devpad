@@ -441,7 +441,8 @@ func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
 
 // gitWriteRoute runs a repo route that writes the workspace repo's HEAD,
 // index or work tree under the same lock and guard as the git actions,
-// such as switching to a project branch, refusing it with 409 otherwise.
+// such as seeding it, refusing it with 409 otherwise. A switch to a project
+// branch is not one of these: it is a git action, run as a job.
 // A refusal carries its reason, so the host can tell busy, which is worth
 // trying again, from the route's own 409s, which are not.
 func gitWriteRoute(action string, h http.HandlerFunc) http.HandlerFunc {
