@@ -11,6 +11,8 @@ import type { ITheme } from '@xterm/xterm'
 // chosen by. The server keeps the same list (settings.Themes); a Go test and
 // `npm run check-themes` fail when the three disagree.
 export const THEMES = [
+  { id: 'firefly-dark', label: 'Firefly Dark', description: "Devpad's own: a deep forest at dusk, lit by fireflies." },
+  { id: 'firefly-light', label: 'Firefly Light', description: 'The same forest by morning, in pine ink and evergreen.' },
   { id: 'gruvbox-dark', label: 'Gruvbox Dark', description: 'Warm, retro and easy on the eyes.' },
   { id: 'gruvbox-light', label: 'Gruvbox Light', description: 'The same warm palette on cream paper.' },
   { id: 'modern-dark', label: 'Modern Dark', description: 'Cool, neutral surfaces with a blue accent. The default.' },
