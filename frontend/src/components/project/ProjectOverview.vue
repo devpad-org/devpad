@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import type { ProjectInput } from '@/api/projects'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useProjectStore } from '@/stores/projects'
+import { useToastStore } from '@/stores/toasts'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import DocLink from '@/components/DocLink.vue'
 import ConversionNotice from './ConversionNotice.vue'
@@ -16,6 +17,9 @@ import ProjectServices from './ProjectServices.vue'
 import ProjectSetup from './ProjectSetup.vue'
 import StatusBadge from './StatusBadge.vue'
 import { TASK_STATUS } from './taskStatus'
+
+// The key of the toast that says what couldn't be done from this page.
+const TOAST_KEY = 'project'
 
 // The project's details and settings, on a surface of their own: what it is,
 // how its work stands, its protected branches, and how each new workspace is
@@ -35,13 +39,13 @@ const emit = defineEmits<{
 const router = useRouter()
 const store = useActiveProjectStore()
 const projects = useProjectStore()
+const toasts = useToastStore()
 
 const showEdit = ref(false)
 const savingProject = ref(false)
 const editError = ref('')
 const showDelete = ref(false)
 const deleting = ref(false)
-const actionError = ref('')
 
 const openTasks = computed(() => store.tasks.filter((t) => TASK_STATUS[t.status].step < 3))
 const working = computed(() => store.tasks.filter((t) => t.status === 'in_progress' || t.status === 'queued').length)
@@ -98,7 +102,7 @@ async function deleteProject() {
     await projects.deleteProject(store.projectId)
     router.push({ name: 'home' })
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : 'Failed to delete project'
+    toasts.show({ tone: 'error', text: e instanceof Error ? e.message : 'Failed to delete project', key: TOAST_KEY })
     showDelete.value = false
   } finally {
     deleting.value = false
@@ -106,11 +110,11 @@ async function deleteProject() {
 }
 
 async function dismissConversion() {
-  actionError.value = ''
+  toasts.dismissKey(TOAST_KEY)
   try {
     await store.dismissConversion()
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : 'Failed to dismiss'
+    toasts.show({ tone: 'error', text: e instanceof Error ? e.message : 'Failed to dismiss', key: TOAST_KEY })
   }
 }
 </script>
@@ -148,7 +152,6 @@ async function dismissConversion() {
         <p v-if="store.project.status === 'creating'" class="notice notice-warning page-notice">Setting up the project repository...</p>
         <p v-if="store.project.status === 'error'" class="notice notice-error page-notice">{{ store.project.error || 'The project failed to set up.' }}</p>
         <p v-if="store.loadError" class="notice notice-error page-notice">{{ store.loadError }}</p>
-        <p v-if="actionError" class="notice notice-error page-notice">{{ actionError }}</p>
 
         <div v-if="store.conversion" class="conversion-box">
           <ConversionNotice :conversion="store.conversion" @dismiss="dismissConversion" />

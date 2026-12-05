@@ -1,14 +1,30 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { projectApi, type ConversionNotice, type GitPushEvent, type Project, type RepoBranch, type Sandbox } from '@/api/projects'
-
-// A push notice, keyed by devpad's epoch and the push's sequence number.
-export type GitPushNotice = GitPushEvent & { key: string }
 import { taskApi, type Task } from '@/api/tasks'
 import { mergeRequestApi, type MergeRequest } from '@/api/mergeRequests'
 import { MAX_LATEST_SUBJECTS, pipelineApi, type BranchPipelineStanding, type Pipeline } from '@/api/pipelines'
+import { useToastStore, type ToastInput } from '@/stores/toasts'
 
 const POLL_INTERVAL_MS = 4000
+// How long the toast of a `git push devpad` shows. One that was refused goes
+// by itself too: whoever pushed, in a terminal or the assistant, was told
+// why there.
+const PUSH_SHOWN_MS = 8000
+const PUSH_REFUSED_SHOWN_MS = 15000
+
+// The toast for a `git push devpad`, so a push the IDE assistant made is as
+// visible as one made with the Publish button. Its key is devpad's epoch and
+// the push's sequence number, so a push told twice shows once.
+function pushToast(event: GitPushEvent, epoch: string): ToastInput {
+  const key = `git-push:${epoch}:${event.seq}`
+  if (event.ok) {
+    const sha = event.sha ? ` (${event.sha.slice(0, 7)})` : ''
+    return { tone: 'success', text: `Published ${event.branch} to the project with git push devpad${sha}`, key, duration: PUSH_SHOWN_MS }
+  }
+  const why = event.error ? `: ${event.error}` : ''
+  return { tone: 'error', text: `Refused git push of ${event.branch}${why}`, key, duration: PUSH_REFUSED_SHOWN_MS }
+}
 
 // What keeps a branch from being deleted, as devpad refuses it: a sandbox
 // owning it, an open merge request from it, or a task not yet merged or
@@ -18,6 +34,7 @@ export type BranchHolder = { kind: 'sandbox' } | { kind: 'mergeRequest'; id: num
 // The project open in the IDE shell: its tasks, merge requests and agent
 // sandboxes, polled while the shell is mounted.
 export const useActiveProjectStore = defineStore('activeProject', () => {
+  const toasts = useToastStore()
   const projectId = ref<number | null>(null)
   const project = ref<Project | null>(null)
   const tasks = ref<Task[]>([])
@@ -39,9 +56,9 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
   // What converting a workspace into this project did, until dismissed.
   const conversion = ref<ConversionNotice | null>(null)
   let conversionLoaded = false
-  // Pushes made with `git push devpad` since the shell opened, until shown
-  // and dismissed. Each is keyed by devpad's epoch and its sequence number.
-  const gitPushes = ref<GitPushNotice[]>([])
+  // The toasts of pushes made with `git push devpad` since the shell opened,
+  // taken down when it moves to another project.
+  let pushToasts: number[] = []
   let gitActivitySeq: number | null = null
   let gitActivityEpoch: string | null = null
   // Many panels call refresh; only one activity request runs at a time, so
@@ -172,14 +189,8 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
       if (gen !== generation) return
       const restarted = gitActivityEpoch !== null && res.epoch !== gitActivityEpoch
       if (gitActivitySeq !== null && res.events.length > 0) {
-        const known = new Set(gitPushes.value.map((e) => e.key))
-        const fresh = res.events
-          .map((e) => ({ ...e, key: `${res.epoch}:${e.seq}` }))
-          .filter((e) => !known.has(e.key))
-        if (fresh.length > 0) {
-          gitPushes.value = [...gitPushes.value, ...fresh]
-          if (fresh.some((e) => e.ok) && branches.value.length > 0) void refreshBranches()
-        }
+        for (const event of res.events) pushToasts.push(toasts.show(pushToast(event, res.epoch)))
+        if (res.events.some((e) => e.ok) && branches.value.length > 0) void refreshBranches()
       }
       // The cursor only moves forward, except across a devpad restart,
       // where the sequence starts again.
@@ -190,10 +201,6 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
     } finally {
       gitActivityLoading = false
     }
-  }
-
-  function dismissGitPush(key: string) {
-    gitPushes.value = gitPushes.value.filter((e) => e.key !== key)
   }
 
   async function refreshBranches() {
@@ -232,7 +239,8 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
     selectedMergeRequestId.value = null
     conversion.value = null
     conversionLoaded = false
-    gitPushes.value = []
+    for (const id of pushToasts) toasts.dismiss(id)
+    pushToasts = []
     gitActivitySeq = null
     gitActivityEpoch = null
   }
@@ -291,7 +299,6 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
     selectedTaskId,
     selectedMergeRequestId,
     conversion,
-    gitPushes,
     ready,
     selectedTask,
     openMergeRequests,
@@ -310,7 +317,6 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
     close,
     setProject,
     dismissConversion,
-    dismissGitPush,
     upsertTask,
     removeTask,
   }

@@ -2,10 +2,15 @@
 import { inject, ref, watch } from 'vue'
 import { projectApi, type Sandbox } from '@/api/projects'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useToastStore } from '@/stores/toasts'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import StatusBadge from './StatusBadge.vue'
 import { branchActionError } from './branchErrors'
 import { confirmDiscardKey } from '@/components/ide/ideShell'
+import { agentCheckoutNotice } from '@/utils/gitResult'
+
+// The key of the toast that says why a sandbox couldn't start.
+const TOAST_KEY = 'project-agents'
 
 // The agents' sandboxes in the IDE side bar. Each can be opened to debug the
 // agent, or its branch checked out in the project workspace.
@@ -20,10 +25,9 @@ const emit = defineEmits<{ 'checked-out': [branch: string] }>()
 
 const store = useActiveProjectStore()
 const git = useWorkspaceGitStore()
+const toasts = useToastStore()
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 const busy = ref<number | null>(null)
-const error = ref('')
-const notice = ref('')
 
 // An agent's branch reaches the project once its work is collected, so a
 // sandbox on its first round has nothing to check out yet.
@@ -51,13 +55,12 @@ watch(() => [props.active, store.tasks.map((t) => `${t.id}:${t.status}:${t.headS
 async function start(sandbox: Sandbox) {
   if (store.projectId === null) return
   busy.value = sandbox.id
-  error.value = ''
-  notice.value = ''
+  toasts.dismissKey(TOAST_KEY)
   try {
     await projectApi.startSandbox(store.projectId, sandbox.id)
     await store.refresh()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to start sandbox'
+    toasts.show({ tone: 'error', text: e instanceof Error ? e.message : 'Failed to start sandbox', key: TOAST_KEY })
   } finally {
     busy.value = null
   }
@@ -67,18 +70,12 @@ async function checkout(sandbox: Sandbox) {
   if (store.projectId === null || !props.workspaceLive) return
   if (!(await confirmDiscard('Checking out this branch reloads your open files from it, so their unsaved changes will be lost.'))) return
   busy.value = sandbox.id
-  error.value = ''
-  notice.value = ''
   try {
     const res = await git.checkoutProjectBranch(store.projectId, sandbox.branch, 'agent-checkout')
-    notice.value = res.created
-      ? `Checked out ${res.branch}.`
-      : res.sha === res.upstreamSha
-        ? `Switched to ${res.branch}.`
-        : `Switched to ${res.branch}. Your copy differs from the agent's; merge ${res.upstream} to pick up its latest work.`
+    git.notify(agentCheckoutNotice(res))
     emit('checked-out', res.branch)
   } catch (e) {
-    error.value = branchActionError(e, 'Failed to check out the branch')
+    git.notify({ tone: 'error', text: branchActionError(e, 'Failed to check out the branch') })
   } finally {
     busy.value = null
   }
@@ -103,9 +100,6 @@ async function checkout(sandbox: Sandbox) {
         {{ store.activeSandboxes }} / {{ store.project.maxSandboxes }}
       </span>
     </div>
-
-    <p v-if="error" class="notice notice-error side-notice">{{ error }}</p>
-    <p v-if="notice" class="notice notice-success side-notice">{{ notice }}</p>
 
     <div class="side-body">
       <div class="side-section">

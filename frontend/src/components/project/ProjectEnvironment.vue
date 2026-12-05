@@ -2,11 +2,15 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { projectApi, type ProjectEnvironment } from '@/api/projects'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useToastStore } from '@/stores/toasts'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import ProjectCard from './ProjectCard.vue'
 import type { CardStatus } from './card'
 
 const POLL_INTERVAL_MS = 3000
+// The key of the toast that says what a build or a rebuild asked for here
+// did.
+const TOAST_KEY = 'project-environment'
 
 // How the project's environment build stands, and a way to move the project
 // workspace onto it.
@@ -19,12 +23,14 @@ const props = defineProps<{
 const emit = defineEmits<{ edit: [] }>()
 
 const store = useActiveProjectStore()
+const toasts = useToastStore()
 
 const env = ref<ProjectEnvironment | null>(null)
 const loaded = ref(false)
 const busy = ref<'' | 'build' | 'rebuild'>('')
+// Why the environment couldn't be read. What Build again or a rebuild did,
+// or couldn't, is said in a toast.
 const error = ref('')
-const notice = ref('')
 const showLog = ref(false)
 const confirmRebuild = ref(false)
 
@@ -80,14 +86,13 @@ async function buildAgain() {
   const id = store.projectId
   if (id === null) return
   busy.value = 'build'
-  error.value = ''
-  notice.value = ''
+  toasts.dismissKey(TOAST_KEY)
   try {
     const res = await projectApi.buildEnvironment(id)
     seq++
     env.value = res.environment
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to start the build'
+    toasts.show({ tone: 'error', text: e instanceof Error ? e.message : 'Failed to start the build', key: TOAST_KEY })
   } finally {
     busy.value = ''
   }
@@ -97,16 +102,15 @@ async function rebuildWorkspace() {
   const id = store.projectId
   if (id === null) return
   busy.value = 'rebuild'
-  error.value = ''
-  notice.value = ''
+  toasts.dismissKey(TOAST_KEY)
   try {
     await projectApi.rebuildWorkspace(id)
     confirmRebuild.value = false
-    notice.value = 'The workspace was rebuilt.'
+    toasts.show({ tone: 'success', text: 'The workspace was rebuilt.', key: TOAST_KEY })
     await load()
   } catch (e) {
     confirmRebuild.value = false
-    error.value = e instanceof Error ? e.message : 'Failed to rebuild the workspace'
+    toasts.show({ tone: 'error', text: e instanceof Error ? e.message : 'Failed to rebuild the workspace', key: TOAST_KEY })
   } finally {
     busy.value = ''
   }
@@ -166,7 +170,6 @@ onUnmounted(() => {
 
     <pre v-if="showLog && env?.build?.log" class="card-code card-log">{{ env.build.log }}</pre>
     <p v-if="error" class="notice notice-error card-message">{{ error }}</p>
-    <p v-if="notice" class="notice notice-success card-message">{{ notice }}</p>
 
     <template #actions>
       <button

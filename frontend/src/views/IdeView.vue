@@ -20,7 +20,6 @@ import WorkspaceProcessesPanel from '@/components/ide/WorkspaceProcessesPanel.vu
 import ServiceCatalogPanel from '@/components/ide/ServiceCatalogPanel.vue'
 import WorkspaceServicesPanel from '@/components/ide/WorkspaceServicesPanel.vue'
 import WorkspaceGate, { type WorkspaceGateState } from '@/components/ide/WorkspaceGate.vue'
-import GitPushToasts from '@/components/project/GitPushToasts.vue'
 import ProjectAgentsPanel from '@/components/project/ProjectAgentsPanel.vue'
 import ProjectInboxPanel from '@/components/project/ProjectInboxPanel.vue'
 import InboxPopover from '@/components/inbox/InboxPopover.vue'
@@ -1765,7 +1764,6 @@ const backLabel = computed(() => {
       @changed="taskChanged"
       @deleted="taskDeleted"
     />
-    <GitPushToasts v-if="isProjectMode" />
     <GitSshHostKeyModal
       :show="git.hostKey !== null"
       :host-key="git.hostKey"
@@ -2493,7 +2491,7 @@ const backLabel = computed(() => {
   left: 0;
   right: 0;
   bottom: var(--mobile-activity-bar-height);
-  /* Above the git push notices (900), below dialogs (1000). */
+  /* Below dialogs (1000). */
   z-index: 950;
   display: flex;
   flex-direction: column;

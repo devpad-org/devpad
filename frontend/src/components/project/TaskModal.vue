@@ -17,6 +17,7 @@ import TaskComments from './TaskComments.vue'
 import TaskLinks from './TaskLinks.vue'
 import { TASK_STAGES, TASK_STATUS } from './taskStatus'
 import { formatUsd } from '@/utils/cost'
+import { agentCheckoutNotice } from '@/utils/gitResult'
 import { fullTime, timeAgo } from '@/utils/time'
 
 const props = defineProps<{
@@ -62,14 +63,12 @@ const projectStore = useActiveProjectStore()
 const git = useWorkspaceGitStore()
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 const checkingOut = ref(false)
-const checkoutNotice = ref('')
 
 // The agent's branch reaches the project when a round of its work is
 // collected, so it can only be checked out after that.
 const branchPublished = computed(() => !!props.task?.branch && projectStore.branchNames.has(props.task.branch))
 
 watch(() => props.task?.id, (id) => {
-  checkoutNotice.value = ''
   if (id !== undefined) {
     projectStore.refreshBranches().catch(() => {
       // Keep the last known branches; checking out reports a missing one.
@@ -82,18 +81,12 @@ async function checkoutBranch() {
   if (!branch || !props.workspaceLive || checkingOut.value) return
   if (!(await confirmDiscard('Checking out this branch reloads your open files from it, so their unsaved changes will be lost.'))) return
   checkingOut.value = true
-  error.value = ''
-  checkoutNotice.value = ''
   try {
     const res = await git.checkoutProjectBranch(props.projectId, branch, 'task-checkout')
-    checkoutNotice.value = res.created
-      ? `Checked out ${res.branch} in your workspace.`
-      : res.sha === res.upstreamSha
-        ? `Switched your workspace to ${res.branch}.`
-        : `Switched to ${res.branch}. Your copy differs from the agent's; merge ${res.upstream} to pick up its latest work.`
+    git.notify(agentCheckoutNotice(res))
     emit('checked-out', res.branch)
   } catch (e) {
-    error.value = branchActionError(e, 'Failed to check out the branch')
+    git.notify({ tone: 'error', text: branchActionError(e, 'Failed to check out the branch') })
   } finally {
     checkingOut.value = false
   }
@@ -651,7 +644,6 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                   </span>
                   <MrIcon name="chevron-right" :size="13" class="link-go" />
                 </button>
-                <p v-if="checkoutNotice" class="checkout-notice">{{ checkoutNotice }}</p>
                 <RouterLink v-if="task.workspaceId" class="link-row" :to="{ name: 'ide', params: { id: task.workspaceId } }">
                   <span class="link-icon"><MrIcon name="terminal" :size="13" /></span>
                   <span class="link-text">
@@ -1128,12 +1120,6 @@ button.link-row {
 button.link-row:disabled {
   opacity: 0.55;
   cursor: not-allowed;
-}
-
-.checkout-notice {
-  margin: 2px var(--space-2) 4px;
-  font-size: 0.75rem;
-  color: var(--text-secondary);
 }
 
 .link-row:hover {

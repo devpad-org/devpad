@@ -43,6 +43,14 @@ If you have workspaces from before projects, they're listed under **Workspaces t
 
 The inbox icon in the header (and in the IDE's title bar) counts the agents waiting for you, across all your projects: an agent that wants your approval to run a command or start another agent, or that has asked you a question. Open it to approve, deny or answer each one right there, or to jump to its chat, task or merge request. See [Approvals](/docs/tasks#approvals).
 
+## Notices {#notices}
+
+When something you did has a result to report, such as a commit, a push, a merge or a sync, devpad says what happened in a notice at the bottom right of the window. Notices sit over the page rather than in it, so nothing you're about to click moves when one comes or goes.
+
+A notice that something worked goes by itself after a few seconds; it waits while your pointer is on it, and while the tab is in the background. A notice that something failed stays until you dismiss it, and one for a git action shows what git printed under **Details**. Each part of devpad shows only its latest notice, so a second result from Source Control takes the place of the first.
+
+What is still true stays in the page: a rebase stopped part-way, a page that couldn't load, or why a form couldn't be saved, beside its button.
+
 ## Getting help in the IDE {#help}
 
 The small **?** links throughout devpad open the page of these docs that explains what's beside them, in a new tab so you don't lose your place. You can also ask the assistant in a project's **AI** panel how devpad works: it reads these same pages.

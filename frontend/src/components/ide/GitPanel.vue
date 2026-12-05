@@ -22,7 +22,8 @@ import { ideShellKey } from './ideShell'
 // The Source Control side bar: the current branch, how it stands against the
 // project in a project workspace, and the working tree's changes with the
 // box to commit them. A commit picked in the Git Graph shows its files here.
-// Its git status, actions and notices are the workspace git store's.
+// Its git status and actions are the workspace git store's, which says what
+// each action did as a toast.
 const props = withDefaults(defineProps<{
   workspaceId: number
   selectedCommit: GitCommit | null
@@ -55,7 +56,6 @@ const git = useWorkspaceGitStore()
 const status = computed(() => git.status)
 const loading = computed(() => git.loading)
 const error = computed(() => git.error)
-const notice = computed(() => git.notice)
 
 const commitMsg = ref('')
 const picker = ref<InstanceType<typeof GitBranchPicker> | null>(null)
@@ -372,10 +372,6 @@ watch(
           {{ cloning ? 'Cloning…' : 'Clone' }}
         </button>
       </form>
-      <div v-if="notice" class="git-notice" :class="`git-notice--${notice.tone}`" role="status">
-        <span class="git-notice-text">{{ notice.text }}</span>
-        <pre v-if="notice.detail" class="git-notice-detail">{{ notice.detail }}</pre>
-      </div>
     </div>
 
     <!-- Repo content -->
@@ -403,26 +399,6 @@ watch(
           :active="active"
           @new-branch="picker?.show('create')"
         />
-        <Transition name="notice">
-          <div v-if="notice" class="git-notice" :class="`git-notice--${notice.tone}`" role="status" aria-live="polite">
-            <svg v-if="notice.tone === 'error'" class="git-notice-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" /><path d="M12 8v4" /><path d="M12 16h.01" />
-            </svg>
-            <svg v-else-if="notice.tone === 'success'" class="git-notice-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M20 6 9 17l-5-5" />
-            </svg>
-            <svg v-else class="git-notice-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" /><path d="M12 16v-4" /><path d="M12 8h.01" />
-            </svg>
-            <div class="git-notice-body">
-              <span class="git-notice-text">{{ notice.text }}</span>
-              <pre v-if="notice.detail" class="git-notice-detail">{{ notice.detail }}</pre>
-            </div>
-            <button class="git-notice-close" type="button" aria-label="Dismiss" @click="git.dismissNotice()">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
-            </button>
-          </div>
-        </Transition>
       </div>
 
       <div class="git-body">
@@ -723,7 +699,7 @@ watch(
   animation: spin 0.8s linear infinite;
 }
 
-/* Branch, project and notices */
+/* Branch and project */
 .git-top {
   display: flex;
   flex-direction: column;
@@ -731,100 +707,6 @@ watch(
   padding: 10px var(--space-3);
   border-bottom: 0.5px solid var(--border-subtle);
   flex-shrink: 0;
-}
-
-.git-notice {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding: 6px 6px 6px 10px;
-  border: 0.5px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  font-size: 0.72rem;
-  color: var(--text-secondary);
-}
-
-.git-notice--success {
-  border-color: var(--success-border);
-  background: var(--success-bg);
-}
-
-.git-notice--error {
-  border-color: var(--error-border);
-  background: var(--error-bg);
-}
-
-.git-notice-icon {
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-.git-notice--success .git-notice-icon {
-  color: var(--success);
-}
-
-.git-notice--error .git-notice-icon {
-  color: var(--error);
-}
-
-.git-notice--info .git-notice-icon {
-  color: var(--hue-blue);
-}
-
-.git-notice-body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.git-notice-text {
-  color: var(--text-primary);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.git-notice-detail {
-  max-height: 96px;
-  overflow: auto;
-  padding: 6px var(--space-2);
-  border-radius: var(--radius-sm);
-  background: var(--bg-void);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 0.66rem;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.git-notice-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  flex-shrink: 0;
-  border-radius: var(--radius-sm);
-  color: var(--text-tertiary);
-  transition: color var(--transition-fast), background var(--transition-fast);
-}
-
-.git-notice-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.notice-enter-active,
-.notice-leave-active {
-  transition: opacity var(--transition-normal), transform var(--transition-normal);
-}
-
-.notice-enter-from,
-.notice-leave-to {
-  opacity: 0;
-  transform: translateY(-3px);
 }
 
 /* Body */
@@ -1298,13 +1180,6 @@ watch(
   flex: 1;
   min-width: 0;
   height: 28px;
-}
-
-.git-empty .git-notice {
-  width: 100%;
-  max-width: 260px;
-  margin-top: var(--space-2);
-  text-align: left;
 }
 
 .git-clean {

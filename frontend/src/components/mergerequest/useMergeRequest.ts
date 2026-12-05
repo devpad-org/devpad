@@ -26,13 +26,16 @@ import { taskApi } from '@/api/tasks'
 import { branchActionError } from '@/components/project/branchErrors'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useAiModelStore } from '@/stores/aiModels'
+import { useToastStore } from '@/stores/toasts'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import type { Pipeline } from '@/api/pipelines'
 import { PIPELINE_COPY } from '@/components/pipeline/pipelineCopy'
 import { STRATEGIES, authorName, autoMergeReason, dirName, errorText, plural, type Author, type Tone } from './format'
 import { createMrPipelines } from './useMrPipelines'
 
-const NOTICE_MS = 6000
+// The key of the toast that says what an action here did, so only the
+// latest shows.
+const TOAST_KEY = 'merge-request'
 // Comparing the workspace's branch reads both repos, so polling does it at
 // most this often.
 const WORKSPACE_CHECK_MS = 15000
@@ -88,6 +91,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   const projectStore = useActiveProjectStore()
   const git = useWorkspaceGitStore()
   const aiModelStore = useAiModelStore()
+  const toasts = useToastStore()
 
   const mr = ref<MergeRequestDetail | null>(null)
   const diff = ref<MergeRequestChange | null>(null)
@@ -98,8 +102,6 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   // the repo can't list them.
   const commitLog = ref<CommitLog | null>(null)
   const loadError = ref('')
-  const actionError = ref('')
-  const notice = ref('')
   const busy = ref(false)
   const section = ref<Section>('overview')
 
@@ -157,8 +159,6 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   // The pipeline gate's state you are asked to confirm merging over, with
   // why it is shut; null while not asking.
   const overrideAsk = ref<PipelineGateRefusal | null>(null)
-
-  let noticeTimer: ReturnType<typeof setTimeout> | null = null
 
   const pipelines = createMrPipelines(projectId, mrId, mr, () => void projectStore.refreshLatestPipelines())
   // The files that keep the branch from merging onto its target: those a
@@ -557,10 +557,14 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     return (mr.value?.comments ?? []).filter((c) => c.reviewId === review.id).length
   }
 
+  // Says what an action did, as a toast.
   function showNotice(text: string) {
-    notice.value = text
-    if (noticeTimer !== null) clearTimeout(noticeTimer)
-    noticeTimer = setTimeout(() => (notice.value = ''), NOTICE_MS)
+    toasts.show({ tone: 'success', text, key: TOAST_KEY })
+  }
+
+  // Says what an action couldn't do, as a toast that stays until dismissed.
+  function showError(text: string) {
+    toasts.show({ tone: 'error', text, key: TOAST_KEY })
   }
 
   // Bumped whenever the modal switches to another merge request, so responses
@@ -799,14 +803,19 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     await refresh()
   }
 
-  async function act(action: () => Promise<void>, error = actionError) {
+  // Runs an action. One with a form of its own says why it failed there, in
+  // error; any other says it in a toast, which goes as the action is tried
+  // again.
+  async function act(action: () => Promise<void>, error?: Ref<string>) {
     busy.value = true
-    error.value = ''
-    notice.value = ''
+    if (error) error.value = ''
+    else toasts.dismissKey(TOAST_KEY)
     try {
       await action()
     } catch (e) {
-      error.value = errorText(e, 'Request failed')
+      const text = errorText(e, 'Request failed')
+      if (error) error.value = text
+      else showError(text)
     } finally {
       busy.value = false
     }
@@ -971,7 +980,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
         })
         overrideAsk.value = null
         if (res.pushError) {
-          actionError.value = `Merged, but the push failed: ${res.pushError}`
+          showError(`Merged, but the push failed: ${res.pushError}`)
         } else {
           showNotice(res.pushed ? 'Merged and pushed upstream.' : 'Merged.')
         }
@@ -1021,7 +1030,6 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   function dispose() {
     generation++
     pipelines.reset()
-    if (noticeTimer !== null) clearTimeout(noticeTimer)
   }
 
   return {
@@ -1033,8 +1041,6 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     lookClosely,
     commitLog,
     loadError,
-    actionError,
-    notice,
     busy,
     section,
     selectedPath,

@@ -8,8 +8,8 @@ import { MAY_HAVE_RUN_TEXT, gitReasonText, operationStoppedText } from './gitCop
 // git's output, which a notice only shows. The workspace git store is its
 // one caller; `npm run check-git-results` checks it.
 
-// A message the Source Control panel shows after a git action: what
-// happened, and for a failure the output git printed.
+// What the IDE says after a git action, as a toast: what happened, and for
+// a failure the output git printed.
 export interface GitNotice {
   tone: 'success' | 'error' | 'info'
   text: string
@@ -208,6 +208,15 @@ export function gitErrorNotice(words: GitWords, err: unknown): GitNotice {
 export function projectCheckoutNotice(res: CheckoutResult): GitNotice {
   const done = `Switched to ${res.branch}`
   return res.hookError ? hookFailedNotice(done, res.hookError) : { tone: 'success', text: done }
+}
+
+// The notice for an agent's branch the workspace checked out, or switched
+// to where it had a copy, which says when that copy isn't the agent's.
+export function agentCheckoutNotice(res: CheckoutResult): GitNotice {
+  const done = res.created ? `Checked out ${res.branch}` : `Switched to ${res.branch}`
+  if (res.hookError) return hookFailedNotice(done, res.hookError)
+  if (res.created || res.sha === res.upstreamSha) return { tone: 'success', text: done }
+  return { tone: 'info', text: `${done}. Your copy differs from the agent's; merge ${res.upstream} to pick up its latest work.` }
 }
 
 // The notice for a checkout whose post-checkout hook failed once it had
