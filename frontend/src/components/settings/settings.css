@@ -17,6 +17,9 @@
   line-height: 1.5;
 }
 
+/* What a page or card couldn't load. What an action did, or couldn't, is
+   said in a toast (stores/toasts.ts), and why a form couldn't be saved in
+   its .form-error. */
 .alert {
   padding: var(--space-3);
   margin-bottom: var(--space-4);
@@ -27,13 +30,19 @@
 .alert-error {
   background: var(--error-bg);
   border: 0.5px solid var(--error-border);
-  color: var(--accent-rose);
+  color: var(--error);
 }
 
-.alert-success {
-  background: var(--success-bg);
-  border: 0.5px solid var(--success-border);
-  color: var(--accent-green);
+/* Why a form couldn't be saved, beside its button: in .card-actions it takes
+   the room left of the buttons, so they stay where they were. */
+.form-error {
+  flex: 1 1 200px;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--error);
+  overflow-wrap: anywhere;
 }
 
 .loading-state {

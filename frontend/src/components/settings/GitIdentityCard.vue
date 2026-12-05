@@ -2,11 +2,19 @@
 import { computed, onMounted, ref } from 'vue'
 import DocLink from '@/components/DocLink.vue'
 import { settingsApi, type GitIdentity, type SavedGitIdentity } from '@/api/settings'
+import { useToastStore } from '@/stores/toasts'
+
+// The key of the toast that says the identity was saved, and where.
+const TOAST_KEY = 'settings-git-identity'
+
+const toasts = useToastStore()
 
 const loading = ref(true)
+const loadError = ref('')
 const saving = ref(false)
+// Why the identity couldn't be saved, beside Save. That it was, and where,
+// is said in a toast.
 const error = ref('')
-const success = ref('')
 const saved = ref<GitIdentity | null>(null)
 const name = ref('')
 const email = ref('')
@@ -29,7 +37,7 @@ onMounted(async () => {
   try {
     show(await settingsApi.getGitIdentity())
   } catch {
-    error.value = 'Failed to load your Git identity'
+    loadError.value = 'Failed to load your Git identity'
   } finally {
     loading.value = false
   }
@@ -47,12 +55,12 @@ function savedMessage(result: SavedGitIdentity): string {
 
 async function save() {
   error.value = ''
-  success.value = ''
+  toasts.dismissKey(TOAST_KEY)
   saving.value = true
   try {
     const result = await settingsApi.saveGitIdentity(name.value, email.value)
     show(result)
-    success.value = savedMessage(result)
+    toasts.show({ tone: 'success', text: savedMessage(result), key: TOAST_KEY })
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to save your Git identity'
   } finally {
@@ -72,8 +80,7 @@ async function save() {
       they start.
     </p>
 
-    <div v-if="error" class="alert alert-error" role="alert">{{ error }}</div>
-    <div v-if="success" class="alert alert-success" role="status">{{ success }}</div>
+    <div v-if="loadError" class="alert alert-error">{{ loadError }}</div>
 
     <div v-if="loading" class="loading-state">Loading Git identity...</div>
 
@@ -99,6 +106,7 @@ async function save() {
         </div>
       </div>
       <div class="card-actions">
+        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
         <div class="card-buttons">
           <button type="submit" class="btn-primary" :disabled="saving || !canSave">
             {{ saving ? 'Saving...' : 'Save' }}

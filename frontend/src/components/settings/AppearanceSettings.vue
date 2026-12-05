@@ -2,9 +2,14 @@
 import { ref } from 'vue'
 import { THEMES, currentTheme, type ThemeId } from '@/theme'
 import { chooseTheme } from '@/theme/account'
+import { useToastStore } from '@/stores/toasts'
+
+// The key of the toast that says why a theme couldn't be saved.
+const TOAST_KEY = 'settings-theme'
+
+const toasts = useToastStore()
 
 const saving = ref(false)
-const error = ref('')
 const group = ref<HTMLElement | null>(null)
 
 function focusOption(id: ThemeId) {
@@ -14,11 +19,12 @@ function focusOption(id: ThemeId) {
 async function choose(id: ThemeId) {
   if (saving.value || id === currentTheme.value) return
   saving.value = true
-  error.value = ''
+  toasts.dismissKey(TOAST_KEY)
   try {
     await chooseTheme(id)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to save the theme'
+    const reason = e instanceof Error && e.message ? e.message : 'the server did not answer'
+    toasts.show({ tone: 'error', text: `Couldn't save the theme: ${reason}`, key: TOAST_KEY })
     // The choice was undone: focus goes back with it to the checked option.
     if (group.value?.contains(document.activeElement)) focusOption(currentTheme.value)
   } finally {
@@ -45,8 +51,6 @@ function onKeydown(event: KeyboardEvent, index: number) {
       <h2 class="page-title">Appearance</h2>
       <p class="page-desc">The theme is saved to your account and follows you to other browsers.</p>
     </header>
-
-    <div v-if="error" class="alert alert-error" role="alert">{{ error }}</div>
 
     <div ref="group" class="theme-grid" role="radiogroup" aria-label="Theme">
       <button

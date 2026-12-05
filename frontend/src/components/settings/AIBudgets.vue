@@ -2,15 +2,23 @@
 import DocLink from '@/components/DocLink.vue'
 import { ref, onMounted } from 'vue'
 import { aiApi, type BudgetDefaults } from '@/api/ai'
+import { useToastStore } from '@/stores/toasts'
+
+// The key of the toast that says the budgets were saved.
+const TOAST_KEY = 'settings-budgets'
 
 // Budgets as typed, in USD; empty or zero means no limit. v-model on a
 // number input stores a number once anything is typed.
 type BudgetForm = Record<keyof BudgetDefaults, number | string>
 
+const toasts = useToastStore()
+
 const form = ref<BudgetForm>({ taskUsd: '', reviewUsd: '', assistantUsd: '' })
 const loading = ref(true)
+const loadError = ref('')
+// Why the budgets couldn't be saved, beside Save. That they were is said in
+// a toast.
 const error = ref('')
-const success = ref('')
 const submitting = ref(false)
 
 function toForm(b: BudgetDefaults): BudgetForm {
@@ -22,7 +30,7 @@ onMounted(async () => {
   try {
     form.value = toForm((await aiApi.getBudgets()).budgets)
   } catch {
-    error.value = 'Failed to load agent budgets'
+    loadError.value = 'Failed to load agent budgets'
   } finally {
     loading.value = false
   }
@@ -30,7 +38,7 @@ onMounted(async () => {
 
 async function save() {
   error.value = ''
-  success.value = ''
+  toasts.dismissKey(TOAST_KEY)
   const parse = (value: number | string) => (String(value).trim() === '' ? 0 : Number(value))
   const budgets: BudgetDefaults = {
     taskUsd: parse(form.value.taskUsd),
@@ -44,7 +52,7 @@ async function save() {
   submitting.value = true
   try {
     form.value = toForm((await aiApi.setBudgets(budgets)).budgets)
-    success.value = 'Budgets saved'
+    toasts.show({ tone: 'success', text: 'Budgets saved', key: TOAST_KEY })
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to save budgets'
   } finally {
@@ -64,8 +72,7 @@ async function save() {
       </p>
     </header>
 
-    <div v-if="error" class="alert alert-error">{{ error }}</div>
-    <div v-if="success" class="alert alert-success">{{ success }}</div>
+    <div v-if="loadError" class="alert alert-error">{{ loadError }}</div>
 
     <div v-if="loading" class="loading-state">Loading budgets...</div>
 
@@ -99,7 +106,10 @@ async function save() {
         <p class="field-hint">The assistant's work on one message in a workspace.</p>
       </div>
       <div class="card-actions">
-        <span class="field-hint">
+        <!-- Why the budgets couldn't be saved takes the hint's place, so Save
+             stays where it was. -->
+        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+        <span v-else class="field-hint">
           A run that reaches its budget stops after its current request; raising the budget lets a task's agent or a
           review continue.
         </span>

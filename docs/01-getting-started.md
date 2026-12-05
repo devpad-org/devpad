@@ -45,7 +45,7 @@ The inbox icon in the header (and in the IDE's title bar) counts the agents wait
 
 ## Notices {#notices}
 
-When something you did has a result to report, such as a commit, a push, a merge or a sync, devpad says what happened in a notice at the bottom right of the window. Notices sit over the page rather than in it, so nothing you're about to click moves when one comes or goes.
+When something you did has a result to report, such as a commit, a push, a merge, a sync or a change to your settings, devpad says what happened in a notice at the bottom right of the window. Notices sit over the page rather than in it, so nothing you're about to click moves when one comes or goes.
 
 A notice that something worked goes by itself after a few seconds; it waits while your pointer is on it, and while the tab is in the background. A notice that something failed stays until you dismiss it, and one for a git action shows what git printed under **Details**. Each part of devpad shows only its latest notice, so a second result from Source Control takes the place of the first.
 
