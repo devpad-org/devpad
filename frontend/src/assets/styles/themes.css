@@ -165,6 +165,325 @@
   --term-bright-white: #f4f6f9;
 }
 
+/* ── Firefly Dark ───────────────────────────────────────────────────────── */
+/* Devpad's own. A deep forest after dusk: pine-dark surfaces that keep one
+   green undertone from the void to the raised chip, moonlit lichen for
+   text, and a single bright thing, the yellow-green of a firefly's light,
+   as the accent. Every colour is chosen in OKLCH, so the hues sit together
+   in lightness and none of them outshines it. */
+[data-theme='firefly-dark'] {
+  color-scheme: dark;
+
+  --bg-void: #06150f;
+  --bg-base: #0a1c16;
+  --bg-elevated: #11251d;
+  --bg-raised: #1c332a;
+  --bg-hover: rgba(232, 237, 221, 0.06);
+  --bg-selected: rgba(233, 227, 125, 0.13);
+  --bg-overlay: rgba(1, 4, 3, 0.74);
+  --bg-neutral: rgba(160, 180, 163, 0.14);
+
+  --border-hairline: rgba(232, 237, 221, 0.07);
+  --border-subtle: rgba(232, 237, 221, 0.11);
+  --border-strong: rgba(232, 237, 221, 0.2);
+
+  /* Moonlit lichen, cooling through sage to moss. */
+  --text-primary: #e8eddd;
+  --text-secondary: #c3d1c0;
+  --text-tertiary: #a0b4a3;
+  --text-dim: #708779;
+  --text-on-accent: #071b0c;
+  --text-decoration-muted: rgba(232, 237, 221, 0.2);
+
+  /* What grows and runs under the trees: rosehip, fern, honey, dusk sky,
+     foxglove, stream water and chanterelle, each dimmer than the firefly. */
+  --hue-red: #f48684;
+  --hue-green: #8fdca4;
+  --hue-yellow: #f9c37a;
+  --hue-blue: #8fc0ef;
+  --hue-purple: #d0a8e9;
+  --hue-aqua: #7ed6d5;
+  --hue-orange: #fda579;
+
+  /* The firefly's own yellow-green. */
+  --accent: #e9e37d;
+  --accent-dim: #cfc95d;
+  --accent-glow: rgba(233, 227, 125, 0.17);
+  --accent-border: rgba(233, 227, 125, 0.42);
+
+  --success: var(--hue-green);
+  --warning: var(--hue-yellow);
+  --error: var(--hue-red);
+  --attention: var(--hue-orange);
+  --error-bg: rgba(244, 134, 132, 0.12);
+  --error-border: rgba(244, 134, 132, 0.32);
+  --success-bg: rgba(143, 220, 164, 0.1);
+  --success-border: rgba(143, 220, 164, 0.3);
+  --warning-bg: rgba(249, 195, 122, 0.1);
+  --warning-border: rgba(249, 195, 122, 0.3);
+  --attention-bg: rgba(253, 165, 121, 0.11);
+  --attention-border: rgba(253, 165, 121, 0.32);
+
+  --fill-hover-mix: #f9fced;
+
+  --emblem-red: #ed7473;
+  --emblem-green: #6fc889;
+  --emblem-yellow: #e7c952;
+  --emblem-blue: #64a0dd;
+  --emblem-purple: #b682d5;
+  --emblem-aqua: #53c2c1;
+  --emblem-orange: #f29857;
+  --emblem-red-muted: #b54a4b;
+  --emblem-green-muted: #448c5b;
+  --emblem-yellow-muted: #a9912b;
+  --emblem-blue-muted: #316ca5;
+  --emblem-purple-muted: #7c4a98;
+  --emblem-aqua-muted: #258484;
+  --emblem-orange-muted: #ba6826;
+  --emblem-light: #e8eede;
+  --emblem-dark: #1c332a;
+
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #0ca30c;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  --series-other: #667a6e;
+
+  --shadow-strong: 0 16px 48px rgba(0, 2, 1, 0.62);
+  --shadow-popover: 0 4px 16px rgba(0, 2, 1, 0.5);
+  --spinner-track: rgba(232, 237, 221, 0.25);
+  --qr-bg: #ffffff;
+
+  /* The editor and terminal sit in the darkest of the forest. */
+  --editor-bg: #06150f;
+  --editor-fg: #e8eddd;
+  --editor-line-highlight: #0b1d17;
+  --editor-selection: #2c4524;
+  --editor-selection-inactive: #1c332a;
+  --editor-selection-highlight: #e9e37d24;
+  --editor-line-number: #4d6458;
+  --editor-line-number-active: #c3d1c0;
+  --editor-cursor: #e9e37d;
+  --editor-indent-guide: #172b24;
+  --editor-indent-guide-active: #314c40;
+  --editor-bracket-match-bg: #e9e37d1f;
+  --editor-bracket-match-border: #e9e37d66;
+  --editor-find-match: #f9c37a5c;
+  --editor-find-match-highlight: #f9c37a29;
+  --editor-diff-inserted: #8fdca42b;
+  --editor-diff-removed: #f486842b;
+  --editor-scrollbar: #70877940;
+  --editor-scrollbar-hover: #70877970;
+  --editor-scrollbar-active: #a0b4a380;
+
+  /* The language is the forest: fern keywords and tags, stream-water types,
+     dusk-blue functions. What the program holds is the light in it: honey
+     strings, and numbers as the fireflies themselves, few and the brightest
+     thing in the file. Foxglove is kept for the language's own words and
+     chanterelle for escapes. Nested brackets go sage, pale glow, stream. */
+  --syntax-comment: #7b9385;
+  --syntax-comment-doc: #91ad9a;
+  --syntax-keyword: #95d7a2;
+  --syntax-operator: #96beb4;
+  --syntax-storage: #95d7a2;
+  --syntax-type: #7ed6d5;
+  --syntax-string: #f0ce90;
+  --syntax-escape: #f9a877;
+  --syntax-number: #e9e37d;
+  --syntax-function: #90c4f2;
+  --syntax-variable: #e8eddd;
+  --syntax-parameter: #cbdcc2;
+  --syntax-language: #d3abed;
+  --syntax-tag: #95d7a2;
+  --syntax-tag-class: #7ed6d5;
+  --syntax-delimiter: #8fa498;
+  --syntax-bracket: #96beb4;
+  --syntax-curly: #e3e3a1;
+  --syntax-invalid: #f48684;
+
+  /* ANSI yellow is the firefly. */
+  --terminal-bg: #06150f;
+  --term-fg: #e8eddd;
+  --term-cursor: #e9e37d;
+  --term-selection: rgba(233, 227, 125, 0.26);
+  --term-black: #11251d;
+  --term-red: #e66e6d;
+  --term-green: #72c78b;
+  --term-yellow: #cfc95d;
+  --term-blue: #6aa4da;
+  --term-magenta: #bb8bd8;
+  --term-cyan: #5bc1c0;
+  --term-white: #c3d1c0;
+  --term-bright-black: #708779;
+  --term-bright-red: #f48684;
+  --term-bright-green: #8fdca4;
+  --term-bright-yellow: #e9e37d;
+  --term-bright-blue: #8fc0ef;
+  --term-bright-magenta: #d0a8e9;
+  --term-bright-cyan: #7ed6d5;
+  --term-bright-white: #f4f7ed;
+}
+
+/* ── Firefly Light ──────────────────────────────────────────────────────── */
+/* The same forest by morning: paper with a little of the firefly's yellow
+   left in it, pine ink and an evergreen accent, since the firefly's own
+   colour is too pale to read on paper. Its gold is deepened for numbers
+   and kept bright behind find matches. Emblems keep Firefly Dark's
+   brights, since they are only ever fills. */
+[data-theme='firefly-light'] {
+  color-scheme: light;
+
+  --bg-void: #fcfdf5;
+  --bg-base: #f6f8ec;
+  --bg-elevated: #eff2e3;
+  --bg-raised: #e2e8d4;
+  --bg-hover: rgba(19, 44, 32, 0.055);
+  --bg-selected: rgba(27, 113, 61, 0.1);
+  --bg-overlay: rgba(19, 44, 32, 0.42);
+  --bg-neutral: rgba(72, 100, 82, 0.12);
+
+  --border-hairline: rgba(19, 44, 32, 0.09);
+  --border-subtle: rgba(19, 44, 32, 0.15);
+  --border-strong: rgba(19, 44, 32, 0.27);
+
+  /* Pine ink. */
+  --text-primary: #132c20;
+  --text-secondary: #2e4a39;
+  --text-tertiary: #486452;
+  --text-dim: #6f8775;
+  --text-on-accent: #ffffff;
+  --text-decoration-muted: rgba(19, 44, 32, 0.25);
+
+  --hue-red: #b63132;
+  --hue-green: #287141;
+  --hue-yellow: #845a00;
+  --hue-blue: #1d66a7;
+  --hue-purple: #7c419d;
+  --hue-aqua: #087578;
+  --hue-orange: #a54b0e;
+
+  /* Evergreen: what the firefly lights, a shade that reads on paper. */
+  --accent: #1b713d;
+  --accent-dim: #0e5e30;
+  --accent-glow: rgba(27, 113, 61, 0.16);
+  --accent-border: rgba(27, 113, 61, 0.48);
+
+  --success: var(--hue-green);
+  --warning: var(--hue-yellow);
+  --error: var(--hue-red);
+  --attention: var(--hue-orange);
+  --error-bg: rgba(182, 49, 50, 0.08);
+  --error-border: rgba(182, 49, 50, 0.3);
+  --success-bg: rgba(40, 113, 65, 0.09);
+  --success-border: rgba(40, 113, 65, 0.32);
+  --warning-bg: rgba(132, 90, 0, 0.1);
+  --warning-border: rgba(132, 90, 0, 0.36);
+  --attention-bg: rgba(165, 75, 14, 0.09);
+  --attention-border: rgba(165, 75, 14, 0.32);
+
+  --fill-hover-mix: #03130b;
+
+  --emblem-red: #ed7473;
+  --emblem-green: #6fc889;
+  --emblem-yellow: #e7c952;
+  --emblem-blue: #64a0dd;
+  --emblem-purple: #b682d5;
+  --emblem-aqua: #53c2c1;
+  --emblem-orange: #f29857;
+  --emblem-red-muted: #b54a4b;
+  --emblem-green-muted: #448c5b;
+  --emblem-yellow-muted: #a9912b;
+  --emblem-blue-muted: #316ca5;
+  --emblem-purple-muted: #7c4a98;
+  --emblem-aqua-muted: #258484;
+  --emblem-orange-muted: #ba6826;
+  --emblem-light: #f6f8ec;
+  --emblem-dark: #1b2e26;
+
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --series-8: #e34948;
+  --series-other: #98aa9c;
+
+  --shadow-strong: 0 16px 48px rgba(19, 44, 32, 0.2);
+  --shadow-popover: 0 4px 16px rgba(19, 44, 32, 0.14);
+  --spinner-track: rgba(19, 44, 32, 0.18);
+  --qr-bg: #ffffff;
+
+  --editor-bg: #fcfdf5;
+  --editor-fg: #132c20;
+  --editor-line-highlight: #f2f6ee;
+  --editor-selection: #cde7c7;
+  --editor-selection-inactive: #e2e8d4;
+  --editor-selection-highlight: #1b713d1f;
+  --editor-line-number: #849889;
+  --editor-line-number-active: #2e4a39;
+  --editor-cursor: #1b713d;
+  --editor-indent-guide: #e3eae0;
+  --editor-indent-guide-active: #bfd0bf;
+  --editor-bracket-match-bg: #1b713d1a;
+  --editor-bracket-match-border: #1b713d66;
+  --editor-find-match: #f0cf4c99;
+  --editor-find-match-highlight: #f0cf4c47;
+  --editor-diff-inserted: #5ebc7b30;
+  --editor-diff-removed: #e45d5826;
+  --editor-scrollbar: #6f877540;
+  --editor-scrollbar-hover: #6f877570;
+  --editor-scrollbar-active: #48645280;
+
+  /* The same roles as Firefly Dark, each a deeper shade. */
+  --syntax-comment: #5f7767;
+  --syntax-comment-doc: #476250;
+  --syntax-keyword: #246e3a;
+  --syntax-operator: #3c675f;
+  --syntax-storage: #246e3a;
+  --syntax-type: #007178;
+  --syntax-string: #8a560c;
+  --syntax-escape: #ae4f17;
+  --syntax-number: #7e6f00;
+  --syntax-function: #1d66a7;
+  --syntax-variable: #132c20;
+  --syntax-parameter: #2e4a39;
+  --syntax-language: #7c419d;
+  --syntax-tag: #246e3a;
+  --syntax-tag-class: #007178;
+  --syntax-delimiter: #486452;
+  --syntax-bracket: #3c675f;
+  --syntax-curly: #78700a;
+  --syntax-invalid: #b63132;
+
+  /* Black is the ink. */
+  --terminal-bg: #fcfdf5;
+  --term-fg: #132c20;
+  --term-cursor: #1b713d;
+  --term-selection: rgba(27, 113, 61, 0.2);
+  --term-black: #132c20;
+  --term-red: #b63132;
+  --term-green: #287141;
+  --term-yellow: #766200;
+  --term-blue: #1d66a7;
+  --term-magenta: #7c419d;
+  --term-cyan: #087578;
+  --term-white: #486452;
+  --term-bright-black: #6f8775;
+  --term-bright-red: #d74745;
+  --term-bright-green: #388e56;
+  --term-bright-yellow: #977e0d;
+  --term-bright-blue: #3781c7;
+  --term-bright-magenta: #9b5fbd;
+  --term-bright-cyan: #278d91;
+  --term-bright-white: #2e4a39;
+}
+
 /* ── Gruvbox Dark ───────────────────────────────────────────────────────── */
 [data-theme='gruvbox-dark'] {
   color-scheme: dark;
