@@ -418,6 +418,40 @@ type ManagedCommand struct {
 	// runs. An agent from before it did leaves it empty.
 	StopsAt string `json:"stops_at,omitempty"`
 	Cursor  int64  `json:"cursor"`
+	// Source says who started the command, empty for one started without
+	// one or by an agent from before sources.
+	Source CommandSource `json:"source,omitempty"`
+	// Name is the run configuration the command runs, for a run's only.
+	Name string `json:"name,omitempty"`
+}
+
+// CommandSource says who started a long-running command.
+type CommandSource string
+
+const (
+	// CommandSourceRun is a run configuration the user started from the
+	// IDE, which runs in a terminal, one at a time for each name.
+	CommandSourceRun CommandSource = "run"
+	// CommandSourceAgent is a command an AI agent started.
+	CommandSourceAgent CommandSource = "agent"
+	// CommandSourceSetup is a project's setup script.
+	CommandSourceSetup CommandSource = "setup"
+)
+
+// TTYSize is the size of the terminal a run configuration runs in.
+type TTYSize struct {
+	Cols uint16 `json:"cols"`
+	Rows uint16 `json:"rows"`
+}
+
+// RunningError refuses to start a run configuration that already runs,
+// naming the command that runs it.
+type RunningError struct {
+	Running ManagedCommand
+}
+
+func (e *RunningError) Error() string {
+	return fmt.Sprintf("%s is already running", e.Running.Name)
 }
 
 // CommandOutput holds buffered output read from a managed command session.
@@ -465,11 +499,10 @@ func (c *Client) RunCommand(ctx context.Context, command string) (*CommandResult
 	return &result, nil
 }
 
-// StartCommand starts a managed background command in the workspace container.
-// StartCommand starts a long-running command, such as a dev server. The
-// agent runs only a few of them at once.
-func (c *Client) StartCommand(ctx context.Context, command, cwd string) (*ManagedCommand, error) {
-	return c.startCommand(ctx, command, cwd, false, 0)
+// StartCommand starts a long-running command, such as a dev server, saying
+// who starts it. The agent runs only a few of them at once.
+func (c *Client) StartCommand(ctx context.Context, source CommandSource, command, cwd string) (*ManagedCommand, error) {
+	return c.startCommand(ctx, startCommandRequest{Command: command, CWD: cwd, Source: source})
 }
 
 // StartForegroundCommand starts a command the caller waits for, as
@@ -478,16 +511,30 @@ func (c *Client) StartCommand(ctx context.Context, command, cwd string) (*Manage
 // leave room for them. The status it returns has StopsAt set, except from
 // an agent from before it stopped them, which leaves that to its caller.
 func (c *Client) StartForegroundCommand(ctx context.Context, command, cwd string, timeout time.Duration) (*ManagedCommand, error) {
-	return c.startCommand(ctx, command, cwd, true, timeout)
+	return c.startCommand(ctx, startCommandRequest{Command: command, CWD: cwd, Foreground: true, TimeoutMS: timeout.Milliseconds()})
 }
 
-func (c *Client) startCommand(ctx context.Context, command, cwd string, foreground bool, timeout time.Duration) (*ManagedCommand, error) {
-	payload, err := json.Marshal(struct {
-		Command    string `json:"command"`
-		CWD        string `json:"cwd"`
-		Foreground bool   `json:"foreground,omitempty"`
-		TimeoutMS  int64  `json:"timeout_ms,omitempty"`
-	}{command, cwd, foreground, timeout.Milliseconds()})
+// StartRunCommand starts the run configuration name's command in a
+// terminal of the size given. One that already runs is refused with a
+// *RunningError. An agent from before run configurations would start it
+// as any other command, so the caller first lists the agent's commands
+// (ListCommands), which such an agent refuses.
+func (c *Client) StartRunCommand(ctx context.Context, name, command, cwd string, size TTYSize) (*ManagedCommand, error) {
+	return c.startCommand(ctx, startCommandRequest{Command: command, CWD: cwd, Source: CommandSourceRun, Name: name, TTY: &size})
+}
+
+type startCommandRequest struct {
+	Command    string        `json:"command"`
+	CWD        string        `json:"cwd"`
+	Foreground bool          `json:"foreground,omitempty"`
+	TimeoutMS  int64         `json:"timeout_ms,omitempty"`
+	Source     CommandSource `json:"source,omitempty"`
+	Name       string        `json:"name,omitempty"`
+	TTY        *TTYSize      `json:"tty,omitempty"`
+}
+
+func (c *Client) startCommand(ctx context.Context, body startCommandRequest) (*ManagedCommand, error) {
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
 	}
@@ -504,11 +551,64 @@ func (c *Client) startCommand(ctx context.Context, command, cwd string, foregrou
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusConflict && body.Source == CommandSourceRun {
+		var refusal struct {
+			Error   string         `json:"error"`
+			Reason  string         `json:"reason"`
+			Running ManagedCommand `json:"running"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxCommandStatusResponse)).Decode(&refusal); err != nil {
+			return nil, fmt.Errorf("decoding response: %w", err)
+		}
+		if refusal.Reason == "running" {
+			return nil, &RunningError{Running: refusal.Running}
+		}
+		return nil, &AgentError{StatusCode: resp.StatusCode, Message: refusal.Error}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, parseError(resp)
 	}
 
 	return decodeCommandStatus(resp.Body)
+}
+
+// maxCommandListResponse bounds the list of a workspace's commands. The
+// agent keeps at most a few dozen, each repeating a command a model may
+// have written.
+const maxCommandListResponse = 16 << 20
+
+// ListCommands lists the workspace's long-running commands, running or
+// kept since they finished, oldest first. An agent from before it listed
+// them is refused with ErrAgentOutdated.
+func (c *Client) ListCommands(ctx context.Context) ([]ManagedCommand, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/commands", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, fmt.Errorf("listing commands: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		return nil, ErrAgentOutdated
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, parseError(resp)
+	}
+
+	var result struct {
+		Commands []ManagedCommand `json:"commands"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxCommandListResponse)).Decode(&result); err != nil {
+		return nil, fmt.Errorf("decoding response: %w", err)
+	}
+	if result.Commands == nil {
+		result.Commands = []ManagedCommand{}
+	}
+	return result.Commands, nil
 }
 
 // maxCommandStatusResponse bounds a command's status read from the

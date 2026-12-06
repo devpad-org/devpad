@@ -13,6 +13,7 @@ export const DOC_LINKS = {
   setupScript: '/docs/projects#setup-script',
   upstream: '/docs/projects#upstream',
   previews: '/docs/projects#previews',
+  runConfigurations: '/docs/projects#run-configurations',
   protectedBranches: '/docs/branches#protected-branches',
   publishing: '/docs/branches#publishing',
   updatingBranches: '/docs/branches#updating-a-branch',

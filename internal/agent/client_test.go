@@ -221,7 +221,9 @@ func TestCommandCallsRefuseOversizedResponses(t *testing.T) {
 	defer srv.Close()
 	c := &Client{baseURL: srv.URL, http: srv.Client()}
 	calls := map[string]func() (*ManagedCommand, error){
-		"start": func() (*ManagedCommand, error) { return c.StartCommand(context.Background(), "make", "") },
+		"start": func() (*ManagedCommand, error) {
+			return c.StartCommand(context.Background(), CommandSourceAgent, "make", "")
+		},
 		"foreground": func() (*ManagedCommand, error) {
 			return c.StartForegroundCommand(context.Background(), "make", "", time.Minute)
 		},
@@ -311,7 +313,7 @@ func TestStartForegroundCommandSendsItsTimeout(t *testing.T) {
 	if got["foreground"] != true || got["timeout_ms"] != float64(90000) {
 		t.Fatalf("sent %v, want foreground with timeout_ms 90000", got)
 	}
-	if _, err := c.StartCommand(context.Background(), "npm run dev", ""); err != nil {
+	if _, err := c.StartCommand(context.Background(), CommandSourceAgent, "npm run dev", ""); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	if _, ok := got["timeout_ms"]; ok || got["foreground"] != nil {

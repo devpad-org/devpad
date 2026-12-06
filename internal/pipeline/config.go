@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/devpad-org/devpad/internal/yamlstrict"
 )
 
 // A pipeline file names its jobs, each a bash script with an optional
@@ -65,7 +65,7 @@ var (
 // what is wrong and on which line, for the user to fix.
 func Parse(data []byte) (*Config, error) {
 	if len(data) > MaxConfigBytes {
-		return nil, fmt.Errorf("the pipeline is %s, over the limit of %s", sizeOf(len(data)), sizeOf(MaxConfigBytes))
+		return nil, fmt.Errorf("the pipeline is %s, over the limit of %s", yamlstrict.SizeOf(len(data)), yamlstrict.SizeOf(MaxConfigBytes))
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
@@ -73,60 +73,60 @@ func Parse(data []byte) (*Config, error) {
 		if errors.Is(err, io.EOF) {
 			return nil, errors.New("the pipeline is empty: list its jobs under jobs")
 		}
-		return nil, syntaxError(err)
+		return nil, yamlstrict.SyntaxError(err)
 	}
 	var next yaml.Node
 	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
 		if err != nil {
-			return nil, syntaxError(err)
+			return nil, yamlstrict.SyntaxError(err)
 		}
-		return nil, at(&next, "a pipeline is one YAML document, but another starts here")
+		return nil, yamlstrict.At(&next, "a pipeline is one YAML document, but another starts here")
 	}
 	if len(doc.Content) != 1 {
 		return nil, errors.New("the pipeline is empty: list its jobs under jobs")
 	}
 
-	root := deref(doc.Content[0])
+	root := yamlstrict.Deref(doc.Content[0])
 	if root.Kind == yaml.ScalarNode && root.ShortTag() == "!!null" {
 		return nil, errors.New("the pipeline is empty: list its jobs under jobs")
 	}
-	fields, err := mapping(root, "the pipeline")
+	fields, err := yamlstrict.Mapping(root, "the pipeline")
 	if err != nil {
 		return nil, err
 	}
 	var jobs *yaml.Node
 	for _, f := range fields {
-		if f.key != "jobs" {
-			return nil, at(f.keyNode, "unknown key %s: a pipeline has only jobs", quote(f.key))
+		if f.Key != "jobs" {
+			return nil, yamlstrict.At(f.KeyNode, "unknown key %s: a pipeline has only jobs", yamlstrict.Quote(f.Key))
 		}
-		jobs = f.value
+		jobs = f.Value
 	}
 	if jobs == nil {
-		return nil, at(root, "the pipeline has no jobs: list them under jobs")
+		return nil, yamlstrict.At(root, "the pipeline has no jobs: list them under jobs")
 	}
 	return parseJobs(jobs)
 }
 
 func parseJobs(n *yaml.Node) (*Config, error) {
-	if deref(n).ShortTag() == "!!null" {
-		return nil, at(n, "jobs is empty: give each job a name and what it runs")
+	if yamlstrict.Deref(n).ShortTag() == "!!null" {
+		return nil, yamlstrict.At(n, "jobs is empty: give each job a name and what it runs")
 	}
-	fields, err := mapping(n, "jobs")
+	fields, err := yamlstrict.Mapping(n, "jobs")
 	if err != nil {
 		return nil, err
 	}
 	if len(fields) == 0 {
-		return nil, at(n, "jobs is empty: give each job a name and what it runs")
+		return nil, yamlstrict.At(n, "jobs is empty: give each job a name and what it runs")
 	}
 	if len(fields) > MaxJobs {
-		return nil, at(fields[MaxJobs].keyNode, "a pipeline can have at most %d jobs", MaxJobs)
+		return nil, yamlstrict.At(fields[MaxJobs].KeyNode, "a pipeline can have at most %d jobs", MaxJobs)
 	}
 	cfg := &Config{Jobs: make([]Job, 0, len(fields))}
 	for _, f := range fields {
-		if !jobNamePattern.MatchString(f.key) {
-			return nil, at(f.keyNode, "%s can't name a job: use up to 40 lowercase letters, digits, - and _, starting with a letter or digit", quote(f.key))
+		if !jobNamePattern.MatchString(f.Key) {
+			return nil, yamlstrict.At(f.KeyNode, "%s can't name a job: use up to 40 lowercase letters, digits, - and _, starting with a letter or digit", yamlstrict.Quote(f.Key))
 		}
-		job, err := parseJob(f.key, f.value)
+		job, err := parseJob(f.Key, f.Value)
 		if err != nil {
 			return nil, err
 		}
@@ -137,44 +137,44 @@ func parseJobs(n *yaml.Node) (*Config, error) {
 
 func parseJob(name string, n *yaml.Node) (Job, error) {
 	what := "job " + name
-	fields, err := mapping(n, what)
+	fields, err := yamlstrict.Mapping(n, what)
 	if err != nil {
 		return Job{}, err
 	}
 	job := Job{Name: name, Timeout: DefaultTimeout}
 	hasRun := false
 	for _, f := range fields {
-		v := deref(f.value)
-		switch f.key {
+		v := yamlstrict.Deref(f.Value)
+		switch f.Key {
 		case "run":
 			if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!str" {
-				return Job{}, at(f.value, "%s: run must be the commands the job runs, as text", what)
+				return Job{}, yamlstrict.At(f.Value, "%s: run must be the commands the job runs, as text", what)
 			}
 			if strings.TrimSpace(v.Value) == "" {
-				return Job{}, at(f.value, "%s: run is empty", what)
+				return Job{}, yamlstrict.At(f.Value, "%s: run is empty", what)
 			}
 			if strings.ContainsRune(v.Value, 0) {
-				return Job{}, at(f.value, "%s: run contains a NUL character", what)
+				return Job{}, yamlstrict.At(f.Value, "%s: run contains a NUL character", what)
 			}
 			job.Run, hasRun = v.Value, true
 		case "timeout":
 			d, err := parseTimeout(v)
 			if err != nil {
-				return Job{}, at(f.value, "%s: %v", what, err)
+				return Job{}, yamlstrict.At(f.Value, "%s: %v", what, err)
 			}
 			job.Timeout = d
 		case "services":
-			services, err := parseServices(what, f.value)
+			services, err := parseServices(what, f.Value)
 			if err != nil {
 				return Job{}, err
 			}
 			job.Services = services
 		default:
-			return Job{}, at(f.keyNode, "%s: unknown key %s: a job has run, timeout and services", what, quote(f.key))
+			return Job{}, yamlstrict.At(f.KeyNode, "%s: unknown key %s: a job has run, timeout and services", what, yamlstrict.Quote(f.Key))
 		}
 	}
 	if !hasRun {
-		return Job{}, at(n, "%s has nothing to run: add run with its commands", what)
+		return Job{}, yamlstrict.At(n, "%s has nothing to run: add run with its commands", what)
 	}
 	return job, nil
 }
@@ -197,112 +197,30 @@ func parseTimeout(v *yaml.Node) (time.Duration, error) {
 }
 
 func parseServices(what string, n *yaml.Node) ([]string, error) {
-	v := deref(n)
+	v := yamlstrict.Deref(n)
 	if v.ShortTag() == "!!null" {
 		return nil, nil
 	}
 	if v.Kind != yaml.SequenceNode {
-		return nil, at(n, "%s: services must be a list of the project's services, such as [postgres]", what)
+		return nil, yamlstrict.At(n, "%s: services must be a list of the project's services, such as [postgres]", what)
 	}
 	if len(v.Content) > maxJobServices {
-		return nil, at(n, "%s: a job can have at most %d services", what, maxJobServices)
+		return nil, yamlstrict.At(n, "%s: a job can have at most %d services", what, maxJobServices)
 	}
 	var services []string
 	for _, item := range v.Content {
-		s := deref(item)
+		s := yamlstrict.Deref(item)
 		if s.Kind != yaml.ScalarNode || s.ShortTag() != "!!str" || !serviceTypePattern.MatchString(s.Value) {
-			return nil, at(item, "%s: services lists the project's services by type, such as postgres", what)
+			return nil, yamlstrict.At(item, "%s: services lists the project's services by type, such as postgres", what)
 		}
 		for _, have := range services {
 			if have == s.Value {
-				return nil, at(item, "%s lists the service %s twice", what, quote(s.Value))
+				return nil, yamlstrict.At(item, "%s lists the service %s twice", what, yamlstrict.Quote(s.Value))
 			}
 		}
 		services = append(services, s.Value)
 	}
 	return services, nil
-}
-
-// field is a key of a YAML mapping and its value.
-type field struct {
-	key     string
-	keyNode *yaml.Node
-	value   *yaml.Node
-}
-
-// mapping lists a mapping's keys in order, refusing anything else, keys
-// that are not plain names, a key given twice and merge keys, whose fields
-// would come from somewhere a reader of the job does not see. A key is text
-// or digits (a job may be named 2024): one YAML reads as something else,
-// such as true, null or a tagged value, has to be quoted to be a name.
-func mapping(n *yaml.Node, what string) ([]field, error) {
-	m := deref(n)
-	if m.Kind != yaml.MappingNode {
-		return nil, at(n, "%s must be a mapping of names to values", what)
-	}
-	fields := make([]field, 0, len(m.Content)/2)
-	seen := make(map[string]bool, len(m.Content)/2)
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		k := deref(m.Content[i])
-		switch {
-		case k.Kind != yaml.ScalarNode:
-			return nil, at(k, "%s has a key that is not a name", what)
-		case k.ShortTag() == "!!merge":
-			return nil, at(k, "%s: merge keys (<<) aren't supported; write the fields out", what)
-		case k.ShortTag() != "!!str" && k.ShortTag() != "!!int":
-			return nil, at(k, "%s has a key that is not a name: %s (quote it to use it as one)", what, quote(k.Value))
-		case seen[k.Value]:
-			return nil, at(k, "%s has %s twice", what, quote(k.Value))
-		}
-		seen[k.Value] = true
-		fields = append(fields, field{key: k.Value, keyNode: k, value: m.Content[i+1]})
-	}
-	return fields, nil
-}
-
-// deref follows an alias to the node it names.
-func deref(n *yaml.Node) *yaml.Node {
-	for i := 0; n.Kind == yaml.AliasNode && n.Alias != nil && i < 16; i++ {
-		n = n.Alias
-	}
-	return n
-}
-
-// at is an error about what is on n's line.
-func at(n *yaml.Node, format string, args ...any) error {
-	msg := fmt.Sprintf(format, args...)
-	if n.Line > 0 {
-		return fmt.Errorf("line %d: %s", n.Line, msg)
-	}
-	return errors.New(msg)
-}
-
-// maxQuoted is the most of a file's own text an error quotes: a key can be
-// as long as the file, and the error goes wherever the pipeline's result
-// does.
-const maxQuoted = 64
-
-// quote is s for an error, quoted with anything unprintable escaped, and
-// cut short after maxQuoted runes. Every string from the file that goes in
-// an error goes through it.
-func quote(s string) string {
-	if utf8.RuneCountInString(s) <= maxQuoted {
-		return strconv.Quote(s)
-	}
-	r := []rune(s)
-	return strconv.Quote(string(r[:maxQuoted])) + "…"
-}
-
-// syntaxError is the YAML parser's error, without its package's name.
-func syntaxError(err error) error {
-	return errors.New(strings.TrimPrefix(err.Error(), "yaml: "))
-}
-
-func sizeOf(n int) string {
-	if n < 1<<10 {
-		return fmt.Sprintf("%d bytes", n)
-	}
-	return fmt.Sprintf("%d KB", (n+1<<10-1)>>10)
 }
 
 // formatDuration writes d as a user would, such as 1h or 1h30m, rather than

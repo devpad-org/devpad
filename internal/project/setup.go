@@ -308,7 +308,7 @@ func (s *service) startSetup(ctx context.Context, p *Project, ws *workspace.Work
 // script that cannot start is recorded as failed.
 func (s *service) beginSetup(ctx context.Context, st *Setup) (*Setup, error) {
 	st.Status, st.StartedAt = SetupRunning, time.Now().UTC()
-	cmd, err := s.workspaces.StartCommand(ctx, st.UserID, st.WorkspaceID, st.Script, "")
+	cmd, err := s.workspaces.StartCommand(ctx, st.UserID, st.WorkspaceID, agent.CommandSourceSetup, st.Script, "")
 	if err != nil {
 		finished := time.Now().UTC()
 		st.Status, st.Error, st.FinishedAt = SetupFailed, clipError(fmt.Sprintf("the setup script could not start: %v", err)), &finished

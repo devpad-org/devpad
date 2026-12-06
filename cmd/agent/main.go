@@ -74,6 +74,7 @@ func main() {
 	authedMux.HandleFunc("POST /api/search", handleSearchFiles)
 	authedMux.HandleFunc("POST /api/command", handleRunCommand)
 	authedMux.HandleFunc("POST /api/commands", handleStartCommand)
+	authedMux.HandleFunc("GET /api/commands", handleListCommands)
 	authedMux.HandleFunc("GET /api/commands/{id}", handleCommandStatus)
 	authedMux.HandleFunc("GET /api/commands/{id}/output", handleReadCommandOutput)
 	authedMux.HandleFunc("POST /api/commands/{id}/stop", handleStopCommand)

@@ -352,7 +352,7 @@ func (e *WorkspaceExecutor) startCommand(ctx context.Context, userID, workspaceI
 	}
 	cwd, _ := params["cwd"].(string)
 
-	result, err := e.ws.StartCommand(ctx, userID, workspaceID, command, cwd)
+	result, err := e.ws.StartCommand(ctx, userID, workspaceID, agent.CommandSourceAgent, command, cwd)
 	if err != nil {
 		return commandStartFailure("start_command", err)
 	}

@@ -8,7 +8,8 @@ import type { Task } from '@/api/tasks'
 import FileExplorer from '@/components/ide/FileExplorer.vue'
 import EditorPanel from '@/components/ide/EditorPanel.vue'
 import GitGraphPanel from '@/components/ide/GitGraphPanel.vue'
-import TerminalPanel from '@/components/ide/TerminalPanel.vue'
+import IdeBottomPanel, { type BottomTab } from '@/components/ide/IdeBottomPanel.vue'
+import RunControl from '@/components/ide/RunControl.vue'
 import AiAgentPanel from '@/components/ide/AiAgentPanel.vue'
 import AiAgentsPanel from '@/components/ide/AiAgentsPanel.vue'
 import AiAgentRunsPanel from '@/components/ide/AiAgentRunsPanel.vue'
@@ -35,6 +36,7 @@ import { confirmDiscardKey, ideShellKey } from '@/components/ide/ideShell'
 import { useServiceStore } from '@/stores/services'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { useRunStore } from '@/stores/runs'
 import { useAttentionStore } from '@/stores/attention'
 import { useResizable } from '@/composables/useResizable'
 import { useIsMobile } from '@/composables/useMediaQuery'
@@ -49,6 +51,7 @@ const router = useRouter()
 const serviceStore = useServiceStore()
 const projectStore = useActiveProjectStore()
 const git = useWorkspaceGitStore()
+const runs = useRunStore()
 const attention = useAttentionStore()
 
 // The shell runs in one of two modes. At /projects/:id it is the project's
@@ -89,6 +92,20 @@ const workspaceStatusLabel = computed(() => workspace.value?.status ?? 'none')
 
 const activeFile = ref<string | null>(null)
 const terminalMinimized = ref(false)
+// Which of the bottom panel's tabs shows: the terminal or the Run panel.
+const bottomTab = ref<BottomTab>('terminal')
+
+// Shows a tab of the bottom panel, expanding it if it was minimized.
+function showBottomTab(tab: BottomTab) {
+  bottomTab.value = tab
+  terminalMinimized.value = false
+}
+
+// Starting a run shows its output.
+watch(() => runs.revealSeq, () => {
+  if (isMobile.value && isProjectActivity.value) activeActivity.value = 'explorer'
+  showBottomTab('run')
+})
 const editorPanel = ref<InstanceType<typeof EditorPanel> | null>(null)
 // The merge request modal holds a review draft that closing it would lose.
 const mergeRequestDirty = ref(false)
@@ -297,7 +314,7 @@ function moreTerminal() {
   // The terminal sits under the editor, so it needs a surface that isn't a
   // full-screen list.
   if (isProjectActivity.value) activeActivity.value = 'explorer'
-  terminalMinimized.value = false
+  showBottomTab('terminal')
 }
 
 function morePreview() {
@@ -346,7 +363,9 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     editorPanel.value?.saveAllFiles()
   } else if (ctrl && !e.shiftKey && !e.altKey && e.key === '`') {
     e.preventDefault()
-    terminalMinimized.value = !terminalMinimized.value
+    // Shows the terminal, or minimizes the panel when it already shows.
+    if (!terminalMinimized.value && bottomTab.value === 'terminal') terminalMinimized.value = true
+    else showBottomTab('terminal')
   }
 }
 
@@ -528,7 +547,12 @@ async function changeWorkspace(action: keyof typeof workspaceLifecycle) {
   workspaceError.value = ''
   try {
     const ws = (await workspaceLifecycle[action].call(workspace.value.id)).workspace
-    if (seq === loadSeq) setWorkspace(ws)
+    if (seq === loadSeq) {
+      setWorkspace(ws)
+      // A restart keeps the workspace running, so the run store stays
+      // bound to it and is told instead.
+      if (action === 'restarting') runs.restarted()
+    }
   } catch (e) {
     if (seq === loadSeq) workspaceError.value = e instanceof Error ? e.message : workspaceLifecycle[action].failure
   } finally {
@@ -749,9 +773,13 @@ function taskDeleted(id: number) {
   void projectStore.refresh()
 }
 
-// The git store works for the workspace while it runs, and says when a
-// git action rewrote files on disk, so open files reload from them.
-watch(() => (workspaceLive.value ? workspace.value?.id ?? 0 : 0), (id) => git.bind(id), { immediate: true })
+// The git and run stores work for the workspace while it runs. The git
+// store says when a git action rewrote files on disk, so open files reload
+// from them.
+watch(() => (workspaceLive.value ? workspace.value?.id ?? 0 : 0), (id) => {
+  git.bind(id)
+  runs.bind(id)
+}, { immediate: true })
 watch(() => git.rewrite, (rewrite) => {
   if (rewrite) void editorPanel.value?.reloadFiles(rewrite)
 })
@@ -883,6 +911,7 @@ onUnmounted(() => {
   stopWorkspacePolling()
   projectStore.close()
   git.bind(0)
+  runs.bind(0)
 })
 
 function handleFileSelect(path: string) {
@@ -1069,7 +1098,7 @@ const backLabel = computed(() => {
       - ide-left-panel: left side panel next to the activity bar
       - ide-primary-surface: AI chat, editor, tasks or merge requests table, or git graph surface
       - ide-right-panel: far-right side panel region
-      - ide-terminal-panel: bottom terminal panel
+      - ide-terminal-panel: bottom panel, the terminal and the Run panel
       - ide-status-bar: bottom status bar (declared in GitStatusBar.vue)
     -->
     <div id="ide-toolbar" class="ide-titlebar" role="toolbar" aria-label="IDE toolbar">
@@ -1105,6 +1134,10 @@ const backLabel = computed(() => {
         <span class="titlebar-status-text">{{ workspaceStatusLabel === 'none' ? 'no workspace' : workspaceStatusLabel }}</span>
       </span>
       <div class="titlebar-actions">
+        <template v-if="workspaceLive && !mobileProject">
+          <RunControl :workspace-id="workspace?.id ?? 0" @show-panel="showBottomTab('run')" />
+          <div class="titlebar-separator" />
+        </template>
         <InboxPopover
           :current-project-id="projectId"
           :current-workspace-id="workspace?.id ?? null"
@@ -1706,11 +1739,12 @@ const backLabel = computed(() => {
           id="ide-terminal-panel"
           class="ide-panel ide-terminal-area"
           role="region"
-          aria-label="Terminal panel"
+          aria-label="Terminal and Run panel"
           :class="{ minimized: terminalMinimized }"
           :style="terminalMinimized ? {} : { height: terminal.size.value + 'px' }"
         >
-          <TerminalPanel
+          <IdeBottomPanel
+            v-model:tab="bottomTab"
             :workspace-id="workspace?.id ?? 0"
             :minimized="terminalMinimized"
             @toggle-minimize="terminalMinimized = !terminalMinimized"
