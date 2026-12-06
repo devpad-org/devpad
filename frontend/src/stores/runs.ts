@@ -54,7 +54,8 @@ export const useRunStore = defineStore('runs', () => {
   const configsError = ref('')
   const commands = ref<WorkspaceCommand[]>([])
   // The workspace's agent is from before run configurations, which takes a
-  // restart of the workspace.
+  // restart of the workspace. The list is still asked for, less often, so
+  // a restart from anywhere clears it.
   const agentOutdated = ref(false)
   // The configuration the title bar's Run button runs.
   const selectedName = ref<string | null>(null)
@@ -113,7 +114,7 @@ export const useRunStore = defineStore('runs', () => {
   const selected = computed(() => configurations.value.find((c) => c.name === selectedName.value) ?? configurations.value[0] ?? null)
   const runningCount = computed(() => commands.value.filter((c) => c.source !== 'setup' && commandActive(c.status)).length)
 
-  const polling = usePolling(readCommands, COMMANDS_POLL_MS, computed(() => workspaceId.value > 0 && !agentOutdated.value))
+  const polling = usePolling(readCommands, COMMANDS_POLL_MS, computed(() => workspaceId.value > 0))
 
   // Binds the store to a workspace, or with 0 to none, dropping everything
   // it knew of the last one.
@@ -156,11 +157,15 @@ export const useRunStore = defineStore('runs', () => {
       const list = await runApi.commands(id)
       if (gen !== generation) return
       commands.value = list
+      agentOutdated.value = false
     } catch (e) {
       if (gen !== generation) return
       if (e instanceof ApiError && e.status === 409 && (e.body as { reason?: string } | null)?.reason === 'agent_outdated') {
         agentOutdated.value = true
-        return 'stop'
+        commands.value = []
+        // Asked again, backing off, until the workspace restarts with an
+        // agent that lists its commands.
+        return 'failed'
       }
       return pollFailure(e)
     }
@@ -242,6 +247,14 @@ export const useRunStore = defineStore('runs', () => {
     }
   }
 
+  // Tells the store its workspace restarted: the agent may be a new one,
+  // and the commands the old one ran have ended.
+  function restarted() {
+    if (!workspaceId.value) return
+    void refreshConfigs()
+    void polling.poll()
+  }
+
   // Tells the store a command it shows has ended, as its output says,
   // before the next list does.
   function ended(commandId: string) {
@@ -273,5 +286,6 @@ export const useRunStore = defineStore('runs', () => {
     run,
     stop,
     ended,
+    restarted,
   }
 })

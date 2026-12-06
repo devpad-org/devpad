@@ -547,7 +547,12 @@ async function changeWorkspace(action: keyof typeof workspaceLifecycle) {
   workspaceError.value = ''
   try {
     const ws = (await workspaceLifecycle[action].call(workspace.value.id)).workspace
-    if (seq === loadSeq) setWorkspace(ws)
+    if (seq === loadSeq) {
+      setWorkspace(ws)
+      // A restart keeps the workspace running, so the run store stays
+      // bound to it and is told instead.
+      if (action === 'restarting') runs.restarted()
+    }
   } catch (e) {
     if (seq === loadSeq) workspaceError.value = e instanceof Error ? e.message : workspaceLifecycle[action].failure
   } finally {
