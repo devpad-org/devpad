@@ -247,6 +247,25 @@ func TestCheckoutAndSyncWorkspace(t *testing.T) {
 		}
 	}
 
+	// Asked to stop while its bundle is being made, a switch is given up
+	// there, and says so: the workspace is never sent it.
+	seeded := e.workspaces.seeds[ws.ID]
+	e.workspaces.stopStarting = true
+	_, err = e.svc.CheckoutWorkspaceBranch(ctx, e.userID, p.ID, "job-87654321", "main", 0)
+	e.workspaces.stopStarting = false
+	if !errors.Is(err, workspace.ErrGitJobStopped) || e.workspaces.seeds[ws.ID] != seeded || len(e.workspaces.startingJobs) != 0 {
+		t.Fatalf("a switch stopped as it started: %v, sent %q, starting %v", err, e.workspaces.seeds[ws.ID], e.workspaces.startingJobs)
+	}
+	rec := httptest.NewRecorder()
+	handleServiceError(rec, err)
+	var refused struct{ Error, Reason string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &refused); err != nil {
+		t.Fatalf("decoding %s: %v", rec.Body, err)
+	}
+	if rec.Code != http.StatusConflict || refused.Reason != "cancelled" || refused.Error != workspace.GitJobStoppedText {
+		t.Fatalf("the switch that was stopped: %d %s", rec.Code, rec.Body)
+	}
+
 	synced, err := e.svc.SyncWorkspaceBase(ctx, e.userID, p.ID, "")
 	if err != nil || synced.Branch != "devpad/main" || e.workspaces.seeds[ws.ID] != "devpad/main <- bundle-of-main" {
 		t.Fatalf("sync: %+v %v seed=%q", synced, err, e.workspaces.seeds[ws.ID])

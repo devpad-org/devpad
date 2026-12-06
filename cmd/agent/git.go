@@ -118,6 +118,10 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 			"ahead":   0,
 			"behind":  0,
 			"remotes": []string{},
+			// Listed here too, as below: a status with none is an agent
+			// from before jobs, on which devpad runs no action, and
+			// Initialize and Clone are actions.
+			"jobs": gitJobs.runningJobs(),
 		})
 		return
 	}

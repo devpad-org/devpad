@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -82,6 +83,19 @@ func (s *service) GitRemotes(ctx context.Context, userID, workspaceID int64) ([]
 // what it came to: the request that starts one needn't last as long as git
 // does, and a caller that got no answer reads the job by the ID it chose.
 
+// ErrGitJobStopped refuses the start of a git job that was asked to stop
+// while devpad was still starting it, before the workspace's agent had it:
+// nothing ran.
+var ErrGitJobStopped = errors.New("it was stopped before it began")
+
+// GitJobStoppedText is what a handler says of ErrGitJobStopped, in the
+// agent's words for a job stopped before git ran, with the reason
+// GitJobStoppedReason.
+const (
+	GitJobStoppedText   = "It was stopped before it began."
+	GitJobStoppedReason = "cancelled"
+)
+
 // outdated turns the agent client's refusal of an agent from before jobs
 // into the workspace's.
 func outdated(err error) error {
@@ -93,15 +107,61 @@ func outdated(err error) error {
 
 // StartGitJob starts a git action in a workspace as the job id, and returns
 // the job, once it has ended if that is within wait. If ctx ends first, the
-// job runs on.
+// job runs on. One asked to stop before the agent had it is refused with
+// ErrGitJobStopped.
 func (s *service) StartGitJob(ctx context.Context, userID, workspaceID int64, id string, req GitActionRequest, wait time.Duration) (*agent.GitJob, error) {
 	c, err := s.getAgent(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	defer s.GitJobStarting(workspaceID, id)()
+	ctx, started := s.GitJobStarting(ctx, workspaceID, id)
+	defer started()
 	job, err := c.StartGitJob(ctx, id, req, wait)
-	return job, outdated(err)
+	if err != nil {
+		return startedOrStopped(ctx, c, id, err)
+	}
+	return job, nil
+}
+
+const (
+	// gitJobReadTimeout bounds the reading of a job whose start was given
+	// up.
+	gitJobReadTimeout = 10 * time.Second
+	// gitJobGiveUpTimeout bounds a stop that gave up a start: the start's
+	// end, which reads the job, and the stop sent after it.
+	gitJobGiveUpTimeout = 2 * gitJobReadTimeout
+)
+
+// startedOrStopped is what a start that failed with err came to. Where the
+// job was asked to stop while devpad was starting it, which ended ctx, its
+// start's (GitJobStarting), that is the job, if the agent has it all the
+// same, as where the stop came just as it started: the stop then stops it,
+// and its caller follows it to its end. Else nothing ran, which is
+// ErrGitJobStopped.
+func startedOrStopped(ctx context.Context, c *agent.Client, id string, err error) (*agent.GitJob, error) {
+	if !GitJobStartStopped(ctx) {
+		return nil, outdated(err)
+	}
+	// The start has ended, and its context with it: this only reads what it
+	// left.
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitJobReadTimeout)
+	defer cancel()
+	job, err := c.GitJob(readCtx, id, 0)
+	switch {
+	case err == nil:
+		return job, nil
+	case noSuchGitJob(err):
+		return nil, ErrGitJobStopped
+	default:
+		// Whether there is a job is still unknown, so its caller asks.
+		return nil, fmt.Errorf("reading a git job stopped as it started: %w", err)
+	}
+}
+
+// GitJobStartStopped reports whether ctx, from GitJobStarting, ended because
+// its job was asked to stop before the agent had it.
+func GitJobStartStopped(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), ErrGitJobStopped)
 }
 
 // GitJob reads a workspace's job id, first waiting up to wait for it to
@@ -112,8 +172,11 @@ func (s *service) GitJob(ctx context.Context, userID, workspaceID int64, id stri
 	if err != nil {
 		return nil, err
 	}
-	job, err := c.GitJob(ctx, id, wait)
+	// Read before the agent is asked. Read after, a start that ended between
+	// the agent's answer and the reading would leave a job the agent has by
+	// then answered as missing.
 	started := s.gitJobStarted(workspaceID, id)
+	job, err := c.GitJob(ctx, id, wait)
 	if started == nil || !noSuchGitJob(err) {
 		return job, err
 	}
@@ -136,11 +199,32 @@ func noSuchGitJob(err error) bool {
 	return errors.As(err, &agentErr) && agentErr.StatusCode == http.StatusNotFound
 }
 
-// StopGitJob asks a workspace's job id to stop.
+// StopGitJob asks a workspace's job id to stop. One the agent doesn't have,
+// but that devpad is still starting, as while a project branch's bundle is
+// on its way, has its start given up, so that it never begins. The agent may
+// have it by then all the same, so it is asked again once the start is over:
+// its answer is the job, stopping, or that there is none.
 func (s *service) StopGitJob(ctx context.Context, userID, workspaceID int64, id string) (*agent.GitJob, error) {
 	c, err := s.getAgent(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
+	}
+	// Read before the agent is asked, as in GitJob.
+	started := s.gitJobStarted(workspaceID, id)
+	job, err := c.StopGitJob(ctx, id)
+	if started == nil || !noSuchGitJob(err) {
+		return job, err
+	}
+	s.giveUpGitJobStart(workspaceID, id)
+	// With the start given up, the stop is seen through whatever becomes of
+	// its request: a job the agent has by now would run on with nobody
+	// following it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitJobGiveUpTimeout)
+	defer cancel()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	return c.StopGitJob(ctx, id)
 }
@@ -154,8 +238,11 @@ type gitJobKey struct {
 // workspace, until the returned done is called, so that a caller asking for
 // the job meanwhile isn't told there is none. It is for what takes time
 // before the agent has the job: making a project branch's bundle and
-// sending it.
-func (s *service) GitJobStarting(workspaceID int64, id string) (done func()) {
+// sending it. What starts the job runs on the returned context, which is
+// ctx, but that it also ends, with ErrGitJobStopped as its cause, once the
+// job is asked to stop while the agent has yet to hear of it (StopGitJob).
+func (s *service) GitJobStarting(ctx context.Context, workspaceID int64, id string) (_ context.Context, done func()) {
+	ctx, giveUp := context.WithCancelCause(ctx)
 	key := gitJobKey{workspaceID, id}
 	s.gitJobsMu.Lock()
 	defer s.gitJobsMu.Unlock()
@@ -168,9 +255,14 @@ func (s *service) GitJobStarting(workspaceID int64, id string) (done func()) {
 		s.gitJobsStarting[key] = starting
 	}
 	starting.count++
+	starting.giveUp = append(starting.giveUp, giveUp)
+	if starting.stopped {
+		giveUp(ErrGitJobStopped)
+	}
 	var once sync.Once
-	return func() {
+	return ctx, func() {
 		once.Do(func() {
+			giveUp(nil)
 			s.gitJobsMu.Lock()
 			defer s.gitJobsMu.Unlock()
 			if starting.count--; starting.count == 0 {
@@ -185,6 +277,25 @@ func (s *service) GitJobStarting(workspaceID int64, id string) (done func()) {
 type startingGitJob struct {
 	count int
 	done  chan struct{}
+	// giveUp ends each caller's context, and stopped is set once the job has
+	// been asked to stop, so that a caller since is given up too.
+	giveUp  []context.CancelCauseFunc
+	stopped bool
+}
+
+// giveUpGitJobStart ends the context of whatever is starting the job id,
+// with ErrGitJobStopped, if devpad still is.
+func (s *service) giveUpGitJobStart(workspaceID int64, id string) {
+	s.gitJobsMu.Lock()
+	defer s.gitJobsMu.Unlock()
+	starting := s.gitJobsStarting[gitJobKey{workspaceID, id}]
+	if starting == nil || starting.stopped {
+		return
+	}
+	starting.stopped = true
+	for _, giveUp := range starting.giveUp {
+		giveUp(ErrGitJobStopped)
+	}
 }
 
 // gitJobStarted returns a channel closed once devpad is done starting the

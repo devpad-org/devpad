@@ -197,6 +197,10 @@ for (const [reason, says] of [['cancelled', /stopped/], ['workspace_stopped', /w
   // Devpad's reason is said in the IDE's words.
   const outdated = gitErrorNotice({ failed: "Couldn't pull" }, new ApiError("the workspace's agent is out of date", 409, { error: "the workspace's agent is out of date", reason: 'agent_outdated' }))
   check(outdated.text === `Couldn't pull. ${GIT_REASON_TEXT.agent_outdated({})}` && /Restart the workspace/.test(outdated.text) && !outdated.detail, 'a pull on an agent older than jobs says to restart the workspace')
+  // Stopped while devpad was still handing it to the workspace, it never
+  // began, and says so as a job stopped once running does.
+  const stoppedStart = gitErrorNotice({ failed: "Couldn't pull" }, new ApiError('It was stopped before it began.', 409, { error: 'It was stopped before it began.', reason: 'cancelled' }))
+  check(stoppedStart.text === "Couldn't pull. It was stopped." && !stoppedStart.detail, 'a pull stopped before the workspace had it says it was stopped')
   const unknownReason = gitErrorNotice({ failed: "Couldn't pull" }, new ApiError('No.', 409, { error: 'No.', reason: 'some_new_reason' }))
   check(unknownReason.text === "Couldn't pull" && unknownReason.detail === 'No.', 'a reason this IDE predates shows what devpad said')
 

@@ -132,9 +132,12 @@ type SandboxService interface {
 type ProjectWorkspaceService interface {
 	CreateProjectWorkspace(ctx context.Context, userID int64, spec ProjectWorkspaceSpec) (*Workspace, error)
 	// CheckoutProjectBranch starts a switch to a project branch as the git
-	// job id, which GitJobStarting covers until the workspace has it.
+	// job id, which GitJobStarting covers until the workspace has it: what
+	// starts the job, the reading of its bundle included, runs on the
+	// context it returns, which ends once the job is asked to stop meanwhile
+	// (GitJobStartStopped).
 	CheckoutProjectBranch(ctx context.Context, userID, workspaceID int64, id, branch string, bundle io.Reader, wait time.Duration) (*agent.GitJob, error)
-	GitJobStarting(workspaceID int64, id string) (done func())
+	GitJobStarting(ctx context.Context, workspaceID int64, id string) (_ context.Context, done func())
 	BundleProjectBranch(ctx context.Context, userID, workspaceID int64, branch string) (io.ReadCloser, error)
 	ProjectBranchStatus(ctx context.Context, userID, workspaceID int64, branch string) (*agent.RepoBranchStatus, error)
 	FetchProjectBranches(ctx context.Context, userID, workspaceID int64, branches []string, bundle io.Reader) ([]agent.RepoBranch, error)

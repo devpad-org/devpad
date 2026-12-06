@@ -860,6 +860,33 @@ func readGitStatus(t *testing.T) testGitStatus {
 	return st
 }
 
+// Status lists the jobs running where there is no repo too. Devpad takes a
+// status that lists none, not even an empty list, for an agent from before
+// jobs, and runs no action on it: Initialize and Clone would be refused in
+// the one place they are for.
+func TestStatusListsJobsWhereThereIsNoRepo(t *testing.T) {
+	withWorkspaceRoot(t, t.TempDir())
+	rec := httptest.NewRecorder()
+	handleGitStatus(rec, httptest.NewRequest(http.MethodGet, "/api/git/status", nil))
+	var st struct {
+		IsRepo bool            `json:"isRepo"`
+		Jobs   json.RawMessage `json:"jobs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decoding status %s: %v", rec.Body, err)
+	}
+	if st.IsRepo || string(st.Jobs) != "[]" {
+		t.Fatalf("status with no repo: %s", rec.Body)
+	}
+
+	if res := doGitAction(t, `{"action":"init"}`); res.Outcome != outcomeDone {
+		t.Fatalf("init: %+v", res)
+	}
+	if st := readGitStatus(t); st.Jobs == nil || len(st.Jobs) != 0 {
+		t.Fatalf("status once there is a repo lists %+v", st.Jobs)
+	}
+}
+
 func TestRebaseStopsOnAConflictUntilContinued(t *testing.T) {
 	repo := conflictingRepo(t)
 	mainTip := runGit(t, repo, "rev-parse", "main")

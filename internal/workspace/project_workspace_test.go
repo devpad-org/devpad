@@ -151,6 +151,63 @@ func TestProjectCheckoutStartsOnceItsBundleIsSent(t *testing.T) {
 	}
 }
 
+// A switch to a project branch asked to stop while its bundle is on its way
+// is given up there. The agent has no such job yet, so a stop that only asked
+// it would be lost, and the switch would run once the bundle was in.
+func TestStoppingAProjectCheckoutGivesUpItsBundle(t *testing.T) {
+	svc, ra := setupSandboxService(t)
+	ws, err := svc.CreateProjectWorkspace(context.Background(), 1, ProjectWorkspaceSpec{ProjectID: 7, Name: "proj"})
+	if err != nil {
+		t.Fatalf("create project workspace: %v", err)
+	}
+	// Ended with the test, so that a switch left waiting doesn't outlast it.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// The bundle is read under the context its caller's own note of the
+	// start gave it, as the project service reads the repo's, so it ends
+	// when the start is given up.
+	ctx, started := svc.GitJobStarting(ctx, ws.ID, "job-12345678")
+	defer started()
+	bundle, send := io.Pipe()
+	defer context.AfterFunc(ctx, func() { send.CloseWithError(context.Cause(ctx)) })()
+	sent := make(chan struct{})
+	go func() {
+		send.Write([]byte("half a bun"))
+		close(sent)
+	}()
+	done := make(chan error, 1)
+	go func() {
+		defer started()
+		_, err := svc.CheckoutProjectBranch(ctx, 1, ws.ID, "job-12345678", "main", bundle, time.Minute)
+		done <- err
+	}()
+	<-sent
+
+	if job, err := svc.StopGitJob(context.Background(), 1, ws.ID, "job-12345678"); !noSuchGitJob(err) {
+		t.Fatalf("stopping a switch whose bundle is on its way: %+v %v", job, err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrGitJobStopped) {
+			t.Fatalf("the switch that was stopped: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the bundle went on though its switch was stopped")
+	}
+	// The agent was asked to stop the job before the bundle was given up
+	// and after, in case it had the job by then.
+	stops := 0
+	for _, path := range ra.paths() {
+		if path == "/api/git/jobs/job-12345678/stop?" {
+			stops++
+		}
+	}
+	if stops != 2 {
+		t.Fatalf("asked the agent to stop %d times, want 2: %v", stops, ra.paths())
+	}
+}
+
 func TestProjectWorkspaceOperationsRejectOtherWorkspaces(t *testing.T) {
 	svc, _ := setupSandboxService(t)
 	ctx := context.Background()

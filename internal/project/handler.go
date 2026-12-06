@@ -719,6 +719,9 @@ func handleServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrProtectedBranch), errors.Is(err, ErrPublishProtected), errors.Is(err, ErrDeleteProtected):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, workspace.ErrGitJobStopped):
+		// Says why, as the agent does of a job stopped before git ran.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": workspace.GitJobStoppedText, "reason": workspace.GitJobStoppedReason})
 	case errors.Is(err, workspace.ErrNotStandalone), errors.Is(err, workspace.ErrConverting), errors.Is(err, workspace.ErrRebuilding),
 		errors.Is(err, workspace.ErrAgentOutdated), errors.Is(err, workspace.ErrLifecycleBusy):
 		writeError(w, http.StatusConflict, err.Error())

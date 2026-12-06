@@ -166,7 +166,8 @@ func (s *service) lockWorkspace(projectID int64) func() {
 // keeps its commits. The switch is the workspace's git job id, which the
 // caller chooses and reads as it does any of the workspace's git jobs: it is
 // returned once the branch's bundle is in the workspace, ended if that is
-// within wait.
+// within wait. Asked to stop before then, the switch is given up
+// (workspace.ErrGitJobStopped).
 func (s *service) CheckoutWorkspaceBranch(ctx context.Context, userID, projectID int64, id, branch string, wait time.Duration) (*agent.GitJob, error) {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {
@@ -183,18 +184,30 @@ func (s *service) CheckoutWorkspaceBranch(ctx context.Context, userID, projectID
 		return nil, err
 	}
 	// From before the bundle is made, so that asking for the job meanwhile
-	// says it is on its way.
-	defer s.workspaces.GitJobStarting(ws.ID, id)()
+	// says it is on its way, and stopping it gives the bundle up.
+	ctx, started := s.workspaces.GitJobStarting(ctx, ws.ID, id)
+	defer started()
 	c, err := s.repoAgent(ctx, p)
 	if err != nil {
-		return nil, err
+		return nil, stoppedStart(ctx, err)
 	}
 	bundle, err := c.RepoBundle(ctx, branch)
 	if err != nil {
-		return nil, err
+		return nil, stoppedStart(ctx, err)
 	}
 	defer bundle.Close()
 	return s.workspaces.CheckoutProjectBranch(ctx, userID, ws.ID, id, branch, bundle, wait)
+}
+
+// stoppedStart is err, the failure of a step towards starting a git job on
+// ctx, from GitJobStarting, or workspace.ErrGitJobStopped where the step
+// failed because the job was asked to stop meanwhile: the workspace was
+// never sent it, so nothing ran.
+func stoppedStart(ctx context.Context, err error) error {
+	if workspace.GitJobStartStopped(ctx) {
+		return workspace.ErrGitJobStopped
+	}
+	return err
 }
 
 // validGitJobID is what a workspace's agent takes for a git job's ID.

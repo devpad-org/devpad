@@ -159,16 +159,22 @@ func (s *service) FetchProjectUpstreamBranches(ctx context.Context, userID, work
 // branch is created if it is new, and one there already keeps its commits,
 // only devpad/<branch> moving. It returns the job once the bundle is there,
 // ended if that is within wait, and the job is read as any git job is. A ctx
-// that ends before the bundle has arrived gives up the switch; after, the
-// job runs on.
+// that ends before the bundle has arrived gives up the switch, as does the
+// job being asked to stop by then (ErrGitJobStopped); after, the job runs
+// on. Either must end the bundle too, which a read of it waits on: its
+// caller reads it under the context its own GitJobStarting gave it.
 func (s *service) CheckoutProjectBranch(ctx context.Context, userID, workspaceID int64, id, branch string, bundle io.Reader, wait time.Duration) (*agent.GitJob, error) {
 	_, c, err := s.projectWorkspaceAgent(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	defer s.GitJobStarting(workspaceID, id)()
+	ctx, started := s.GitJobStarting(ctx, workspaceID, id)
+	defer started()
 	job, err := c.RepoCheckout(ctx, id, branch, bundle, wait)
-	return job, outdated(err)
+	if err != nil {
+		return startedOrStopped(ctx, c, id, err)
+	}
+	return job, nil
 }
 
 // ProjectBranchStatus compares a local branch of a project workspace with
