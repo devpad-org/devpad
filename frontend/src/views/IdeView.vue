@@ -1134,6 +1134,10 @@ const backLabel = computed(() => {
         <span class="titlebar-status-text">{{ workspaceStatusLabel === 'none' ? 'no workspace' : workspaceStatusLabel }}</span>
       </span>
       <div class="titlebar-actions">
+        <template v-if="workspaceLive && !mobileProject">
+          <RunControl :workspace-id="workspace?.id ?? 0" @show-panel="showBottomTab('run')" />
+          <div class="titlebar-separator" />
+        </template>
         <InboxPopover
           :current-project-id="projectId"
           :current-workspace-id="workspace?.id ?? null"
@@ -1190,7 +1194,6 @@ const backLabel = computed(() => {
         </button>
         <template v-if="!mobileProject">
         <div class="titlebar-separator" />
-        <!-- Previews any port, so it stands apart from the Run control. -->
         <button
           class="titlebar-btn"
           @click="showPreviewNewTabModal"
@@ -1202,8 +1205,6 @@ const backLabel = computed(() => {
             <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
           </svg>
         </button>
-        <div class="titlebar-separator" />
-        <RunControl :workspace-id="workspace?.id ?? 0" @show-panel="showBottomTab('run')" />
         </template>
         <button
           v-if="isMobile"
