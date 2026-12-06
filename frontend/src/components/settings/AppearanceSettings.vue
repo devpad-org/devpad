@@ -66,7 +66,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
         @click="choose(theme.id)"
         @keydown="onKeydown($event, index)"
       >
-        <!-- A small IDE drawn in the theme's own colours. -->
+        <!-- A small IDE drawn in the theme's own colours: panels on the desk. -->
         <span class="preview" :data-theme="theme.id" aria-hidden="true">
           <span class="preview-bar">
             <span class="preview-dot" />
@@ -148,7 +148,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
   display: flex;
   flex-direction: column;
   height: 132px;
-  background: var(--bg-base);
+  background: var(--bg-desk);
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -158,8 +158,6 @@ function onKeydown(event: KeyboardEvent, index: number) {
   gap: 6px;
   height: 20px;
   padding: 0 8px;
-  background: var(--bg-elevated);
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .preview-dot {
@@ -186,8 +184,17 @@ function onKeydown(event: KeyboardEvent, index: number) {
 
 .preview-body {
   display: flex;
+  gap: 4px;
   flex: 1;
   min-height: 0;
+  padding: 0 4px 4px;
+}
+
+.preview-side,
+.preview-code,
+.preview-term {
+  border: 0.5px solid var(--border-subtle);
+  border-radius: 4px;
 }
 
 .preview-side {
@@ -196,7 +203,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
   gap: 7px;
   width: 26%;
   padding: 9px 8px;
-  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-base);
   overflow: hidden;
 }
 
@@ -221,6 +228,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
 .preview-main {
   display: flex;
   flex-direction: column;
+  gap: 4px;
   flex: 1;
   min-width: 0;
 }
@@ -240,7 +248,6 @@ function onKeydown(event: KeyboardEvent, index: number) {
   gap: 6px;
   padding: 7px 10px;
   background: var(--terminal-bg);
-  border-top: 1px solid var(--border-subtle);
 }
 
 .code-line {

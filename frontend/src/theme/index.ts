@@ -401,7 +401,8 @@ export function registerDevpadTheme(m: typeof MonacoType) {
 // The tab icon and the browser's own chrome follow the theme too.
 function applyDocumentChrome() {
   const t = tokens()
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', tokenHex(t, '--bg-elevated'))
+  // The top of every page is the desk: the app's header or the IDE's title bar.
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', tokenHex(t, '--bg-desk'))
 
   const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
   if (icon) {

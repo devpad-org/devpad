@@ -394,10 +394,12 @@ onUnmounted(() => {
   background: var(--ide-surface-bg);
 }
 
-/* Tabs */
+/* Tabs: each floats in the bar, clear of the panel's rounded corners. */
 .editor-tabs {
   display: flex;
   align-items: stretch;
+  gap: 2px;
+  padding: 5px;
   background: var(--ide-header-bg);
   border-bottom: 0.5px solid var(--border-hairline);
   height: 38px;
@@ -414,11 +416,11 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-2);
   font-size: 0.78rem;
   color: var(--text-secondary);
-  border-right: 0.5px solid var(--border-hairline);
-  border-top: 1.5px solid transparent;
+  border: 0.5px solid transparent;
+  border-radius: var(--radius-md);
   cursor: pointer;
   transition: color var(--transition-fast), background var(--transition-fast);
   white-space: nowrap;
@@ -433,7 +435,7 @@ onUnmounted(() => {
   color: var(--text-primary);
   font-weight: 500;
   background: var(--ide-surface-bg);
-  border-top-color: var(--accent);
+  border-color: var(--border-subtle);
 }
 
 .tab-icon {
@@ -447,13 +449,13 @@ onUnmounted(() => {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--text-muted);
+  background: var(--text-tertiary);
 }
 
 .tab-close {
   font-size: 1rem;
   line-height: 1;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   border-radius: var(--radius-sm);
   width: 18px;
   height: 18px;

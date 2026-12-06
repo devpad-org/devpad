@@ -5,6 +5,10 @@
  * theme by carrying the attribute, which is how the theme picker draws its
  * previews.
  *
+ * --bg-desk is what the app's panels float on: the header, and the IDE's
+ * title bar and status bar, are drawn straight on it. The other surfaces, from
+ * --bg-void (the editor) to --bg-raised (chips), are what panels are made of.
+ *
  * The editor and terminal are themed from the --editor-*, --syntax-* and
  * --term-* tokens here: src/theme/index.ts reads them into Monaco and xterm
  * themes, so those must be plain hex or rgb()/rgba() colours.
@@ -22,6 +26,7 @@
 [data-theme='modern-dark'] {
   color-scheme: dark;
 
+  --bg-desk: #090a0d;
   --bg-void: #0f1115;
   --bg-base: #15181d;
   --bg-elevated: #1b1f26;
@@ -174,6 +179,7 @@
 [data-theme='firefly-dark'] {
   color-scheme: dark;
 
+  --bg-desk: #040d09;
   --bg-void: #06150f;
   --bg-base: #0a1c16;
   --bg-elevated: #11251d;
@@ -337,6 +343,7 @@
 [data-theme='firefly-light'] {
   color-scheme: light;
 
+  --bg-desk: #e2e8d4;
   --bg-void: #fcfdf5;
   --bg-base: #f6f8ec;
   --bg-elevated: #eff2e3;
@@ -489,6 +496,7 @@
   color-scheme: dark;
 
   /* Surfaces */
+  --bg-desk: #161819;
   --bg-void: #1d2021;
   --bg-base: #282828;
   --bg-elevated: #32302f;
@@ -657,6 +665,7 @@
 [data-theme='gruvbox-light'] {
   color-scheme: light;
 
+  --bg-desk: #ebdbb2;
   --bg-void: #f9f5d7;
   --bg-base: #fbf1c7;
   --bg-elevated: #f2e5bc;
@@ -806,6 +815,7 @@
 [data-theme='modern-light'] {
   color-scheme: light;
 
+  --bg-desk: #e5e8ee;
   --bg-void: #ffffff;
   --bg-base: #f7f8fa;
   --bg-elevated: #eff1f5;
@@ -962,6 +972,7 @@
   color-scheme: dark;
 
   /* Polar Night */
+  --bg-desk: #282d38;
   --bg-void: #2e3440;
   --bg-base: #353c4a;
   --bg-elevated: #3b4252;
@@ -1121,6 +1132,7 @@
   color-scheme: light;
 
   /* Snow Storm */
+  --bg-desk: #d8dee9;
   --bg-void: #f5f7fa;
   --bg-base: #eceff4;
   --bg-elevated: #e5e9f0;
@@ -1277,6 +1289,7 @@
 [data-theme='peony-dark'] {
   color-scheme: dark;
 
+  --bg-desk: #0d070c;
   --bg-void: #160c14;
   --bg-base: #1e111b;
   --bg-elevated: #271823;
@@ -1437,6 +1450,7 @@
 [data-theme='peony-light'] {
   color-scheme: light;
 
+  --bg-desk: #f2e2ea;
   --bg-void: #fffbfd;
   --bg-base: #fcf5f8;
   --bg-elevated: #f9eef2;

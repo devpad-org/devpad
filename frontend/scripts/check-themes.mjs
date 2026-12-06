@@ -183,6 +183,14 @@ for (const id of themeIds) {
     for (const name of HUES) check(name, surface, surface === '--bg-raised' ? 3 : 4.5)
     check('--text-dim', surface, 3)
   }
+  // The desk holds no panel content, only the app's header and the IDE's
+  // title bar and status bar: text, the accent and the status colours.
+  for (const name of [...TEXT, '--accent', '--success', '--warning', '--error', '--attention']) check(name, '--bg-desk', 4.5)
+  check('--text-dim', '--bg-desk', 3)
+  // What is hovered there is a plain button; nothing on the desk is selected.
+  for (const name of ['--text-primary', '--text-secondary']) {
+    check(name, '--bg-hover over --bg-desk', 4.5, over(color('--bg-hover'), color('--bg-desk')))
+  }
   // Selected rows and hovered rows sit on a wash over a surface.
   for (const wash of ['--bg-selected', '--bg-hover']) {
     for (const surface of SURFACES.slice(0, 3)) {
