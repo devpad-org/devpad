@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -16,6 +18,10 @@ const (
 	maxCommandReadBytes       = 64 * 1024
 	maxManagedCommandOutput   = 1024 * 1024
 	maxManagedCommandSessions = 8
+	// maxRunCommandSessions bounds the run configurations running at once,
+	// which count apart from the commands agents and setup start, so that
+	// neither keeps the other from starting.
+	maxRunCommandSessions = 8
 	// maxForegroundCommandSessions bounds the running commands whose caller
 	// waits for them to finish, as run_command does. They count apart from
 	// the long-running ones start_command starts, and each ends at its
@@ -49,6 +55,7 @@ var (
 	errCommandSessionNotFound = errors.New("command session not found")
 	errTooManyCommandSessions = errors.New("too many running command sessions")
 	errNoWorkingDirectory     = errors.New("cannot run in that working directory")
+	errBadCommandName         = errors.New("a run configuration's command needs a name, and only it has one")
 	commandSessions           = newCommandSessionManager(maxManagedCommandOutput, maxManagedCommandSessions, managedCommandCleanupAfter)
 )
 
@@ -58,6 +65,7 @@ type commandSessionManager struct {
 	maxOutput     int
 	maxSessions   int
 	maxForeground int
+	maxRun        int
 	cleanupAfter  time.Duration
 }
 
@@ -78,6 +86,14 @@ type managedCommand struct {
 	done          chan struct{}
 	// foreground is a command its caller waits for, as run_command does.
 	foreground bool
+	// source says who started the command (commandSourceRun and the rest),
+	// and name which run configuration it runs, for a run's command only.
+	source string
+	name   string
+	// tty is the terminal a run configuration's command runs in, whose
+	// output a goroutine copies into output until copied is closed.
+	tty    *os.File
+	copied chan struct{}
 	// stopsAt is when a foreground command is stopped if it still runs,
 	// which deadline does.
 	stopsAt  *time.Time
@@ -97,6 +113,71 @@ type commandSessionResult struct {
 	// which tells the host that the agent stops it.
 	StopsAt string `json:"stops_at,omitempty"`
 	Cursor  int64  `json:"cursor"`
+	// Source and Name are what the command was started with.
+	Source string `json:"source,omitempty"`
+	Name   string `json:"name,omitempty"`
+}
+
+// Who started a command, which the host says. A command started without
+// one, as by a host from before sources, has none.
+const (
+	// commandSourceRun is a run configuration the user started, which has
+	// a name, runs in a terminal and counts apart from the others.
+	commandSourceRun = "run"
+	// commandSourceAgent is a long-running command an AI agent started.
+	commandSourceAgent = "agent"
+	// commandSourceSetup is a project's setup script.
+	commandSourceSetup = "setup"
+)
+
+// commandStart is what a command is started with.
+type commandStart struct {
+	command string
+	cwd     string
+	// foreground is a command its caller waits for, which is stopped
+	// once timeout has passed.
+	foreground bool
+	timeout    time.Duration
+	source     string
+	name       string
+	// tty, when set, is the size of the terminal the command runs in.
+	tty *ttySize
+}
+
+// ttySize is the size of a command's terminal.
+type ttySize struct {
+	Cols uint16 `json:"cols"`
+	Rows uint16 `json:"rows"`
+}
+
+// commandPool is which limit a command counts against: foreground
+// commands, run configurations and the rest each have their own.
+type commandPool int
+
+const (
+	poolBackground commandPool = iota
+	poolForeground
+	poolRun
+)
+
+func (s *managedCommand) pool() commandPool {
+	switch {
+	case s.foreground:
+		return poolForeground
+	case s.source == commandSourceRun:
+		return poolRun
+	}
+	return poolBackground
+}
+
+// runningError refuses a run configuration that is already running, naming
+// the command that runs it.
+type runningError struct {
+	running commandSessionResult
+}
+
+func (e *runningError) Error() string {
+	return fmt.Sprintf("%s is already running", e.running.Name)
 }
 
 type commandOutputResult struct {
@@ -126,6 +207,7 @@ func newCommandSessionManager(maxOutput, maxSessions int, cleanupAfter time.Dura
 		maxOutput:     maxOutput,
 		maxSessions:   maxSessions,
 		maxForeground: maxForegroundCommandSessions,
+		maxRun:        maxRunCommandSessions,
 		cleanupAfter:  cleanupAfter,
 	}
 }
@@ -133,7 +215,14 @@ func newCommandSessionManager(maxOutput, maxSessions int, cleanupAfter time.Dura
 // Start starts a long-running command, such as a dev server, which counts
 // against maxSessions while it runs.
 func (m *commandSessionManager) Start(command, cwd string) (*commandSessionResult, error) {
-	return m.start(command, cwd, false, 0)
+	return m.start(commandStart{command: command, cwd: cwd})
+}
+
+// StartRun starts a run configuration's command, named after it, in a
+// terminal of the size given, refusing one whose configuration already
+// runs (a *runningError). It counts against maxRun while it runs.
+func (m *commandSessionManager) StartRun(name, command, cwd string, size ttySize) (*commandSessionResult, error) {
+	return m.start(commandStart{command: command, cwd: cwd, source: commandSourceRun, name: name, tty: &size})
 }
 
 // StartForeground starts a command its caller waits for, which counts
@@ -145,12 +234,49 @@ func (m *commandSessionManager) StartForeground(command, cwd string, timeout tim
 	if timeout <= 0 || timeout > maxForegroundCommandRuntime {
 		timeout = maxForegroundCommandRuntime
 	}
-	return m.start(command, cwd, true, timeout)
+	return m.start(commandStart{command: command, cwd: cwd, foreground: true, timeout: timeout})
 }
 
-func (m *commandSessionManager) start(command, cwd string, foreground bool, timeout time.Duration) (*commandSessionResult, error) {
+// maxListedCommandBytes bounds each command's text in List, which says
+// what each is rather than repeating a long script; its status has it all.
+const maxListedCommandBytes = 4 << 10
+
+// List returns the commands that are not foreground ones, running or kept
+// since they finished, oldest first, each command's text cut short past
+// maxListedCommandBytes.
+func (m *commandSessionManager) List() []commandSessionResult {
+	m.mu.Lock()
+	m.pruneLocked(time.Now().UTC())
+	sessions := make([]*managedCommand, 0, len(m.sessions))
+	for _, session := range m.sessions {
+		if !session.foreground {
+			sessions = append(sessions, session)
+		}
+	}
+	m.mu.Unlock()
+
+	list := make([]commandSessionResult, 0, len(sessions))
+	for _, session := range sessions {
+		result := session.snapshot()
+		result.Command = clipCommandText(result.Command, maxListedCommandBytes)
+		list = append(list, result)
+	}
+	slices.SortFunc(list, func(a, b commandSessionResult) int {
+		if a.StartedAt != b.StartedAt {
+			return strings.Compare(a.StartedAt, b.StartedAt)
+		}
+		return strings.Compare(a.CommandID, b.CommandID)
+	})
+	return list
+}
+
+func (m *commandSessionManager) start(opts commandStart) (*commandSessionResult, error) {
+	command, cwd, foreground := opts.command, opts.cwd, opts.foreground
 	if command == "" {
 		return nil, errors.New("command is required")
+	}
+	if (opts.source == commandSourceRun) != (opts.name != "") || foreground && opts.source == commandSourceRun {
+		return nil, errBadCommandName
 	}
 	if cwd == "" {
 		cwd = workspaceRoot
@@ -175,15 +301,25 @@ func (m *commandSessionManager) start(command, cwd string, foreground bool, time
 		output:     newCommandOutputBuffer(m.maxOutput),
 		done:       make(chan struct{}),
 		foreground: foreground,
+		source:     opts.source,
+		name:       opts.name,
 	}
+	pool := session.pool()
 	limit := m.maxSessions
-	if foreground {
+	switch pool {
+	case poolForeground:
 		limit = m.maxForeground
+	case poolRun:
+		limit = m.maxRun
 	}
 
 	m.mu.Lock()
 	m.pruneLocked(time.Now().UTC())
-	if m.runningSessionsLocked(foreground) >= limit {
+	if running := m.runningConfigurationLocked(opts.name); running != nil {
+		m.mu.Unlock()
+		return nil, &runningError{running: running.snapshot()}
+	}
+	if m.runningSessionsLocked(pool) >= limit {
 		m.mu.Unlock()
 		return nil, errTooManyCommandSessions
 	}
@@ -192,17 +328,24 @@ func (m *commandSessionManager) start(command, cwd string, foreground bool, time
 
 	cmd := exec.Command(commandShell, "-lc", command)
 	cmd.Dir = cwd
-	cmd.Env = processEnv()
-	cmd.SysProcAttr = commandSysProcAttr()
-	cmd.Stdout = session.output
-	cmd.Stderr = session.output
 	if foreground {
 		cmd.WaitDelay = foregroundOutputDelay
 	}
 
-	if err := cmd.Start(); err != nil {
-		m.remove(id)
-		return nil, fmt.Errorf("starting command with %s: %w", commandShell, err)
+	if opts.tty != nil {
+		if err := session.startInTerminal(cmd, *opts.tty); err != nil {
+			m.remove(id)
+			return nil, fmt.Errorf("starting command with %s: %w", commandShell, err)
+		}
+	} else {
+		cmd.Env = processEnv()
+		cmd.SysProcAttr = commandSysProcAttr()
+		cmd.Stdout = session.output
+		cmd.Stderr = session.output
+		if err := cmd.Start(); err != nil {
+			m.remove(id)
+			return nil, fmt.Errorf("starting command with %s: %w", commandShell, err)
+		}
 	}
 
 	session.mu.Lock()
@@ -210,9 +353,9 @@ func (m *commandSessionManager) start(command, cwd string, foreground bool, time
 	session.pid = cmd.Process.Pid
 	session.status = "running"
 	if foreground {
-		stopsAt := time.Now().UTC().Add(timeout)
+		stopsAt := time.Now().UTC().Add(opts.timeout)
 		session.stopsAt = &stopsAt
-		session.deadline = time.AfterFunc(timeout, session.stopAtDeadline)
+		session.deadline = time.AfterFunc(opts.timeout, session.stopAtDeadline)
 	}
 	session.mu.Unlock()
 
@@ -310,16 +453,30 @@ func (m *commandSessionManager) remove(commandID string) {
 	m.mu.Unlock()
 }
 
-// runningSessionsLocked counts the running commands that are foreground
-// ones, or that are not.
-func (m *commandSessionManager) runningSessionsLocked(foreground bool) int {
+// runningSessionsLocked counts the running commands of a pool.
+func (m *commandSessionManager) runningSessionsLocked(pool commandPool) int {
 	running := 0
 	for _, session := range m.sessions {
-		if session.foreground == foreground && session.isActive() {
+		if session.pool() == pool && session.isActive() {
 			running++
 		}
 	}
 	return running
+}
+
+// runningConfigurationLocked is the command that runs the run
+// configuration name, nil when none does or name is empty. One stopping
+// still runs: a restart waits for it to end.
+func (m *commandSessionManager) runningConfigurationLocked(name string) *managedCommand {
+	if name == "" {
+		return nil
+	}
+	for _, session := range m.sessions {
+		if session.source == commandSourceRun && session.name == name && session.isActive() {
+			return session
+		}
+	}
+	return nil
 }
 
 // pruneLocked drops the finished commands kept longer than cleanupAfter,
@@ -329,7 +486,7 @@ func (m *commandSessionManager) pruneLocked(now time.Time) {
 		id string
 		at time.Time
 	}
-	kept := map[bool][]finished{}
+	kept := map[commandPool][]finished{}
 	for id, session := range m.sessions {
 		finishedAt := session.finishedAtTime()
 		switch {
@@ -337,7 +494,7 @@ func (m *commandSessionManager) pruneLocked(now time.Time) {
 		case now.Sub(*finishedAt) > m.cleanupAfter:
 			delete(m.sessions, id)
 		default:
-			kept[session.foreground] = append(kept[session.foreground], finished{id, *finishedAt})
+			kept[session.pool()] = append(kept[session.pool()], finished{id, *finishedAt})
 		}
 	}
 	for _, list := range kept {
@@ -349,4 +506,17 @@ func (m *commandSessionManager) pruneLocked(now time.Time) {
 			delete(m.sessions, f.id)
 		}
 	}
+}
+
+// clipCommandText cuts command short at a character's start once it is
+// longer than limit bytes, marking where with an ellipsis.
+func clipCommandText(command string, limit int) string {
+	if len(command) <= limit {
+		return command
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(command[cut]) {
+		cut--
+	}
+	return command[:cut] + "…"
 }

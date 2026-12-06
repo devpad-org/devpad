@@ -738,7 +738,7 @@ func (f *fakeWorkspaces) command(id int64) string {
 	return f.commands[id]
 }
 
-func (f *fakeWorkspaces) StartCommand(_ context.Context, _, id int64, command, _ string) (*agent.ManagedCommand, error) {
+func (f *fakeWorkspaces) StartCommand(_ context.Context, _, id int64, _ agent.CommandSource, command, _ string) (*agent.ManagedCommand, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.startErr != nil {

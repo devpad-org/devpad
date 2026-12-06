@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/devpad-org/devpad/internal/yamlstrict"
 )
 
 func TestParseReadsJobsInOrder(t *testing.T) {
@@ -191,11 +193,11 @@ func TestParseErrorsQuoteLittleOfTheFile(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: expected an error", name)
 		}
-		if len(err.Error()) > 300 || !strings.Contains(err.Error(), strings.Repeat("k", maxQuoted)+`"…`) {
+		if len(err.Error()) > 300 || !strings.Contains(err.Error(), strings.Repeat("k", yamlstrict.MaxQuoted)+`"…`) {
 			t.Fatalf("%s: error of %d bytes: %.300s", name, len(err.Error()), err)
 		}
 	}
-	if got := quote("a\x1b\u202e"); got != `"a\x1b\u202e"` {
+	if got := yamlstrict.Quote("a\x1b\u202e"); got != `"a\x1b\u202e"` {
 		t.Fatalf("quote escapes nothing: %s", got)
 	}
 }

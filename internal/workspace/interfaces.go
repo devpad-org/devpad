@@ -71,7 +71,7 @@ type FileService interface {
 // CommandService defines workspace command execution.
 type CommandService interface {
 	// StartCommand starts a long-running command, such as a dev server.
-	StartCommand(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error)
+	StartCommand(ctx context.Context, userID, workspaceID int64, source agent.CommandSource, command, cwd string) (*agent.ManagedCommand, error)
 	// StartForegroundCommand starts a command the caller waits for, which
 	// the agent stops once timeout has passed and counts apart from
 	// long-running ones.
@@ -80,6 +80,16 @@ type CommandService interface {
 	// WaitCommand returns a command's status once it has finished, or once
 	// wait has passed while it still runs.
 	WaitCommand(ctx context.Context, userID, workspaceID int64, commandID string, wait time.Duration) (*agent.ManagedCommand, error)
+	ReadCommandOutput(ctx context.Context, userID, workspaceID int64, commandID string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error)
+	StopCommand(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error)
+}
+
+// RunService defines run configurations, which the user starts from the
+// IDE, and the long-running commands that run them and others.
+type RunService interface {
+	RunConfigurations(ctx context.Context, userID, workspaceID int64) (*RunConfigurations, error)
+	StartRunConfiguration(ctx context.Context, userID, workspaceID int64, name string, start RunStart) (*agent.ManagedCommand, error)
+	ListCommands(ctx context.Context, userID, workspaceID int64) ([]agent.ManagedCommand, error)
 	ReadCommandOutput(ctx context.Context, userID, workspaceID int64, commandID string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error)
 	StopCommand(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error)
 }
@@ -214,6 +224,7 @@ type Service interface {
 	AdminService
 	FileService
 	CommandService
+	RunService
 	ProcessService
 	GitService
 	AgentResolver
@@ -236,6 +247,7 @@ type HandlerService interface {
 	FileContentService
 	FileUploadService
 	FileTreeService
+	RunService
 	ProcessService
 	GitService
 	AgentResolver

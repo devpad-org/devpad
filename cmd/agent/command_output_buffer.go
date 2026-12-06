@@ -1,5 +1,7 @@
 package main
 
+import "unicode/utf8"
+
 func newCommandOutputBuffer(max int) *commandOutputBuffer {
 	if max <= 0 {
 		max = maxManagedCommandOutput
@@ -52,6 +54,13 @@ func (b *commandOutputBuffer) snapshot(cursor int64, maxBytes int) (output strin
 	}
 
 	offset := int(cursor - b.start)
+	if truncated {
+		// Where the buffer now starts may be inside a character.
+		for skip := 0; skip < utf8.UTFMax-1 && offset < len(b.data) && !utf8.RuneStart(b.data[offset]); skip++ {
+			offset++
+			cursor++
+		}
+	}
 	available := len(b.data) - offset
 	if available < 0 {
 		available = 0
@@ -59,12 +68,33 @@ func (b *commandOutputBuffer) snapshot(cursor int64, maxBytes int) (output strin
 	size := available
 	if size > maxBytes {
 		size = maxBytes
+		// A read that stops short ends before a character it would cut,
+		// whose bytes the next read starts with.
+		size = runeAlignedEnd(b.data[offset:offset+available], size)
 	}
 
 	chunk := b.data[offset : offset+size]
 	nextCursor = cursor + int64(size)
 	hasMore = nextCursor < b.next
 	return string(chunk), cursor, nextCursor, truncated, hasMore, b.notify
+}
+
+// runeAlignedEnd is size, or less where data[:size] ends partway through a
+// character, so that a read cut there leaves the whole character to the
+// next. It never returns 0, so that a read always moves on, even past
+// bytes that are no character at all.
+func runeAlignedEnd(data []byte, size int) int {
+	for back := 1; back < utf8.UTFMax && back < size; back++ {
+		start := size - back
+		if !utf8.RuneStart(data[start]) {
+			continue
+		}
+		if !utf8.FullRune(data[start:size]) && utf8.FullRune(data[start:]) {
+			return start
+		}
+		break
+	}
+	return size
 }
 
 func (b *commandOutputBuffer) nextCursor() int64 {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/devpad-org/devpad/internal/agent"
 	"github.com/devpad-org/devpad/internal/project"
+	"github.com/devpad-org/devpad/internal/yamlstrict"
 )
 
 // Files are where a commit keeps its pipeline, of which it may have one.
@@ -109,7 +110,7 @@ func resolveAt(ctx context.Context, repo RepoReader, p *project.Project, commit,
 	// The only file found is the first read, so it is never Skipped; one
 	// too large for the agent to read has no contents to hash.
 	if f.TooLarge {
-		out.Invalid = fmt.Errorf("%s: the pipeline is too large to read: it can be at most %s", f.Path, sizeOf(MaxConfigBytes))
+		out.Invalid = fmt.Errorf("%s: the pipeline is too large to read: it can be at most %s", f.Path, yamlstrict.SizeOf(MaxConfigBytes))
 		return out, nil
 	}
 	parse(out, f.Content, f.Path)

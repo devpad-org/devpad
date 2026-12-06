@@ -111,7 +111,7 @@ func (s *stubWorkspaceOps) SearchFiles(ctx context.Context, userID, workspaceID 
 	return nil, nil
 }
 
-func (s *stubWorkspaceOps) StartCommand(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error) {
+func (s *stubWorkspaceOps) StartCommand(ctx context.Context, userID, workspaceID int64, source agent.CommandSource, command, cwd string) (*agent.ManagedCommand, error) {
 	if s.startCommandFn != nil {
 		return s.startCommandFn(ctx, userID, workspaceID, command, cwd)
 	}

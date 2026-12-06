@@ -9,11 +9,14 @@ import { serviceTypeLabel } from '@/components/ide/serviceCatalog'
 
 const props = defineProps<{
   workspaceId: number
-  minimized: boolean
+  // Whether the terminal is on screen, rather than minimized or behind
+  // another tab of the panel.
+  visible: boolean
 }>()
 
 const emit = defineEmits<{
-  'toggle-minimize': []
+  // How the shell's connection is, for the panel's header.
+  status: [status: 'Connected' | 'Reconnecting' | 'Disconnected']
 }>()
 
 const terminalRef = ref<HTMLElement | null>(null)
@@ -25,6 +28,7 @@ const terminalStatus = computed(() => {
   if (reconnecting.value) return 'Reconnecting'
   return 'Disconnected'
 })
+watch(terminalStatus, (status) => emit('status', status), { immediate: true })
 
 const serviceStore = useServiceStore()
 
@@ -259,8 +263,8 @@ watch(() => props.workspaceId, () => {
   connect()
 })
 
-watch(() => props.minimized, (isMinimized) => {
-  if (!isMinimized) {
+watch(() => props.visible, (visible) => {
+  if (visible) {
     nextTick(() => {
       fitAddon?.fit()
       sendResize()
@@ -270,31 +274,8 @@ watch(() => props.minimized, (isMinimized) => {
 </script>
 
 <template>
-  <div class="terminal-panel" :class="{ minimized }">
-    <div class="terminal-header">
-      <span class="terminal-title">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="4 17 10 11 4 5" />
-          <line x1="12" x2="20" y1="19" y2="19" />
-        </svg>
-        Terminal
-      </span>
-      <div class="terminal-indicators">
-        <span class="terminal-status" :class="{ connected, reconnecting }">
-          <span class="status-dot" />
-          {{ terminalStatus }}
-        </span>
-        <button class="terminal-toggle-btn" @click="emit('toggle-minimize')" :title="minimized ? 'Expand terminal' : 'Minimize terminal'">
-          <svg v-if="minimized" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="18 15 12 9 6 15" />
-          </svg>
-          <svg v-else width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="6 9 12 15 18 9" />
-          </svg>
-        </button>
-      </div>
-    </div>
-    <div v-if="missingNotice && !minimized" class="terminal-notice" role="status">
+  <div class="terminal-panel">
+    <div v-if="missingNotice && visible" class="terminal-notice" role="status">
       <span class="terminal-notice-text">{{ missingNotice }}</span>
       <button
         class="terminal-notice-btn"
@@ -310,8 +291,8 @@ watch(() => props.minimized, (isMinimized) => {
         </svg>
       </button>
     </div>
-    <div v-show="!minimized" class="terminal-body" ref="terminalRef" />
-    <div v-if="error && !minimized" class="terminal-error">{{ error }}</div>
+    <div v-show="visible" class="terminal-body" ref="terminalRef" />
+    <div v-if="error && visible" class="terminal-error">{{ error }}</div>
   </div>
 </template>
 
@@ -319,79 +300,9 @@ watch(() => props.minimized, (isMinimized) => {
 .terminal-panel {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   background: var(--terminal-bg);
-}
-
-.terminal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--space-1) var(--space-3);
-  background: var(--bg-elevated);
-  border-bottom: 0.5px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-/* Minimized, the header is all there is: the panel's own edge follows it. */
-.terminal-panel.minimized .terminal-header {
-  border-bottom: none;
-}
-
-.terminal-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-
-.terminal-indicators {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.terminal-status {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 0.72rem;
-  color: var(--text-tertiary);
-}
-
-.terminal-status .status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--error);
-}
-
-.terminal-status.connected .status-dot {
-  background: var(--success);
-}
-
-.terminal-status.reconnecting .status-dot {
-  background: var(--warning);
-}
-
-.terminal-toggle-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-sm);
-  color: var(--text-tertiary);
-  transition: all var(--transition-fast);
-}
-
-.terminal-toggle-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 .terminal-notice {
