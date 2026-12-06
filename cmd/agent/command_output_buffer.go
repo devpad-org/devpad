@@ -65,13 +65,7 @@ func (b *commandOutputBuffer) snapshot(cursor int64, maxBytes int) (output strin
 	if available < 0 {
 		available = 0
 	}
-	size := available
-	if size > maxBytes {
-		size = maxBytes
-		// A read that stops short ends before a character it would cut,
-		// whose bytes the next read starts with.
-		size = runeAlignedEnd(b.data[offset:offset+available], size)
-	}
+	size := wholeCharEnd(b.data[offset:offset+available], min(available, maxBytes), !b.ended)
 
 	chunk := b.data[offset : offset+size]
 	nextCursor = cursor + int64(size)
@@ -79,22 +73,42 @@ func (b *commandOutputBuffer) snapshot(cursor int64, maxBytes int) (output strin
 	return string(chunk), cursor, nextCursor, truncated, hasMore, b.notify
 }
 
-// runeAlignedEnd is size, or less where data[:size] ends partway through a
-// character, so that a read cut there leaves the whole character to the
-// next. It never returns 0, so that a read always moves on, even past
-// bytes that are no character at all.
-func runeAlignedEnd(data []byte, size int) int {
-	for back := 1; back < utf8.UTFMax && back < size; back++ {
+// wholeCharEnd is where a read of data[:size] ends: size, or before a
+// character that size would cut, so that the next read has it whole: when
+// the rest of its bytes follow in data, or when they are yet to be written
+// (more: the command has not ended), as where a read reaches the end of
+// what the command has written so far. A read cut short of a character
+// whose bytes are all here is never empty, so that reads always move on,
+// even past bytes that are no character at all.
+func wholeCharEnd(data []byte, size int, more bool) int {
+	for back := 1; back < utf8.UTFMax && back <= size; back++ {
 		start := size - back
 		if !utf8.RuneStart(data[start]) {
 			continue
 		}
-		if !utf8.FullRune(data[start:size]) && utf8.FullRune(data[start:]) {
+		switch {
+		case utf8.FullRune(data[start:size]):
+			return size
+		case utf8.FullRune(data[start:]):
+			if start == 0 {
+				return size
+			}
+			return start
+		case more:
 			return start
 		}
-		break
+		return size
 	}
 	return size
+}
+
+// end says the command has ended: nothing more will be written, so a read
+// gives what is left even where it ends partway through a character.
+func (b *commandOutputBuffer) end() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ended = true
+	b.signalLocked()
 }
 
 func (b *commandOutputBuffer) nextCursor() int64 {

@@ -104,6 +104,8 @@ func (s *managedCommand) wait() {
 		<-s.copied
 	}
 
+	s.output.end()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -132,20 +134,32 @@ func (s *managedCommand) wait() {
 	s.output.signal()
 }
 
+// stop asks the command to end, kills it if it has not after
+// managedCommandStopGraceTime, and returns once it has ended. A command
+// another stop is already ending is not asked again, but this stop still
+// waits for it to end, and kills it in its turn, since the other stop may
+// have given up: so a stop that returns nil has always seen the command end.
 func (s *managedCommand) stop(ctx context.Context) error {
 	s.mu.Lock()
-	if s.status != "running" && s.status != "starting" {
+	ask := false
+	switch s.status {
+	case "running", "starting":
+		s.stopRequested = true
+		s.status = "stopping"
+		ask = true
+	case "stopping":
+	default:
 		s.mu.Unlock()
 		return nil
 	}
-	s.stopRequested = true
-	s.status = "stopping"
 	pid := s.pid
 	done := s.done
 	s.mu.Unlock()
 
-	if err := signalProcessGroup(pid, syscall.SIGTERM); err != nil {
-		return fmt.Errorf("stopping command: %w", err)
+	if ask {
+		if err := signalProcessGroup(pid, syscall.SIGTERM); err != nil {
+			return fmt.Errorf("stopping command: %w", err)
+		}
 	}
 
 	timer := time.NewTimer(managedCommandStopGraceTime)
@@ -183,7 +197,12 @@ func (s *managedCommand) stopAtDeadline() {
 func (s *managedCommand) isActive() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.status == "starting" || s.status == "running" || s.status == "stopping"
+	return commandStatusActive(s.status)
+}
+
+// commandStatusActive is whether a command with this status has yet to end.
+func commandStatusActive(status string) bool {
+	return status == "starting" || status == "running" || status == "stopping"
 }
 
 func (s *managedCommand) finishedAtTime() *time.Time {

@@ -55,13 +55,18 @@ func readRunConfigurations(ctx context.Context, c *agent.Client) (*RunConfigurat
 	result := &RunConfigurations{Configurations: []runconfig.Configuration{}}
 	var found []string
 	var data []byte
+	var unreadable string
 	for _, file := range runconfig.Files() {
 		content, err := c.ReadFile(ctx, file)
 		var agentErr *agent.AgentError
-		if errors.As(err, &agentErr) && agentErr.StatusCode == http.StatusNotFound {
+		switch {
+		case errors.As(err, &agentErr) && agentErr.StatusCode == http.StatusNotFound:
 			continue
-		}
-		if err != nil {
+		case errors.As(err, &agentErr) && fileUnreadable(agentErr.StatusCode):
+			// The file is there, but the agent won't or can't read it:
+			// that is the file's problem, which the IDE shows with it.
+			unreadable = fmt.Sprintf("can't read %s: %s", file, agentErr.Message)
+		case err != nil:
 			return nil, fmt.Errorf("reading %s: %w", file, err)
 		}
 		found = append(found, file)
@@ -72,6 +77,10 @@ func readRunConfigurations(ctx context.Context, c *agent.Client) (*RunConfigurat
 		return result, nil
 	case 1:
 		result.File = found[0]
+		if unreadable != "" {
+			result.Error = unreadable
+			return result, nil
+		}
 	default:
 		result.File = found[0]
 		result.Error = fmt.Sprintf("the workspace has both %s and %s: keep one", found[0], found[1])
@@ -84,6 +93,14 @@ func readRunConfigurations(ctx context.Context, c *agent.Client) (*RunConfigurat
 	}
 	result.Configurations = cfg.Configurations
 	return result, nil
+}
+
+// fileUnreadable is whether the agent's answer to reading a file is about
+// the file: it refuses the path (400, such as a link out of the workspace)
+// or can't read what is there (500, such as a file it has no permission to
+// read). Any other answer, such as one refusing devpad's token, is not.
+func fileUnreadable(status int) bool {
+	return status == http.StatusBadRequest || status == http.StatusInternalServerError
 }
 
 // StartRunConfiguration starts the run configuration name, as the run file

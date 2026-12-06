@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { RUN_FILE_TEMPLATE, commandActive } from '@/api/run'
-import { workspaceApi } from '@/api/workspaces'
+import { RUN_FILE, commandActive } from '@/api/run'
 import RunIcon from '@/components/ide/RunIcon.vue'
 import { ideShellKey } from '@/components/ide/ideShell'
 import { runKey, useRunStore } from '@/stores/runs'
-import { useToastStore } from '@/stores/toasts'
 
 // The title bar's Run control: the configuration it runs, Run or Stop and
 // Restart for it, and a menu that picks it from the run file. The Run
@@ -23,11 +21,9 @@ const emit = defineEmits<{
 }>()
 
 const runs = useRunStore()
-const toasts = useToastStore()
 const shell = inject(ideShellKey, null)
 const route = useRoute()
 
-const RUN_FILE = '.devpad/run.yml'
 const MENU_WIDTH = 300
 const EDGE = 16
 const GAP = 6
@@ -126,14 +122,8 @@ function openRunFile() {
 
 async function createRunFile() {
   close()
-  try {
-    await workspaceApi.writeFile(props.workspaceId, `/workspace/${RUN_FILE}`, RUN_FILE_TEMPLATE)
-  } catch (e) {
-    toasts.show({ tone: 'error', key: 'run-file', text: `Couldn't create ${RUN_FILE}`, detail: e instanceof Error ? e.message : undefined })
-    return
-  }
-  await runs.refreshConfigs()
-  shell?.openFile(`/workspace/${RUN_FILE}`)
+  const file = await runs.createRunFile()
+  if (file) shell?.openFile(`/workspace/${file}`)
 }
 </script>
 
@@ -288,7 +278,6 @@ async function createRunFile() {
 
 .run-select-dot.running {
   background: var(--success);
-  box-shadow: 0 0 0 2px var(--success-bg);
 }
 
 /* The icon's colour says what it does. */

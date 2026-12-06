@@ -199,6 +199,9 @@ type commandOutputBuffer struct {
 	next   int64
 	max    int
 	notify chan struct{}
+	// ended is set once the command has ended, after which reads no
+	// longer hold back a character that ends what has been written.
+	ended bool
 }
 
 func newCommandSessionManager(maxOutput, maxSessions int, cleanupAfter time.Duration) *commandSessionManager {
@@ -255,18 +258,20 @@ func (m *commandSessionManager) List() []commandSessionResult {
 	}
 	m.mu.Unlock()
 
+	// By when each started, not its text: RFC 3339 drops trailing zeros
+	// from fractions of a second, so the text sorts .1 after .12.
+	slices.SortFunc(sessions, func(a, b *managedCommand) int {
+		if c := a.startedAt.Compare(b.startedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.id, b.id)
+	})
 	list := make([]commandSessionResult, 0, len(sessions))
 	for _, session := range sessions {
 		result := session.snapshot()
 		result.Command = clipCommandText(result.Command, maxListedCommandBytes)
 		list = append(list, result)
 	}
-	slices.SortFunc(list, func(a, b commandSessionResult) int {
-		if a.StartedAt != b.StartedAt {
-			return strings.Compare(a.StartedAt, b.StartedAt)
-		}
-		return strings.Compare(a.CommandID, b.CommandID)
-	})
 	return list
 }
 
@@ -409,7 +414,10 @@ func (m *commandSessionManager) ReadOutput(ctx context.Context, commandID string
 
 	for {
 		result, notify := session.outputSnapshot(cursor, maxBytes)
-		if result.Output != "" || result.Status != "running" || waitMS == 0 {
+		// A command waits for output until it has ended: one stopping
+		// may still write, and one asked for its output only to answer
+		// at once would be asked again at once.
+		if result.Output != "" || !commandStatusActive(result.Status) || waitMS == 0 {
 			return &result, nil
 		}
 

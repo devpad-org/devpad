@@ -33,6 +33,11 @@ func (f *fakeRunAgent) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/file":
 		content, ok := f.files[r.URL.Query().Get("path")]
+		if content == unreadableRunFile {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "path resolves outside the workspace"})
+			return
+		}
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "file not found"})
@@ -77,6 +82,9 @@ func (f *fakeRunAgent) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// unreadableRunFile is a run file the fake agent refuses to read.
+const unreadableRunFile = "\x00unreadable"
+
 const devRunFile = `configurations:
   dev:
     run: npm run dev
@@ -96,6 +104,9 @@ func TestRunConfigurationsReadsTheRunFile(t *testing.T) {
 		"yaml": {map[string]string{".devpad/run.yaml": devRunFile}, RunConfigurations{File: ".devpad/run.yaml"}},
 		"both": {map[string]string{".devpad/run.yml": devRunFile, ".devpad/run.yaml": devRunFile}, RunConfigurations{
 			File: ".devpad/run.yml", Error: "the workspace has both .devpad/run.yml and .devpad/run.yaml: keep one",
+		}},
+		"unreadable": {map[string]string{".devpad/run.yml": unreadableRunFile}, RunConfigurations{
+			File: ".devpad/run.yml", Error: "can't read .devpad/run.yml: path resolves outside the workspace",
 		}},
 		"invalid": {map[string]string{".devpad/run.yml": "configurations:\n  dev: {}\n"}, RunConfigurations{
 			File: ".devpad/run.yml", Error: "line 2: configuration dev has nothing to run: add run with its commands",

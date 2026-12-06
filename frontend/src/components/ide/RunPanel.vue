@@ -4,10 +4,8 @@ import DocLink from '@/components/DocLink.vue'
 import RunIcon from '@/components/ide/RunIcon.vue'
 import RunOutput from '@/components/ide/RunOutput.vue'
 import { ideShellKey } from '@/components/ide/ideShell'
-import { RUN_FILE_TEMPLATE, commandActive, type WorkspaceCommand } from '@/api/run'
-import { workspaceApi } from '@/api/workspaces'
+import { RUN_FILE, commandActive, type WorkspaceCommand } from '@/api/run'
 import { useRunStore, type RunEntry } from '@/stores/runs'
-import { useToastStore } from '@/stores/toasts'
 import { openPortPreview } from '@/components/ide/runPreview'
 
 // The Run panel, beside the terminal: the workspace's run configurations
@@ -21,10 +19,7 @@ const props = defineProps<{
 }>()
 
 const runs = useRunStore()
-const toasts = useToastStore()
 const shell = inject(ideShellKey, null)
-
-const RUN_FILE = '.devpad/run.yml'
 
 const shown = computed(() => runs.shown)
 const shownActive = computed(() => !!shown.value?.command && commandActive(shown.value.command.status))
@@ -60,14 +55,8 @@ function openRunFile() {
 }
 
 async function createRunFile() {
-  try {
-    await workspaceApi.writeFile(props.workspaceId, `/workspace/${RUN_FILE}`, RUN_FILE_TEMPLATE)
-  } catch (e) {
-    toasts.show({ tone: 'error', key: 'run-file', text: `Couldn't create ${RUN_FILE}`, detail: e instanceof Error ? e.message : undefined })
-    return
-  }
-  await runs.refreshConfigs()
-  shell?.openFile(`/workspace/${RUN_FILE}`)
+  const file = await runs.createRunFile()
+  if (file) shell?.openFile(`/workspace/${file}`)
 }
 
 function preview(port: number) {
@@ -309,7 +298,6 @@ function preview(port: number) {
 
 .run-dot.tone-running {
   background: var(--success);
-  box-shadow: 0 0 0 2px var(--success-bg);
 }
 
 .run-dot.tone-ok {

@@ -28,7 +28,9 @@ func readAllCommandOutput(t *testing.T, manager *commandSessionManager, commandI
 			t.Fatalf("read output: %v", err)
 		}
 		out.WriteString(result.Output)
-		if !result.HasMore {
+		// A running command's read can stop short of a character it has
+		// yet to finish writing, which is more to come but not yet.
+		if !result.HasMore || result.NextCursor == cursor {
 			return out.String()
 		}
 		cursor = result.NextCursor
@@ -385,5 +387,123 @@ func TestCommandOutputStartsAtACharacterOnceTruncated(t *testing.T) {
 	chunk, cursor, _, truncated, _, _ := buffer.snapshot(0, 100)
 	if !truncated || chunk != "✓" || cursor != 5 {
 		t.Fatalf("read %q from %d (truncated %v), want ✓ from 5", chunk, cursor, truncated)
+	}
+}
+
+// startCommandIgnoringStop starts a run that ignores SIGTERM, so that a
+// stop takes managedCommandStopGraceTime, and waits until it runs.
+func startCommandIgnoringStop(t *testing.T, manager *commandSessionManager) string {
+	t.Helper()
+	session, err := manager.StartRun("dev", `trap '' TERM; echo ready; while :; do sleep 0.1; done`, t.TempDir(), ttySize{})
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(readAllCommandOutput(t, manager, session.CommandID), "ready") {
+		if time.Now().After(deadline) {
+			t.Fatal("the command never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return session.CommandID
+}
+
+func TestStoppingACommandAnotherStopIsEndingWaitsForItToEnd(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+	id := startCommandIgnoringStop(t, manager)
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := manager.Stop(context.Background(), id)
+		first <- err
+	}()
+	waitForCommandStatus(t, manager, id, "stopping")
+
+	// A read waits until the command has ended, rather than answering at
+	// once all the while it stops.
+	cursor := readAllCommandOutputCursor(t, manager, id)
+	read := make(chan *commandOutputResult, 1)
+	go func() {
+		result, err := manager.ReadOutput(context.Background(), id, cursor, maxCommandReadBytes, 5000)
+		if err != nil {
+			t.Errorf("read output: %v", err)
+		}
+		read <- result
+	}()
+
+	status, err := manager.Stop(context.Background(), id)
+	if err != nil {
+		t.Fatalf("second stop: %v", err)
+	}
+	if status.Status != "stopped" {
+		t.Fatalf("the second stop returned with the command %s, want stopped", status.Status)
+	}
+	if err := <-first; err != nil {
+		t.Fatalf("first stop: %v", err)
+	}
+	if result := <-read; result == nil || result.Status != "stopped" {
+		t.Fatalf("the read answered %+v while the command stopped, want it to wait for the end", result)
+	}
+}
+
+// readAllCommandOutputCursor is where a command's output ends so far.
+func readAllCommandOutputCursor(t *testing.T, manager *commandSessionManager, commandID string) int64 {
+	t.Helper()
+	cursor := int64(0)
+	for {
+		result, err := manager.ReadOutput(context.Background(), commandID, cursor, maxCommandReadBytes, 0)
+		if err != nil {
+			t.Fatalf("read output: %v", err)
+		}
+		if !result.HasMore || result.NextCursor == cursor {
+			return result.NextCursor
+		}
+		cursor = result.NextCursor
+	}
+}
+
+func TestCommandOutputHoldsBackAPartCharacterUntilTheCommandEnds(t *testing.T) {
+	buffer := newCommandOutputBuffer(1024)
+	text := "ab✓"
+	_, _ = buffer.Write([]byte(text[:3])) // "ab" and the first byte of ✓
+
+	chunk, _, next, _, hasMore, _ := buffer.snapshot(0, 100)
+	if chunk != "ab" || next != 2 || !hasMore {
+		t.Fatalf("read %q up to %d (more %v), want ab up to 2 with more to come", chunk, next, hasMore)
+	}
+	_, _ = buffer.Write([]byte(text[3:4]))
+	if chunk, _, next, _, _, _ := buffer.snapshot(2, 100); chunk != "" || next != 2 {
+		t.Fatalf("read %q up to %d, want nothing while ✓ is still partly written", chunk, next)
+	}
+	_, _ = buffer.Write([]byte(text[4:]))
+	if chunk, _, next, _, hasMore, _ := buffer.snapshot(2, 100); chunk != "✓" || next != 5 || hasMore {
+		t.Fatalf("read %q up to %d (more %v), want ✓ up to 5", chunk, next, hasMore)
+	}
+
+	// Once the command has ended, nothing will complete a part character.
+	ended := newCommandOutputBuffer(1024)
+	_, _ = ended.Write([]byte{'x', 0xe2, 0x9c})
+	ended.end()
+	if chunk, _, next, _, hasMore, _ := ended.snapshot(0, 100); next != 3 || hasMore || !strings.HasPrefix(chunk, "x") {
+		t.Fatalf("read %q up to %d (more %v), want everything once ended", chunk, next, hasMore)
+	}
+}
+
+func TestListCommandsOrdersByWhenEachStarted(t *testing.T) {
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+	second := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	// As text, …00.1Z sorts after …00.12Z, and …00Z after …00.5Z.
+	for i, at := range []time.Duration{0, 100 * time.Millisecond, 120 * time.Millisecond, 500 * time.Millisecond} {
+		id := "cmd_" + strconv.Itoa(3-i)
+		manager.sessions[id] = &managedCommand{id: id, status: "running", startedAt: second.Add(at), output: newCommandOutputBuffer(16)}
+	}
+
+	var got []string
+	for _, command := range manager.List() {
+		got = append(got, command.CommandID)
+	}
+	if strings.Join(got, " ") != "cmd_3 cmd_2 cmd_1 cmd_0" {
+		t.Fatalf("listed %v, want them in the order they started", got)
 	}
 }

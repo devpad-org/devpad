@@ -2,13 +2,18 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { ApiError } from '@/api/client'
 import {
+  RUN_FILE,
+  RUN_FILE_TEMPLATE,
   commandActive,
   isRunningRefusal,
   runApi,
+  touchesRunFile,
   type RunConfiguration,
   type RunConfigurations,
   type WorkspaceCommand,
 } from '@/api/run'
+import { workspaceApi } from '@/api/workspaces'
+import { useFileWatcher } from '@/composables/useFileWatcher'
 import { pollFailure, usePolling, type PollOutcome } from '@/composables/usePolling'
 import { useToastStore } from '@/stores/toasts'
 
@@ -21,6 +26,10 @@ import { useToastStore } from '@/stores/toasts'
 // How often the list of commands is read, which tells of commands that
 // ended or that an agent started.
 const COMMANDS_POLL_MS = 3000
+
+// How long the run file is left after it changes before it is read again,
+// so that a save that writes it in steps is read once.
+const RUN_FILE_SETTLE_MS = 300
 
 // A row of the Run panel: a configuration from the run file, with the last
 // command that ran it, or a command an agent started.
@@ -116,6 +125,24 @@ export const useRunStore = defineStore('runs', () => {
 
   const polling = usePolling(readCommands, COMMANDS_POLL_MS, computed(() => workspaceId.value > 0))
 
+  // The run file is read again whenever it changes, however it does: saved
+  // in the editor, written in a terminal, or brought by a pull. Pinia makes
+  // the store inside whichever component first asks for it, and the watcher
+  // must not close with that component.
+  const watcher = useFileWatcher(() => workspaceId.value, { closeOnUnmount: false })
+  let runFileTimer: ReturnType<typeof setTimeout> | null = null
+  function runFileChanged() {
+    if (runFileTimer) clearTimeout(runFileTimer)
+    runFileTimer = setTimeout(() => {
+      runFileTimer = null
+      void refreshConfigs()
+    }, RUN_FILE_SETTLE_MS)
+  }
+  watcher.onEvent((event) => {
+    if (touchesRunFile(event.path)) runFileChanged()
+  })
+  watcher.onResync(runFileChanged)
+
   // Binds the store to a workspace, or with 0 to none, dropping everything
   // it knew of the last one.
   function bind(id: number) {
@@ -129,7 +156,14 @@ export const useRunStore = defineStore('runs', () => {
     busy.value = new Set()
     shownKey.value = null
     selectedName.value = id ? localStorage.getItem(selectionStorageKey(id)) : null
-    if (id) void refreshConfigs()
+    if (runFileTimer) clearTimeout(runFileTimer)
+    runFileTimer = null
+    if (id) {
+      watcher.connect()
+      void refreshConfigs()
+    } else {
+      watcher.disconnect()
+    }
   }
 
   // Reads the run file again, as it is in the workspace now.
@@ -147,6 +181,34 @@ export const useRunStore = defineStore('runs', () => {
       if (gen !== generation) return
       configsError.value = e instanceof Error ? e.message : 'The run file could not be read.'
     }
+  }
+
+  // Creates the run file from its template and says where it is, or where
+  // the run file the workspace already has is, which it leaves as it is:
+  // what the IDE last read may be old, as the user or a pull may have
+  // written one since. Null when it is neither.
+  async function createRunFile(): Promise<string | null> {
+    const id = workspaceId.value
+    const gen = generation
+    if (!id) return null
+    await refreshConfigs()
+    if (gen !== generation) return null
+    if (configsError.value) {
+      toasts.show({ tone: 'error', key: 'run-file', text: `Couldn't create ${RUN_FILE}`, detail: configsError.value })
+      return null
+    }
+    if (configs.value?.file) return configs.value.file
+    try {
+      await workspaceApi.writeFile(id, `/workspace/${RUN_FILE}`, RUN_FILE_TEMPLATE)
+    } catch (e) {
+      if (gen === generation) {
+        toasts.show({ tone: 'error', key: 'run-file', text: `Couldn't create ${RUN_FILE}`, detail: e instanceof Error ? e.message : undefined })
+      }
+      return null
+    }
+    if (gen !== generation) return null
+    await refreshConfigs()
+    return RUN_FILE
   }
 
   async function readCommands(): Promise<PollOutcome> {
@@ -279,6 +341,7 @@ export const useRunStore = defineStore('runs', () => {
     latestByName,
     bind,
     refreshConfigs,
+    createRunFile,
     refreshCommands: () => polling.poll(),
     select,
     show,

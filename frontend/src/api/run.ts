@@ -105,6 +105,16 @@ export const runApi = {
 }
 
 // What a new run file starts with: one configuration to edit.
+// The run file the IDE creates; a workspace may have .devpad/run.yaml
+// instead, which RunConfigurations.file names.
+export const RUN_FILE = '.devpad/run.yml'
+
+// Whether a path the file watcher names may change what the run file says:
+// either run file, or the folder holding them.
+export function touchesRunFile(path: string): boolean {
+  return path === '/workspace/.devpad' || path === '/workspace/.devpad/run.yml' || path === '/workspace/.devpad/run.yaml'
+}
+
 export const RUN_FILE_TEMPLATE = `# Commands to start and stop from the IDE's Run menu.
 # See the docs: Projects > Run configurations.
 configurations:
