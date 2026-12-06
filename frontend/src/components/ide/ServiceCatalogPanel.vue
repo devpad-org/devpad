@@ -102,7 +102,7 @@ async function deployService(row: CatalogRow) {
     <div v-if="addError" class="catalog-error" role="alert">{{ addError }}</div>
 
     <p v-if="rows.length === 0" class="catalog-empty">
-      {{ store.loading ? 'Loading services…' : store.error ?? 'No services available.' }}
+      {{ store.error ?? (store.loadedFor === workspaceId ? 'No services available.' : 'Loading services…') }}
     </p>
 
     <section v-if="attachedRows.length" class="catalog-section" aria-labelledby="catalog-attached">

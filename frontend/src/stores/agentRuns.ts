@@ -10,7 +10,12 @@ export function isAgentRunActiveStatus(status: AgentRunStatus): boolean {
 
 export const useAgentRunStore = defineStore('agentRuns', () => {
   const runs = ref<AgentRun[]>([])
-  const loading = ref(false)
+  // The workspace whose runs were last read, null before any are: the panel
+  // shows it is loading only until then, never while it reads them again.
+  const loadedFor = ref<number | null>(null)
+  // Bumped for each read of a workspace's runs, so a slow response can't
+  // overwrite a newer one.
+  let fetchSeq = 0
   const error = ref<string | null>(null)
   const cancellingRunIds = ref<Set<number>>(new Set())
 
@@ -52,21 +57,22 @@ export const useAgentRunStore = defineStore('agentRuns', () => {
   }
 
   async function fetchRuns(workspaceId: number): Promise<void> {
+    const seq = ++fetchSeq
     if (workspaceId <= 0) {
       runs.value = []
       error.value = 'Workspace is required to load agent runs'
       return
     }
 
-    loading.value = true
     try {
       const res = await aiApi.listAgentRuns(workspaceId)
+      if (seq !== fetchSeq) return
       runs.value = res.runs
+      loadedFor.value = workspaceId
       error.value = null
     } catch (err) {
+      if (seq !== fetchSeq) return
       error.value = err instanceof Error ? err.message : 'Failed to load agent runs'
-    } finally {
-      loading.value = false
     }
   }
 
@@ -110,7 +116,7 @@ export const useAgentRunStore = defineStore('agentRuns', () => {
 
   return {
     runs,
-    loading,
+    loadedFor,
     error,
     activeRuns,
     upsertRun,
