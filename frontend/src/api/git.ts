@@ -24,11 +24,35 @@ export interface GitStatus {
   blocked?: Partial<Record<GitAction, GitReason>>
   // Work holding the repo, which refuses every action that writes it.
   busy?: GitBusy | null
-  // The agent's rebase takes keepPublished, which an older one ignores.
-  keepsPublished?: boolean
+  // The git actions running in the workspace, here or from elsewhere, such
+  // as another tab; none is an empty list. Absent or null from an agent
+  // older than jobs, which a workspace keeps until it starts again, and on
+  // which devpad runs no git action (agentOutdated in utils/gitResult.ts).
+  jobs?: GitJob[] | null
 }
 
-// The actions POST /git/action takes.
+// A git action running in the workspace, or one that has ended, with what
+// it came to. The workspace's agent keeps it, so the request that starts one
+// needn't last as long as git does: the IDE names the job, and reads it by
+// that name however long it takes, and whatever becomes of its requests
+// meanwhile.
+export interface GitJob {
+  id: string
+  // The action, as GitAction names it.
+  action: string
+  // starting: devpad has yet to hand it to the workspace, as while a
+  // project branch's bundle is on its way.
+  state: 'starting' | 'running' | 'done'
+  startedAt: string
+  finishedAt?: string
+  // A running job that has been asked to stop.
+  stopping?: boolean
+  // What a job that is done came to.
+  result?: GitActionResult
+}
+
+
+// The actions a git job runs (POST /git/jobs).
 export type GitAction =
   | 'stage'
   | 'unstage'
@@ -118,7 +142,12 @@ export type GitReason =
   | 'published_commits'
   | 'not_fully_merged'
   | 'ssh_host_key'
-  | 'timed_out'
+  // The user stopped the action.
+  | 'cancelled'
+  // The workspace stopped as the action ran.
+  | 'workspace_stopped'
+  // Devpad's own: the workspace's agent is older than git jobs.
+  | 'agent_outdated'
 
 // Work holding a workspace repo: one of devpad's git actions, or git run
 // outside them, such as a rebase in a terminal.
@@ -128,6 +157,8 @@ export interface GitBusy {
   terminal?: boolean
   // When devpad's action started.
   since?: string
+  // The job running devpad's action, by which it can be stopped.
+  job?: string
 }
 
 // A rebase, merge, cherry-pick or revert that has stopped part-way,
@@ -211,12 +242,10 @@ export interface GitSshHostKey {
   rawOutput?: string
 }
 
-// What an action did, worked out from the repo before and after it. An
-// agent older than outcomes sends only success, output, error and
-// sshHostKey.
+// What an action did, worked out from the repo before and after it.
 export interface GitActionResult {
   success: boolean
-  outcome?: GitOutcome
+  outcome: GitOutcome
   reason?: GitReason
   // Git's own text, for showing only.
   output: string
@@ -235,7 +264,20 @@ export interface GitActionResult {
   // The conflicted files Stage all left out, or those a conflict_markers
   // refusal names.
   paths?: string[]
+  // What a switch to a project branch brought into the workspace.
+  checkout?: GitProjectCheckout
   sshHostKey?: GitSshHostKey
+}
+
+// What a switch to a project branch brought into the workspace's repo.
+export interface GitProjectCheckout {
+  branch: string
+  // The workspace's copy of the project's branch, devpad/<branch>, and its
+  // commit once the bundle is in.
+  upstream: string
+  upstreamSha?: string
+  // The workspace had no such branch, and got one from the project's.
+  created?: boolean
 }
 
 // done: it did what it was asked. unchanged: a merge, pull, rebase or
@@ -319,12 +361,14 @@ export const gitApi = {
       .then((r) => r.diff)
   },
 
-  // Runs a git action. Only the workspace git store calls it, so that every
-  // action's result reaches the rest of the IDE.
-  action(workspaceId: number, action: GitAction, opts: GitActionOptions = {}): Promise<GitActionResult> {
-    return apiClient.post<GitActionResult>(
-      `/api/workspaces/${workspaceId}/git/action`,
+  // Starts a git action as the job id, and answers with the job, once it
+  // has ended if that is within waitMs. Only the workspace git store calls
+  // it, so that every action's result reaches the rest of the IDE.
+  startJob(workspaceId: number, id: string, action: GitAction, opts: GitActionOptions = {}, waitMs = 0): Promise<GitJob> {
+    return apiClient.post<GitJob>(
+      `/api/workspaces/${workspaceId}/git/jobs?wait_ms=${waitMs}`,
       {
+        id,
         action,
         files: opts.files ?? [],
         message: opts.message ?? '',
@@ -344,13 +388,25 @@ export const gitApi = {
     )
   },
 
-  acceptSshHostKey(workspaceId: number, hostKey: GitSshHostKey): Promise<GitActionResult> {
-    return gitApi.action(workspaceId, 'accept-ssh-host-key', {
-      host: hostKey.host,
-      keyType: hostKey.keyType,
-      fingerprint: hostKey.fingerprint,
-    })
+  // Reads the job id, first waiting up to waitMs for it to end. A 404 is a
+  // workspace that has no such job, as once it has started again.
+  job(workspaceId: number, id: string, waitMs = 0): Promise<GitJob> {
+    return apiClient.get<GitJob>(`/api/workspaces/${workspaceId}/git/jobs/${encodeURIComponent(id)}?wait_ms=${waitMs}`)
   },
+
+  // Asks the job id to stop, which stops its git as ctrl-C would. The job
+  // ends once git has gone.
+  stopJob(workspaceId: number, id: string): Promise<GitJob> {
+    return apiClient.post<GitJob>(`/api/workspaces/${workspaceId}/git/jobs/${encodeURIComponent(id)}/stop`, {})
+  },
+}
+
+// A name for a job, which its caller chooses so that it can ask for the job
+// by it where starting it got no answer. Not randomUUID, which a page served
+// over plain HTTP hasn't got.
+export function newGitJobId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return `ide-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
 }
 
 export function gitSshHostKeyFromError(err: unknown): GitSshHostKey | null {

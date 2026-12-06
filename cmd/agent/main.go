@@ -90,7 +90,10 @@ func main() {
 	authedMux.HandleFunc("GET /api/git/diff", handleGitDiff)
 	authedMux.HandleFunc("GET /api/git/file-diff", handleGitFileDiff)
 	authedMux.HandleFunc("GET /api/git/remotes", handleGitRemotes)
-	authedMux.HandleFunc("POST /api/git/action", handleGitAction)
+	authedMux.HandleFunc("POST /api/git/jobs", handleStartGitJob)
+	authedMux.HandleFunc("POST /api/git/jobs/checkout", handleRepoCheckout)
+	authedMux.HandleFunc("GET /api/git/jobs/{id}", handleGitJob)
+	authedMux.HandleFunc("POST /api/git/jobs/{id}/stop", handleStopGitJob)
 
 	// Project repo transfers (bundles between the canonical repo and sandboxes).
 	// Those that write a workspace repo's HEAD, index or work tree share the
@@ -120,7 +123,6 @@ func main() {
 	authedMux.HandleFunc("GET /api/repo/upstream/status", handleRepoUpstreamStatus)
 	authedMux.HandleFunc("GET /api/repo/upstream/refs", handleRepoUpstreamRefs)
 	authedMux.HandleFunc("PUT /api/repo/upstream", handleRepoSetUpstream)
-	authedMux.HandleFunc("POST /api/repo/checkout", gitWriteRoute("checkout", handleRepoCheckout))
 	authedMux.HandleFunc("GET /api/repo/branch-status", handleRepoBranchStatus)
 	authedMux.HandleFunc("GET /api/repo/discover", handleRepoDiscover)
 	authedMux.HandleFunc("GET /api/repo/bundle-all", handleRepoBundleAll)

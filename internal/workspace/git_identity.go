@@ -85,7 +85,7 @@ func (s *service) syncGitIdentity(ctx context.Context, ws *Workspace) error {
 	if err != nil {
 		return err
 	}
-	result, err := agent.NewClient(ip, s.agentPort, ws.AgentToken).GitAction(ctx, agent.GitActionRequest{
+	result, err := agent.NewClient(ip, s.agentPort, ws.AgentToken).RunGitAction(ctx, agent.GitActionRequest{
 		Action:    "set-config",
 		UserName:  name,
 		UserEmail: email,

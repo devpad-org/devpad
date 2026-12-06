@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
 )
@@ -153,18 +154,27 @@ func (s *service) FetchProjectUpstreamBranches(ctx context.Context, userID, work
 	return c.RepoFetchUpstreamBases(ctx, branches, bundle)
 }
 
-// CheckoutProjectBranch brings a canonical branch into a project workspace
-// from a bundle and switches to it, creating the local branch if it is new.
-// An existing local branch keeps its commits; only devpad/<branch> moves.
-// Once the bundle is sent the switch is waited for even if ctx ends, as in
-// GitAction; until then, a ctx that ends must end the bundle, which gives up
-// the switch.
-func (s *service) CheckoutProjectBranch(ctx context.Context, userID, workspaceID int64, branch string, bundle io.Reader) (*agent.RepoCheckout, error) {
+// CheckoutProjectBranch starts bringing a canonical branch into a project
+// workspace from a bundle, and switching to it, as the git job id: the local
+// branch is created if it is new, and one there already keeps its commits,
+// only devpad/<branch> moving. It returns the job once the bundle is there,
+// ended if that is within wait, and the job is read as any git job is. A ctx
+// that ends before the bundle has arrived gives up the switch, as does the
+// job being asked to stop by then (ErrGitJobStopped); after, the job runs
+// on. Either must end the bundle too, which a read of it waits on: its
+// caller reads it under the context its own GitJobStarting gave it.
+func (s *service) CheckoutProjectBranch(ctx context.Context, userID, workspaceID int64, id, branch string, bundle io.Reader, wait time.Duration) (*agent.GitJob, error) {
 	_, c, err := s.projectWorkspaceAgent(ctx, userID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	return c.RepoCheckout(context.WithoutCancel(ctx), branch, bundle)
+	ctx, started := s.GitJobStarting(ctx, workspaceID, id)
+	defer started()
+	job, err := c.RepoCheckout(ctx, id, branch, bundle, wait)
+	if err != nil {
+		return startedOrStopped(ctx, c, id, err)
+	}
+	return job, nil
 }
 
 // ProjectBranchStatus compares a local branch of a project workspace with

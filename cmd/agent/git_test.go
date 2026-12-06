@@ -723,31 +723,23 @@ func TestDeleteBranchAsksBeforeLosingUnmergedCommits(t *testing.T) {
 	runGit(t, repo, "checkout", "-q", "main")
 	withWorkspaceRoot(t, repo)
 
-	action := func(body string) (int, map[string]any) {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		handleGitAction(rec, httptest.NewRequest(http.MethodPost, "/api/git/action", strings.NewReader(body)))
-		var res map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-			t.Fatalf("decoding %s: %v", rec.Body, err)
-		}
-		return rec.Code, res
-	}
-
-	// The IDE offers to delete the branch anyway. Older IDEs recognise git's
-	// output for that, so it is kept.
-	if code, res := action(`{"action":"delete-branch","branch":"feature"}`); code != http.StatusOK || res["success"] != false ||
-		res["outcome"] != outcomeFailed || res["reason"] != reasonNotFullyMerged || !strings.Contains(res["output"].(string), "not fully merged") {
-		t.Fatalf("delete-branch of an unmerged branch: %d %v", code, res)
+	// The IDE offers to delete the branch anyway, and shows what git said.
+	if res := doGitAction(t, `{"action":"delete-branch","branch":"feature"}`); res.Success ||
+		res.Outcome != outcomeFailed || res.Reason != reasonNotFullyMerged || !strings.Contains(res.Output, "not fully merged") {
+		t.Fatalf("delete-branch of an unmerged branch: %+v", res)
 	}
 	runGit(t, repo, "rev-parse", "--verify", "refs/heads/feature")
 
-	if code, res := action(`{"action":"force-delete-branch","branch":"feature","remote":"origin"}`); code != http.StatusBadRequest {
-		t.Fatalf("force-delete-branch of a remote branch: %d %v", code, res)
+	// A request that names too little, or too much, is refused in the
+	// action's own words.
+	if res := doGitAction(t, `{"action":"force-delete-branch","branch":"feature","remote":"origin"}`); res.Outcome != outcomeRefused ||
+		res.Reason != "" || res.Error != "only a local branch can be force-deleted" {
+		t.Fatalf("force-delete-branch of a remote branch: %+v", res)
 	}
+	runGit(t, repo, "rev-parse", "--verify", "refs/heads/feature")
 
-	if code, res := action(`{"action":"force-delete-branch","branch":"feature"}`); code != http.StatusOK || res["success"] != true {
-		t.Fatalf("force-delete-branch: %d %v", code, res)
+	if res := doGitAction(t, `{"action":"force-delete-branch","branch":"feature"}`); !res.Success {
+		t.Fatalf("force-delete-branch: %+v", res)
 	}
 	if got := runGit(t, repo, "branch", "--list", "feature"); got != "" {
 		t.Fatalf("feature still exists: %q", got)
@@ -833,16 +825,17 @@ func conflictingRepo(t *testing.T) string {
 	return repo
 }
 
+// postGitAction runs body's action to its end, and returns its result as
+// its JSON says it.
 func postGitAction(t *testing.T, body string) map[string]any {
 	t.Helper()
-	rec := httptest.NewRecorder()
-	handleGitAction(rec, httptest.NewRequest(http.MethodPost, "/api/git/action", strings.NewReader(body)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("%s: status %d: %s", body, rec.Code, rec.Body)
+	data, err := json.Marshal(doGitAction(t, body))
+	if err != nil {
+		t.Fatal(err)
 	}
 	var res map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-		t.Fatalf("decoding %s: %v", rec.Body, err)
+	if err := json.Unmarshal(data, &res); err != nil {
+		t.Fatalf("decoding %s: %v", data, err)
 	}
 	return res
 }
@@ -853,6 +846,7 @@ type testGitStatus struct {
 	Operation *gitOperation     `json:"operation"`
 	Blocked   map[string]string `json:"blocked"`
 	Busy      *gitBusy          `json:"busy"`
+	Jobs      []gitJobView      `json:"jobs"`
 }
 
 func readGitStatus(t *testing.T) testGitStatus {
@@ -864,6 +858,33 @@ func readGitStatus(t *testing.T) testGitStatus {
 		t.Fatalf("decoding status %s: %v", rec.Body, err)
 	}
 	return st
+}
+
+// Status lists the jobs running where there is no repo too. Devpad takes a
+// status that lists none, not even an empty list, for an agent from before
+// jobs, and runs no action on it: Initialize and Clone would be refused in
+// the one place they are for.
+func TestStatusListsJobsWhereThereIsNoRepo(t *testing.T) {
+	withWorkspaceRoot(t, t.TempDir())
+	rec := httptest.NewRecorder()
+	handleGitStatus(rec, httptest.NewRequest(http.MethodGet, "/api/git/status", nil))
+	var st struct {
+		IsRepo bool            `json:"isRepo"`
+		Jobs   json.RawMessage `json:"jobs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decoding status %s: %v", rec.Body, err)
+	}
+	if st.IsRepo || string(st.Jobs) != "[]" {
+		t.Fatalf("status with no repo: %s", rec.Body)
+	}
+
+	if res := doGitAction(t, `{"action":"init"}`); res.Outcome != outcomeDone {
+		t.Fatalf("init: %+v", res)
+	}
+	if st := readGitStatus(t); st.Jobs == nil || len(st.Jobs) != 0 {
+		t.Fatalf("status once there is a repo lists %+v", st.Jobs)
+	}
 }
 
 func TestRebaseStopsOnAConflictUntilContinued(t *testing.T) {

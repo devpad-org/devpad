@@ -2,22 +2,12 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
-
-// shortenTimeout sets a timeout for the test's length.
-func shortenTimeout(t *testing.T, timeout *time.Duration, to time.Duration) {
-	t.Helper()
-	was := *timeout
-	*timeout = to
-	t.Cleanup(func() { *timeout = was })
-}
 
 // switchedPartWay fails the test unless repo is still on main with a.txt as
 // feature has it, which a checkout of feature writes before z.held.
@@ -29,32 +19,6 @@ func switchedPartWay(t *testing.T, repo string) {
 	if got := readFile(t, filepath.Join(repo, "a.txt")); got != "feature\n" {
 		t.Fatalf("a.txt is %q, so the checkout never began", got)
 	}
-}
-
-// An action stopped as its time runs out says so, and that it may have left
-// files changed, which a checkout part-way has.
-func TestActionStoppedAtItsTimeout(t *testing.T) {
-	shortenTimeout(t, &gitLongTimeout, 500*time.Millisecond)
-
-	t.Run("a checkout", func(t *testing.T) {
-		repo, started := heldRepo(t, "sleep 60")
-		res := doGitAction(t, `{"action":"checkout","branch":"feature"}`)
-		filterPID(t, started)
-		if res.Outcome != outcomeFailed || res.Reason != reasonTimedOut || !res.ReloadFiles || res.HeadBefore != res.HeadAfter {
-			t.Fatalf("checkout: %+v", res)
-		}
-		switchedPartWay(t, repo)
-	})
-
-	t.Run("a fetch", func(t *testing.T) {
-		repo := branchedRepo(t)
-		runGit(t, repo, "remote", "add", "slow", repo)
-		runGit(t, repo, "config", "remote.slow.uploadpack", "sleep 60; git-upload-pack")
-		res := doGitAction(t, `{"action":"fetch","remote":"slow"}`)
-		if res.Outcome != outcomeFailed || res.Reason != reasonTimedOut || res.ReloadFiles {
-			t.Fatalf("fetch: %+v", res)
-		}
-	})
 }
 
 // Git that fails part-way leaves the files it had written by then, as where
@@ -101,49 +65,65 @@ func TestFailedActionReloadsFiles(t *testing.T) {
 }
 
 // A switch to a project branch that git fails part-way says it may have left
-// files changed, which the 409 of a switch that never began doesn't.
+// files changed, which one that never began doesn't.
 func TestRepoCheckoutThatFailsPartWay(t *testing.T) {
-	for _, tc := range []struct {
-		name, script, want string
-		timeout            time.Duration
-	}{
-		{"as a filter fails", "echo 'cannot reach the server' >&2; exit 1", "cannot reach the server", 0},
-		{"as it runs out of time", "sleep 60", "took too long", 2 * time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.timeout > 0 {
-				shortenTimeout(t, &repoCheckoutTimeout, tc.timeout)
-			}
-			repo, started := heldRepo(t, tc.script)
-			runGit(t, repo, "config", "filter.held.required", "true")
-			bundle := bundleFrom(t, repo, "feature")
-			runGit(t, repo, "branch", "-D", "feature")
+	t.Run("as a filter fails", func(t *testing.T) {
+		repo, _ := heldRepo(t, "echo 'cannot reach the server' >&2; exit 1")
+		runGit(t, repo, "config", "filter.held.required", "true")
+		bundle := bundleFrom(t, repo, "feature")
+		runGit(t, repo, "branch", "-D", "feature")
 
-			rec := repoRequest(t, repo, gitWriteRoute("checkout", handleRepoCheckout), http.MethodPost, "/api/repo/checkout?branch=feature", bytes.NewReader(bundle))
-			filterPID(t, started)
-			var body struct {
-				Error       string `json:"error"`
-				ReloadFiles bool   `json:"reloadFiles"`
-			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-				t.Fatal(err)
-			}
-			if rec.Code != http.StatusConflict || !body.ReloadFiles || !strings.HasPrefix(body.Error, "switching to feature: ") || !strings.Contains(body.Error, tc.want) {
-				t.Fatalf("switch: %d %s", rec.Code, rec.Body)
-			}
-			switchedPartWay(t, repo)
-		})
-	}
+		res := jobResult(t, decodeJob(t, postCheckout(t.Context(), newJobID(), "feature", bytes.NewReader(bundle), time.Minute)))
+		if res.Outcome != outcomeFailed || res.Reason != "" || !res.ReloadFiles || !strings.Contains(res.Output, "cannot reach the server") {
+			t.Fatalf("switch: %+v", res)
+		}
+		switchedPartWay(t, repo)
+	})
+
+	t.Run("as it is stopped", func(t *testing.T) {
+		repo, started := heldRepo(t, "sleep 60")
+		bundle := bundleFrom(t, repo, "feature")
+		runGit(t, repo, "branch", "-D", "feature")
+
+		id := newJobID()
+		if job := decodeJob(t, postCheckout(t.Context(), id, "feature", bytes.NewReader(bundle), 0)); job.State != gitJobRunning {
+			t.Fatalf("switch: %+v", job)
+		}
+		filterPID(t, started)
+		stopGitJob(t, id)
+		res := waitGitJob(t, id)
+		if res.Outcome != outcomeFailed || res.Reason != reasonCancelled || !res.ReloadFiles {
+			t.Fatalf("switch: %+v", res)
+		}
+		switchedPartWay(t, repo)
+	})
 
 	t.Run("not where it never begins", func(t *testing.T) {
 		repo, _ := heldRepo(t, "")
 		bundle := bundleFrom(t, repo, "feature")
 		runGit(t, repo, "branch", "-D", "feature")
-		unlock, _ := lockGitWrites(t.Context(), "commit")
+		unlock, _ := lockGitWrites(t.Context(), "commit", "")
 		defer unlock()
-		rec := repoRequest(t, repo, gitWriteRoute("checkout", handleRepoCheckout), http.MethodPost, "/api/repo/checkout?branch=feature", bytes.NewReader(bundle))
-		if rec.Code != http.StatusConflict || strings.Contains(rec.Body.String(), "reloadFiles") {
-			t.Fatalf("switch while busy: %d %s", rec.Code, rec.Body)
+		res := jobResult(t, decodeJob(t, postCheckout(t.Context(), newJobID(), "feature", bytes.NewReader(bundle), time.Minute)))
+		if res.Outcome != outcomeRefused || res.Reason != reasonBusy || res.ReloadFiles || res.Checkout != nil {
+			t.Fatalf("switch while busy: %+v", res)
+		}
+		if got := runGit(t, repo, "for-each-ref", "--format=%(refname)"); got != "refs/heads/main" {
+			t.Fatalf("a switch that was refused left %s", got)
+		}
+	})
+
+	// Nor where the bundle hasn't the branch, which fails before git writes
+	// a file.
+	t.Run("nor where its bundle lacks the branch", func(t *testing.T) {
+		repo, _ := heldRepo(t, "")
+		bundle := bundleFrom(t, repo, "main")
+		res := jobResult(t, decodeJob(t, postCheckout(t.Context(), newJobID(), "feature-2", bytes.NewReader(bundle), time.Minute)))
+		if res.Outcome != outcomeFailed || !strings.HasPrefix(res.Output, "fetching bundle: ") || res.HeadBefore != res.HeadAfter {
+			t.Fatalf("switch: %+v", res)
+		}
+		if got := runGit(t, repo, "branch", "--show-current"); got != "main" {
+			t.Fatalf("on %s", got)
 		}
 	})
 }
@@ -164,17 +144,23 @@ func failingHook(t *testing.T, repo, script string) {
 // Git checkout exits as its post-checkout hook does, once it has switched, so
 // a checkout that moved HEAD to its branch is done, and says the hook failed.
 func TestCheckoutWhosePostCheckoutHookFails(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "started")
 	for _, tc := range []struct {
 		name, script, want string
-		timeout            time.Duration
+		// stop has the test stop each action once its hook runs.
+		stop bool
 	}{
-		{"saying why", "echo 'git-lfs was not found' >&2\nexit 2", "git-lfs was not found", 0},
-		{"saying nothing", "exit 2", "exit status 1", 0},
-		{"as it runs out of time", "sleep 60", "it took too long, so devpad stopped it", time.Second},
+		{"saying why", "echo 'git-lfs was not found' >&2\nexit 2", "git-lfs was not found", false},
+		{"saying nothing", "exit 2", "exit status 1", false},
+		{"as it is stopped", "echo $$ >'" + started + "'\nsleep 60", "it was stopped", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.timeout > 0 {
-				shortenTimeout(t, &gitLongTimeout, tc.timeout)
+			doGitAction := doGitAction
+			if tc.stop {
+				doGitAction = func(t *testing.T, body string) gitActionResult {
+					t.Helper()
+					return stopOnceStarted(t, body, started)
+				}
 			}
 			repo := branchedRepo(t)
 			feature := runGit(t, repo, "rev-parse", "feature")

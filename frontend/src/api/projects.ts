@@ -1,4 +1,5 @@
 import { ApiError, apiClient } from './client'
+import type { GitJob } from './git'
 
 export type ProjectStatus = 'creating' | 'ready' | 'error'
 
@@ -169,6 +170,7 @@ export interface ProjectEnvironment {
   workspaceStale: boolean
 }
 
+// What a switch to a project branch did, once it has switched.
 export interface CheckoutResult {
   branch: string
   // The local branch's commit; it differs from upstreamSha when an existing
@@ -448,9 +450,13 @@ export const projectApi = {
     return apiClient.post(`/api/projects/${id}/workspace`, {})
   },
 
-  // Checks out a canonical branch in the project workspace.
-  checkoutBranch(id: number, branch: string): Promise<CheckoutResult> {
-    return apiClient.post(`/api/projects/${id}/workspace/checkout`, { branch })
+  // Starts checking out a canonical branch in the project workspace, as
+  // the workspace's git job the caller names, and answers with the job, once
+  // it has ended if that is within waitMs. The job is then read and stopped
+  // as any of the workspace's git jobs is (gitApi.job). Only the workspace
+  // git store calls it.
+  checkoutBranch(id: number, branch: string, job: string, waitMs = 0): Promise<GitJob> {
+    return apiClient.post(`/api/projects/${id}/workspace/checkout?wait_ms=${waitMs}`, { branch, job })
   },
 
   // Publishes a branch of the project workspace; existing branches only

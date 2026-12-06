@@ -1,4 +1,4 @@
-import type { GitBusy, GitOperation, GitReason, GitStatus } from '@/api/git'
+import type { GitAction, GitBusy, GitOperation, GitReason, GitStatus } from '@/api/git'
 
 // The IDE's sentences about the workspace repo's state: why devpad refused
 // or git failed an action, and what an operation stopped part-way waits
@@ -12,6 +12,52 @@ export interface GitReasonContext {
   busy?: GitBusy | null
   // The action may have rewritten files before it ended.
   rewrote?: boolean
+}
+
+// What a git action is doing while it runs, as the row that offers to stop
+// it says. A Record, so an action added without its words fails the
+// type-check.
+const ACTION_DOING: Record<GitAction, string> = {
+  stage: 'Staging',
+  unstage: 'Unstaging',
+  discard: 'Discarding changes',
+  commit: 'Committing',
+  checkout: 'Switching branches',
+  'checkout-new': 'Creating a branch',
+  merge: 'Merging',
+  'merge-abort': 'Aborting the merge',
+  rebase: 'Rebasing',
+  'rebase-continue': 'Continuing the rebase',
+  'rebase-skip': 'Skipping a commit',
+  'rebase-abort': 'Aborting the rebase',
+  pull: 'Pulling',
+  push: 'Pushing',
+  fetch: 'Fetching',
+  init: 'Creating the repository',
+  clone: 'Cloning',
+  'delete-branch': 'Deleting a branch',
+  'force-delete-branch': 'Deleting a branch',
+  'remote-add': 'Adding a remote',
+  'remote-remove': 'Removing a remote',
+  'remote-rename': 'Renaming a remote',
+  'remote-set-url': 'Changing a remote',
+  'set-config': 'Saving your git identity',
+  'accept-ssh-host-key': 'Trusting the SSH host key',
+}
+
+// What the action a job runs is doing, such as "Rebasing". One this IDE
+// doesn't know, from an agent newer than it, is named as the agent does.
+export function actionDoingText(action: string): string {
+  return Object.prototype.hasOwnProperty.call(ACTION_DOING, action) ? ACTION_DOING[action as GitAction] : `Running git ${action}`
+}
+
+// How long a job has run, such as "45s" or "3m 05s".
+export function elapsedText(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, '0')}s`
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`
 }
 
 // The work devpad's own actions do, as "Git is busy with …" names it.
@@ -45,8 +91,8 @@ const ACTION_WORK: Record<string, string> = {
   'init-contents-undo': 'setting up the repository',
 }
 
-// One sentence for each reason the agent sends. A Record, so a reason added
-// to GitReason without its sentence fails the type-check.
+// One sentence for each reason the agent, or devpad, sends. A Record, so a
+// reason added to GitReason without its sentence fails the type-check.
 export const GIT_REASON_TEXT: Record<GitReason, (c: GitReasonContext) => string> = {
   busy: ({ busy }) => {
     if (busy?.terminal) return `A git ${busy.action} is running in a terminal. Try again once it finishes.`
@@ -79,7 +125,9 @@ export const GIT_REASON_TEXT: Record<GitReason, (c: GitReasonContext) => string>
   published_commits: () => 'It would rewrite commits the project already has.',
   not_fully_merged: () => "It has commits that aren't merged.",
   ssh_host_key: () => "The server's SSH host key isn't trusted yet.",
-  timed_out: ({ rewrote }) => `It took too long, so devpad stopped it.${rewrote ? ' Some files may have changed already.' : ''}`,
+  cancelled: ({ rewrote }) => `It was stopped.${rewrote ? ' Some files may have changed already.' : ''}`,
+  workspace_stopped: ({ rewrote }) => `The workspace stopped while it ran.${rewrote ? ' Some files may have changed already.' : ''}`,
+  agent_outdated: () => "This workspace is running an older version of devpad's agent. Restart the workspace to use Git here.",
 }
 
 // The sentence for reason, or undefined for one this IDE doesn't know, from
@@ -89,9 +137,20 @@ export function gitReasonText(reason: string | undefined, c: GitReasonContext = 
   return GIT_REASON_TEXT[reason as GitReason](c)
 }
 
-// What devpad adds where an action's request failed with nothing to say
-// what git did.
-export const MAY_HAVE_RUN_TEXT = "devpad can't tell how it ended, so it may have run all the same."
+// What devpad adds where the workspace no longer knows of an action's job,
+// as once it has started again, so nothing says what git did.
+export const LOST_TEXT = "The workspace has no record of it, as after a restart, so devpad can't tell how it ended. It may have run all the same."
+
+// And where it never answered for the job at all, the request that would
+// have started it included, as where the connection was down: only a
+// workspace that started again straight after could have run it.
+export const UNSEEN_TEXT = 'The request to start it got no answer, and the workspace has no record of it, so it most likely never ran.'
+
+// What devpad says of a job the workspace has no record of: seen is whether
+// it ever answered for it.
+export function lostJobText(seen: boolean): string {
+  return seen ? LOST_TEXT : UNSEEN_TEXT
+}
 
 // What a merge that stopped on conflicts waits for, after what stopped,
 // such as "Merging main into feature".

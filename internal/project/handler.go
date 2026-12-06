@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
 	"github.com/devpad-org/devpad/internal/auth"
@@ -465,20 +466,39 @@ func (h *Handler) HandleOpenWorkspace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, map[string]any{"workspace": sandboxResponse(ws)})
 }
 
-// HandleCheckoutWorkspaceBranch checks out a canonical branch in the
-// project workspace.
+// HandleCheckoutWorkspaceBranch starts checking out a canonical branch in
+// the project workspace, as the git job the request names, and answers with
+// the job, once it has ended if that is within wait_ms. The job is read, and
+// stopped, as any of the workspace's git jobs is.
 func (h *Handler) HandleCheckoutWorkspaceBranch(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
-	id, branch, ok := workspaceBranchRequest(w, r)
+	id, ok := pathID(w, r, "id")
 	if !ok {
 		return
 	}
-	result, err := h.service.CheckoutWorkspaceBranch(r.Context(), user.ID, id, branch)
+	var req struct {
+		Branch string `json:"branch"`
+		Job    string `json:"job"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	var wait time.Duration
+	if raw := r.URL.Query().Get("wait_ms"); raw != "" {
+		ms, err := strconv.Atoi(raw)
+		if err != nil || ms < 0 {
+			writeError(w, http.StatusBadRequest, "invalid wait_ms")
+			return
+		}
+		wait = min(time.Duration(ms)*time.Millisecond, agent.MaxGitJobWait)
+	}
+	job, err := h.service.CheckoutWorkspaceBranch(r.Context(), user.ID, id, req.Job, req.Branch, wait)
 	if err != nil {
 		handleServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, job)
 }
 
 // HandleWorkspaceBranchStatus compares a branch of the project workspace
@@ -699,6 +719,9 @@ func handleServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrProtectedBranch), errors.Is(err, ErrPublishProtected), errors.Is(err, ErrDeleteProtected):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, workspace.ErrGitJobStopped):
+		// Says why, as the agent does of a job stopped before git ran.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": workspace.GitJobStoppedText, "reason": workspace.GitJobStoppedReason})
 	case errors.Is(err, workspace.ErrNotStandalone), errors.Is(err, workspace.ErrConverting), errors.Is(err, workspace.ErrRebuilding),
 		errors.Is(err, workspace.ErrAgentOutdated), errors.Is(err, workspace.ErrLifecycleBusy):
 		writeError(w, http.StatusConflict, err.Error())

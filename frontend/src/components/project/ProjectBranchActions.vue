@@ -316,12 +316,6 @@ async function rebaseOntoBase() {
     git.notify(gitRefusedNotice({ failed: failedWords('rebase', baseBranch.value) }, UNCOMPARED))
     return
   }
-  // An agent from before keepPublished ignores it, so any published branch
-  // is asked about there.
-  if (compared.published && !git.status?.keepsPublished) {
-    await askToRewrite(start, baseBranch.value)
-    return
-  }
   await updateFromBase('rebase', compared.published)
 }
 

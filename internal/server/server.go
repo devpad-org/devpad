@@ -598,7 +598,9 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("GET /api/workspaces/{id}/git/diff", h.authMiddleware.RequireAuth(http.HandlerFunc(h.workspace.HandleGitDiff)))
 	mux.Handle("GET /api/workspaces/{id}/git/file-diff", h.authMiddleware.RequireAuth(http.HandlerFunc(h.workspace.HandleGitFileDiff)))
 	mux.Handle("GET /api/workspaces/{id}/git/remotes", h.authMiddleware.RequireAuth(http.HandlerFunc(h.workspace.HandleGitRemotes)))
-	mux.Handle("POST /api/workspaces/{id}/git/action", h.authMiddleware.RequireAuth(http.HandlerFunc(h.workspace.HandleGitAction)))
+	mux.Handle("POST /api/workspaces/{id}/git/jobs", h.authMiddleware.RequireAuth(http.HandlerFunc(h.workspace.HandleStartGitJob)))
+	mux.Handle("GET /api/workspaces/{id}/git/jobs/{job}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.workspace.HandleGitJob)))
+	mux.Handle("POST /api/workspaces/{id}/git/jobs/{job}/stop", h.authMiddleware.RequireAuth(http.HandlerFunc(h.workspace.HandleStopGitJob)))
 
 	// Workspace preview route
 	mux.Handle("POST /api/workspaces/{id}/preview", h.authMiddleware.RequireAuth(http.HandlerFunc(h.preview.HandleGenerateURL)))

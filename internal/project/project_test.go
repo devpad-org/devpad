@@ -470,14 +470,18 @@ func (a *fakeRepoAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // fakeWorkspaces is an in-memory workspace service for sandboxes.
 type fakeWorkspaces struct {
-	mu        sync.Mutex
-	nextID    int64
-	byID      map[int64]*workspace.Workspace
-	seeds     map[int64]string // workspace ID -> base branch + bundle seen
-	seedErr   error
-	deleteErr error
-	commands  map[int64]string
-	startErr  error
+	mu     sync.Mutex
+	nextID int64
+	byID   map[int64]*workspace.Workspace
+	seeds  map[int64]string // workspace ID -> base branch + bundle seen
+	// startingJobs are the git jobs noted as starting and not yet started,
+	// and stopStarting has each asked to stop as soon as it is noted.
+	startingJobs map[string]bool
+	stopStarting bool
+	seedErr      error
+	deleteErr    error
+	commands     map[int64]string
+	startErr     error
 	// commandOutput answers reads of a workspace's command output; unset,
 	// every command has exited with status 0.
 	commandOutput func(id, cursor int64) (*agent.CommandOutput, error)
@@ -576,12 +580,36 @@ func (f *fakeWorkspaces) RebuildProjectContainer(_ context.Context, _, id int64,
 	return ws, nil
 }
 
-func (f *fakeWorkspaces) CheckoutProjectBranch(_ context.Context, _, id int64, branch string, bundle io.Reader) (*agent.RepoCheckout, error) {
+func (f *fakeWorkspaces) CheckoutProjectBranch(_ context.Context, _, id int64, job, branch string, bundle io.Reader, _ time.Duration) (*agent.GitJob, error) {
 	body, _ := io.ReadAll(bundle)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.seeds[id] = "checkout " + branch + " <- " + string(body)
-	return &agent.RepoCheckout{Branch: branch, Upstream: "devpad/" + branch}, nil
+	if !f.startingJobs[job] {
+		return nil, fmt.Errorf("job %s was never noted as starting", job)
+	}
+	return &agent.GitJob{ID: job, Action: "checkout", State: agent.GitJobDone, Result: &agent.GitActionResult{
+		Success: true, Outcome: "done", Checkout: &agent.GitProjectCheckout{Branch: branch, Upstream: "devpad/" + branch},
+	}}, nil
+}
+
+func (f *fakeWorkspaces) GitJobStarting(ctx context.Context, _ int64, job string) (context.Context, func()) {
+	ctx, giveUp := context.WithCancelCause(ctx)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.startingJobs == nil {
+		f.startingJobs = map[string]bool{}
+	}
+	f.startingJobs[job] = true
+	if f.stopStarting {
+		giveUp(workspace.ErrGitJobStopped)
+	}
+	return ctx, func() {
+		giveUp(nil)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.startingJobs, job)
+	}
 }
 
 func (f *fakeWorkspaces) BundleProjectBranch(_ context.Context, _, id int64, branch string) (io.ReadCloser, error) {
@@ -1890,6 +1918,7 @@ func TestHandlerMapsErrors(t *testing.T) {
 		{ErrDeleting, http.StatusConflict},
 		{fmt.Errorf("%w: wait", ErrBusy), http.StatusConflict},
 		{ErrNotReady, http.StatusConflict},
+		{workspace.ErrGitJobStopped, http.StatusConflict},
 		{&agent.AgentError{StatusCode: 400, Message: "invalid bundle"}, http.StatusBadRequest},
 		{&agent.AgentError{StatusCode: 409, Message: "conflicts", Conflicts: []string{"a.go"}}, http.StatusConflict},
 		{&agent.AgentError{StatusCode: 500, Message: "git crashed"}, http.StatusBadGateway},

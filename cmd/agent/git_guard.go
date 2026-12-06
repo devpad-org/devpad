@@ -51,7 +51,10 @@ const (
 	reasonPublishedCommits    = "published_commits"
 	reasonNotFullyMerged      = "not_fully_merged"
 	reasonSSHHostKey          = "ssh_host_key"
-	reasonTimedOut            = "timed_out"
+	// reasonCancelled: the user stopped the action's job.
+	reasonCancelled = "cancelled"
+	// reasonWorkspaceStopped: the agent stopped as the action ran.
+	reasonWorkspaceStopped = "workspace_stopped"
 )
 
 // gitBusy is work that holds the workspace repo: one of devpad's own
@@ -63,6 +66,10 @@ type gitBusy struct {
 	Terminal bool `json:"terminal,omitempty"`
 	// Since is when devpad's action started, absent for a terminal's.
 	Since *time.Time `json:"since,omitempty"`
+	// Job is the job running devpad's action, by which it can be stopped;
+	// absent for a terminal's, and for what devpad itself does to the repo,
+	// such as seeding it.
+	Job string `json:"job,omitempty"`
 }
 
 var gitWrites = struct {
@@ -86,18 +93,18 @@ var quickGitActions = map[string]bool{
 
 var gitLockWait = 10 * time.Second
 
-// lockGitWrites claims the workspace repo for action, or reports the work
-// that already holds it. A quick action waits for another quick one, until
-// gitLockWait or ctx ends; anything else is refused, never queued: an Abort
-// queued behind a rebase would run after the rebase it meant to stop. The
-// returned unlock may be called more than once.
-func lockGitWrites(ctx context.Context, action string) (unlock func(), held *gitBusy) {
+// lockGitWrites claims the workspace repo for action, run by job if by one,
+// or reports the work that already holds it. A quick action waits for
+// another quick one, until gitLockWait or ctx ends; anything else is refused,
+// never queued: an Abort queued behind a rebase would run after the rebase
+// it meant to stop. The returned unlock may be called more than once.
+func lockGitWrites(ctx context.Context, action, job string) (unlock func(), held *gitBusy) {
 	var timeout <-chan time.Time
 	for {
 		gitWrites.mu.Lock()
 		if gitWrites.running == nil {
 			now := time.Now().UTC()
-			gitWrites.running = &gitBusy{Action: action, Since: &now}
+			gitWrites.running = &gitBusy{Action: action, Since: &now, Job: job}
 			gitWrites.mu.Unlock()
 			var once sync.Once
 			return func() {
@@ -424,18 +431,23 @@ func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
 		return "Another branch is checked out now."
 	case reasonPublishedCommits:
 		return "It would rewrite commits the project already has."
+	case reasonCancelled:
+		return "It was stopped before it began."
+	case reasonWorkspaceStopped:
+		return "The workspace stopped before it began."
 	}
 	return "Git refused the action."
 }
 
 // gitWriteRoute runs a repo route that writes the workspace repo's HEAD,
 // index or work tree under the same lock and guard as the git actions,
-// such as switching to a project branch, refusing it with 409 otherwise.
+// such as seeding it, refusing it with 409 otherwise. A switch to a project
+// branch is not one of these: it is a git action, run as a job.
 // A refusal carries its reason, so the host can tell busy, which is worth
 // trying again, from the route's own 409s, which are not.
 func gitWriteRoute(action string, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		unlock, held := lockGitWrites(r.Context(), action)
+		unlock, held := lockGitWrites(r.Context(), action, "")
 		if held != nil {
 			writeRefusal(w, reasonBusy, refusalText(reasonBusy, gitRepoState{}, held))
 			return

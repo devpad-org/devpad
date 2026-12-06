@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
 	"github.com/devpad-org/devpad/internal/auth"
@@ -190,31 +191,94 @@ func (h *Handler) HandleGitRemotes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"remotes": remotes})
 }
 
-// HandleGitAction performs a git action (stage, commit, push, etc).
-func (h *Handler) HandleGitAction(w http.ResponseWriter, r *http.Request) {
+// gitJobWait reads how long a request waits for its job to end.
+func gitJobWait(r *http.Request) (time.Duration, bool) {
+	raw := r.URL.Query().Get("wait_ms")
+	if raw == "" {
+		return 0, true
+	}
+	ms, err := strconv.Atoi(raw)
+	if err != nil || ms < 0 {
+		return 0, false
+	}
+	return min(time.Duration(ms)*time.Millisecond, agent.MaxGitJobWait), true
+}
+
+// HandleStartGitJob starts a git action (stage, commit, push and the rest)
+// as a job the caller names, and answers with the job, once it has ended if
+// that is within wait_ms.
+func (h *Handler) HandleStartGitJob(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	id, err := parseID(r, "id")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid workspace id")
 		return
 	}
+	wait, ok := gitJobWait(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid wait_ms")
+		return
+	}
 
-	var req GitActionRequest
+	var req struct {
+		ID string `json:"id"`
+		GitActionRequest
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-
+	if req.ID == "" {
+		writeError(w, http.StatusBadRequest, "id is required")
+		return
+	}
 	if req.Action == "" {
 		writeError(w, http.StatusBadRequest, "action is required")
 		return
 	}
 
-	result, err := h.service.GitAction(r.Context(), user.ID, id, req)
+	job, err := h.service.StartGitJob(r.Context(), user.ID, id, req.ID, req.GitActionRequest, wait)
 	if err != nil {
 		handleServiceError(w, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, job)
+}
 
-	writeJSON(w, http.StatusOK, result)
+// HandleGitJob reads a git job, first waiting up to wait_ms for it to end.
+func (h *Handler) HandleGitJob(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	id, err := parseID(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid workspace id")
+		return
+	}
+	wait, ok := gitJobWait(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid wait_ms")
+		return
+	}
+	job, err := h.service.GitJob(r.Context(), user.ID, id, r.PathValue("job"), wait)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
+// HandleStopGitJob asks a git job to stop, and answers with it as it
+// stands.
+func (h *Handler) HandleStopGitJob(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	id, err := parseID(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid workspace id")
+		return
+	}
+	job, err := h.service.StopGitJob(r.Context(), user.ID, id, r.PathValue("job"))
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
 }

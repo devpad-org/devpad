@@ -1,7 +1,7 @@
 import { ApiError } from '@/api/client'
 import type { GitAction, GitActionResult, GitOutcome, GitReason, GitStatus } from '@/api/git'
 import type { CheckoutResult } from '@/api/projects'
-import { MAY_HAVE_RUN_TEXT, gitReasonText, operationStoppedText } from './gitCopy'
+import { gitReasonText, lostJobText, operationStoppedText } from './gitCopy'
 
 // Reads what a git action did, from the result the agent worked out of the
 // repo before and after it, and says it as a notice. Nothing here reads
@@ -62,9 +62,8 @@ export const HEAD_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
   'clone',
 ])
 
-// Actions that can rewrite files on disk. A result says whether one did,
-// but for one from an agent older than outcomes, which always reloads open
-// files, as does a request that may have run and failed with no result.
+// Actions that can rewrite files on disk. A result says whether one did;
+// one that ended with no result to read may have.
 const FILE_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
   'checkout',
   'merge',
@@ -78,17 +77,8 @@ const FILE_ACTIONS: ReadonlySet<GitAction> = new Set<GitAction>([
   'clone',
 ])
 
-// Reads a result. One from an agent older than outcomes, which sends only
-// success and git's text, is done when it succeeded and failed otherwise,
-// and reloads files after any action that can write them.
+// Reads a result.
 export function readGitResult(action: GitAction, result: GitActionResult): GitRead {
-  if (!result.outcome) {
-    return {
-      outcome: result.success ? 'done' : 'failed',
-      reloadFiles: FILE_ACTIONS.has(action),
-      headMoved: result.success && HEAD_ACTIONS.has(action),
-    }
-  }
   const ran = result.outcome === 'done' || result.outcome === 'stopped'
   const moved = (result.headBefore ?? '') !== (result.headAfter ?? '')
   return {
@@ -102,38 +92,48 @@ export function readGitResult(action: GitAction, result: GitActionResult): GitRe
   }
 }
 
-// Whether an action whose request failed may have run. A 4xx is devpad or
-// the agent turning it down before git starts; after anything else, such as
-// a connection that dropped or a proxy that gave up, git may have run it or
-// be running it still.
+// Whether a request that failed may have reached the workspace. A 4xx is
+// devpad or the agent turning it down; after anything else, such as a
+// connection that dropped or a proxy that gave up, it may have. For the
+// request that starts a job, that is no guess to act on: the job is asked
+// for by its ID, and the workspace says whether there is one.
 export function mayHaveRun(err: unknown): boolean {
   return !(err instanceof ApiError && err.status >= 400 && err.status < 500)
 }
 
-// The read of an action whose request failed with no result: all it can do
-// if it may have run, else nothing.
-export function unansweredGitRead(action: GitAction, err: unknown): GitRead {
-  const ran = mayHaveRun(err)
-  return { outcome: 'failed', reloadFiles: ran && FILE_ACTIONS.has(action), headMoved: ran && HEAD_ACTIONS.has(action), keepUnsaved: true }
+// Whether a request for a job failed because the workspace has no such job,
+// or isn't running to have one: the job is lost, and asking again won't find
+// it.
+export function jobIsLost(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 404 || err.status === 409)
 }
 
-// Why status says the repo's state blocks action, or undefined where it
-// doesn't. An agent from before it refused a skip at a paused rebase doesn't
-// say so, and git's skip there resets what isn't committed and leaves no
-// commit out, so it's refused for that agent here: one since always gives a
-// reason there.
-export function blockedReason(status: Pick<GitStatus, 'blocked' | 'operation'>, action: GitAction): GitReason | undefined {
-  const reason = status.blocked?.[action]
-  if (reason) return reason
-  if (action === 'rebase-skip' && status.operation?.kind === 'rebase' && status.operation.paused) return 'nothing_to_skip'
-  return undefined
+// The read of an action that ended with no result to read: its job was
+// lost, as where the workspace started again while it ran, or it ran from
+// somewhere else, such as another tab. It may have done all it can do, and
+// nothing unsaved is given up for it.
+export function unreadGitRead(action: string): GitRead {
+  return {
+    outcome: 'failed',
+    reloadFiles: FILE_ACTIONS.has(action as GitAction),
+    headMoved: HEAD_ACTIONS.has(action as GitAction),
+    keepUnsaved: true,
+  }
 }
 
-// Whether a request devpad turned down with a 4xx is one git ran and failed,
-// which may have rewritten files part-way all the same, as a switch to a
-// project branch says.
-export function failedPartWay(err: unknown): boolean {
-  return err instanceof ApiError && !mayHaveRun(err) && isRecord(err.body) && err.body.reloadFiles === true
+// Whether status comes from an agent older than git jobs, which a workspace
+// keeps until it starts again: it lists none, where one that runs them lists
+// those running, if only as an empty list.
+export function agentOutdated(status: Pick<GitStatus, 'jobs'> | null | undefined): boolean {
+  return !!status && !status.jobs
+}
+
+// Why status says action can't run, or undefined where it can: the repo's
+// state, or the work holding it, blocks it, as the agent says, or the agent
+// is older than git jobs, and devpad runs no action on it.
+export function blockedReason(status: Pick<GitStatus, 'blocked' | 'jobs'>, action: GitAction): GitReason | undefined {
+  if (agentOutdated(status)) return 'agent_outdated'
+  return status.blocked?.[action]
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -153,9 +153,9 @@ export function gitNoticeFor(read: GitRead, result: GitActionResult, words: GitW
       return text ? { tone: 'info', text } : null
     }
     case 'stopped': {
-      // One devpad stopped where its time ran out waits where git was, which
-      // needn't be at a conflict.
-      if (read.reason === 'timed_out') return failedNotice(read, result, words)
+      // One that was stopped, by the user or with the workspace, waits where
+      // git was, which needn't be at a conflict.
+      if (read.reason === 'cancelled' || read.reason === 'workspace_stopped') return failedNotice(read, result, words)
       // A rebase that stopped with no conflict to show for it, such as at an
       // untracked file in its way, says what git said.
       const text = operationStoppedText(result.operation)
@@ -192,15 +192,40 @@ export function gitRefusedNotice(words: GitWords, why: string): GitNotice {
   return { tone: 'error', text: sentences(words.failed, why) }
 }
 
-// The notice for an action whose request failed with no result, such as on
-// a network error.
+// The notice for an action devpad or the agent turned down before it
+// started, with why, where the answer says, and what it said beneath.
 export function gitErrorNotice(words: GitWords, err: unknown): GitNotice {
   const message = err instanceof Error ? err.message : ''
+  const reason = err instanceof ApiError && isRecord(err.body) && typeof err.body.reason === 'string' ? gitReasonText(err.body.reason) : undefined
+  // The sentence says what the answer does, in the IDE's words.
+  if (reason) return { tone: 'error', text: sentences(words.failed, reason) }
+  return { tone: 'error', text: sentences(words.failed, undefined), detail: message || undefined }
+}
+
+// The notice for an action whose job was lost: seen is whether the
+// workspace ever answered for it.
+export function gitLostNotice(words: GitWords, seen: boolean): GitNotice {
+  return { tone: 'error', text: sentences(words.failed, lostJobText(seen)) }
+}
+
+// What a switch to a project branch did, from its job's result, once it has
+// switched, or was on the branch already.
+export function checkoutResultOf(result: GitActionResult, branch: string): CheckoutResult {
   return {
-    tone: 'error',
-    text: sentences(words.failed, mayHaveRun(err) ? MAY_HAVE_RUN_TEXT : undefined),
-    detail: message || undefined,
+    branch,
+    sha: result.headAfter ?? '',
+    upstream: result.checkout?.upstream ?? `devpad/${branch}`,
+    upstreamSha: result.checkout?.upstreamSha ?? '',
+    created: !!result.checkout?.created,
+    hookError: result.hookError,
   }
+}
+
+// Why a switch to a project branch didn't switch, for the error its caller
+// shows: the reason in the IDE's words, else what git said.
+export function checkoutFailedText(read: GitRead, result: GitActionResult): string {
+  const why = gitReasonText(read.reason, { operation: result.operation, rewrote: read.reloadFiles })
+  return why ?? (result.output || result.error || 'Git failed to switch branches.')
 }
 
 // The notice for a project branch the workspace switched to. A post-checkout

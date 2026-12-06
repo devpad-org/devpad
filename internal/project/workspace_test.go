@@ -184,7 +184,7 @@ func TestPublishWorkspaceBranchWithoutWorkspace(t *testing.T) {
 	if _, err := e.svc.PublishWorkspaceBranch(context.Background(), e.userID, p.ID, "feature"); !errors.Is(err, ErrNoWorkspace) {
 		t.Fatalf("expected ErrNoWorkspace, got %v", err)
 	}
-	if _, err := e.svc.CheckoutWorkspaceBranch(context.Background(), e.userID, p.ID, "main"); !errors.Is(err, ErrNoWorkspace) {
+	if _, err := e.svc.CheckoutWorkspaceBranch(context.Background(), e.userID, p.ID, "job-12345678", "main", 0); !errors.Is(err, ErrNoWorkspace) {
 		t.Fatalf("expected ErrNoWorkspace, got %v", err)
 	}
 	if _, err := e.svc.SyncWorkspaceBase(context.Background(), e.userID, p.ID, ""); !errors.Is(err, ErrNoWorkspace) {
@@ -225,15 +225,45 @@ func TestCheckoutAndSyncWorkspace(t *testing.T) {
 	if _, err := e.svc.CreateSandbox(ctx, e.userID, p.ID, SandboxInput{Branch: "task/1"}); err != nil {
 		t.Fatalf("create sandbox: %v", err)
 	}
-	got, err := e.svc.CheckoutWorkspaceBranch(ctx, e.userID, p.ID, "task/1")
-	if err != nil || got.Upstream != "devpad/task/1" {
+	// The switch is a git job of the workspace's, named by the caller and
+	// noted as starting from before the bundle is made until the workspace
+	// has it.
+	got, err := e.svc.CheckoutWorkspaceBranch(ctx, e.userID, p.ID, "job-12345678", "task/1", 0)
+	if err != nil || got.ID != "job-12345678" || got.Result == nil || got.Result.Checkout.Upstream != "devpad/task/1" {
 		t.Fatalf("checkout: %+v %v", got, err)
 	}
 	if e.workspaces.seeds[ws.ID] != "checkout task/1 <- bundle-of-task/1" {
 		t.Fatalf("expected the canonical branch's bundle, got %q", e.workspaces.seeds[ws.ID])
 	}
-	if _, err := e.svc.CheckoutWorkspaceBranch(ctx, e.userID, p.ID, "--all"); !errors.Is(err, ErrInvalidInput) {
+	if len(e.workspaces.startingJobs) != 0 {
+		t.Fatalf("still noted as starting: %v", e.workspaces.startingJobs)
+	}
+	if _, err := e.svc.CheckoutWorkspaceBranch(ctx, e.userID, p.ID, "job-12345678", "--all", 0); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput, got %v", err)
+	}
+	for _, job := range []string{"", "short", "has a space", strings.Repeat("x", 65)} {
+		if _, err := e.svc.CheckoutWorkspaceBranch(ctx, e.userID, p.ID, job, "task/1", 0); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("job %q: expected ErrInvalidInput, got %v", job, err)
+		}
+	}
+
+	// Asked to stop while its bundle is being made, a switch is given up
+	// there, and says so: the workspace is never sent it.
+	seeded := e.workspaces.seeds[ws.ID]
+	e.workspaces.stopStarting = true
+	_, err = e.svc.CheckoutWorkspaceBranch(ctx, e.userID, p.ID, "job-87654321", "main", 0)
+	e.workspaces.stopStarting = false
+	if !errors.Is(err, workspace.ErrGitJobStopped) || e.workspaces.seeds[ws.ID] != seeded || len(e.workspaces.startingJobs) != 0 {
+		t.Fatalf("a switch stopped as it started: %v, sent %q, starting %v", err, e.workspaces.seeds[ws.ID], e.workspaces.startingJobs)
+	}
+	rec := httptest.NewRecorder()
+	handleServiceError(rec, err)
+	var refused struct{ Error, Reason string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &refused); err != nil {
+		t.Fatalf("decoding %s: %v", rec.Body, err)
+	}
+	if rec.Code != http.StatusConflict || refused.Reason != "cancelled" || refused.Error != workspace.GitJobStoppedText {
+		t.Fatalf("the switch that was stopped: %d %s", rec.Code, rec.Body)
 	}
 
 	synced, err := e.svc.SyncWorkspaceBase(ctx, e.userID, p.ID, "")

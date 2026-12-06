@@ -98,12 +98,10 @@ func stoppedAtHeld(t *testing.T, repo string) {
 // A rebase stopped part-way through a commit, by devpad or in a terminal,
 // replays that commit once continued, where git would go on without it.
 func TestRebaseStoppedPartWayKeepsItsCommit(t *testing.T) {
-	t.Run("as its time runs out", func(t *testing.T) {
-		shortenTimeout(t, &gitLongTimeout, 2*time.Second)
+	t.Run("as it is stopped", func(t *testing.T) {
 		repo, started, held := heldRebase(t, "sleep 60")
-		res := doGitAction(t, `{"action":"rebase","branch":"main"}`)
-		filterPID(t, started)
-		if res.Outcome != outcomeStopped || res.Reason != reasonTimedOut || !res.ReloadFiles {
+		res := stopOnceStarted(t, `{"action":"rebase","branch":"main"}`, started)
+		if res.Outcome != outcomeStopped || res.Reason != reasonCancelled || !res.ReloadFiles {
 			t.Fatalf("rebase: %+v", res)
 		}
 		stoppedAtHeld(t, repo)
@@ -122,12 +120,12 @@ func TestRebaseStoppedPartWayKeepsItsCommit(t *testing.T) {
 		a := serveAgent(t)
 		gitFinishGrace = 200 * time.Millisecond
 
-		status := a.post("/api/git/action", `{"action":"rebase","branch":"main"}`)
+		answer := a.post("/api/git/jobs?wait_ms=60000", `{"id":"stopped-with-the-workspace","action":"rebase","branch":"main"}`)
 		filterPID(t, started)
 		a.stop()
 		a.waitStopped(t)
-		if got := <-status; got == 0 {
-			t.Fatal("the request got no answer")
+		if res := a.result(t, answer); res.Outcome != outcomeStopped || res.Reason != reasonWorkspaceStopped {
+			t.Fatalf("rebase: %+v", res)
 		}
 		stoppedAtHeld(t, repo)
 		putBack(t, repo, held)
@@ -235,12 +233,10 @@ func TestRebaseStoppedAsItBeganOnlyAborts(t *testing.T) {
 		}
 	}
 
-	t.Run("as its time runs out", func(t *testing.T) {
-		shortenTimeout(t, &gitLongTimeout, 2*time.Second)
+	t.Run("as it is stopped", func(t *testing.T) {
 		repo, started, tip := ontoHeld(t, "sleep 60")
-		res := doGitAction(t, `{"action":"rebase","branch":"main"}`)
-		filterPID(t, started)
-		if res.Outcome != outcomeStopped || res.Reason != reasonTimedOut || !res.ReloadFiles || res.Operation == nil || !res.Operation.NotBegun {
+		res := stopOnceStarted(t, `{"action":"rebase","branch":"main"}`, started)
+		if res.Outcome != outcomeStopped || res.Reason != reasonCancelled || !res.ReloadFiles || res.Operation == nil || !res.Operation.NotBegun {
 			t.Fatalf("rebase: %+v, operation %+v", res, res.Operation)
 		}
 		onlyAborts(t, repo, tip)

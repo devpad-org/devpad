@@ -18,8 +18,9 @@ import (
 // agent to stop, and everything there goes with the agent once it exits. Git
 // killed part-way leaves its locks behind, so the agent sees that git is done
 // before it exits, and makes sure to within those ten seconds: what its
-// requests do gets until requestsStopTimeout, which covers gitFinishGrace and
-// then gitStopGrace, and git it didn't start itself until agentStopTimeout.
+// requests and its git jobs do gets until requestsStopTimeout, which covers
+// gitFinishGrace and then gitStopGrace, and git it didn't start itself until
+// agentStopTimeout.
 const (
 	requestsStopTimeout = 8500 * time.Millisecond
 	agentStopTimeout    = 9500 * time.Millisecond
@@ -31,22 +32,11 @@ const (
 var gitFinishGrace = 2 * time.Second
 
 // agentStopping ends once the agent stops what its requests do, and every
-// request's context with it.
+// request's context with it, and every git job's (gitJobRegistry.start).
 var agentStopping, stopRequests = context.WithCancel(context.Background())
 
 // requestBaseContext has a server's requests end with agentStopping.
 func requestBaseContext(net.Listener) context.Context { return agentStopping }
-
-// outliveRequest is a context for work that runs to its end or its timeout
-// whatever becomes of ctx, which is its request's, unless the agent stops.
-func outliveRequest(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	stop := context.AfterFunc(agentStopping, cancel)
-	return ctx, func() {
-		stop()
-		cancel()
-	}
-}
 
 // serveUntil serves srv on ln until told to stop, and returns once it and
 // the other servers have stopped, with the git they and terminals ran.
@@ -72,8 +62,9 @@ func stopAgent(servers ...*http.Server) {
 	requestsCtx, cancelRequests := context.WithTimeout(ctx, requestsStopTimeout)
 	defer cancelRequests()
 
-	// From here no request comes in, and Shutdown returns once those that
-	// had are done, so once their git is.
+	// From here no request comes in and no job starts, and Shutdown returns
+	// once the requests that had come in are done.
+	gitJobs.close()
 	var wg sync.WaitGroup
 	for _, srv := range servers {
 		wg.Go(func() {
@@ -86,6 +77,9 @@ func stopAgent(servers ...*http.Server) {
 	waitGitWrites(finishCtx)
 	cancelFinish()
 	stopRequests()
+	// A job's git is stopped with the requests, and the job is done once it
+	// has read what git left, and put back a rebase's step (runGitAction).
+	gitJobs.waitIdle(requestsCtx)
 	wg.Wait()
 	stopRunningGit(ctx)
 }

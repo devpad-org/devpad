@@ -176,6 +176,16 @@ func handleServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
+	if errors.Is(err, ErrAgentOutdated) {
+		// Says why, for the IDE to tell from a refusal of the agent's own.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "reason": "agent_outdated"})
+		return
+	}
+	if errors.Is(err, ErrGitJobStopped) {
+		// Says why, as the agent does of a job stopped before git ran.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": GitJobStoppedText, "reason": GitJobStoppedReason})
+		return
+	}
 	if errors.Is(err, ErrDefaultAgentNotFound) {
 		writeError(w, http.StatusNotFound, "agent not found")
 		return
