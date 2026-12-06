@@ -118,6 +118,7 @@ onMounted(() => {
 })
 
 watch(() => props.projectId, loadProjectServices)
+watch(() => props.workspaceId, refresh)
 
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
@@ -148,10 +149,12 @@ onUnmounted(() => {
 
     <div v-if="actionError" class="services-error" role="alert">{{ actionError }}</div>
 
-    <div v-if="store.loading && store.services.length === 0" class="services-loading">
+    <div v-if="store.loadedFor !== workspaceId && !store.error" class="services-loading">
       <div class="services-spinner" />
       Loading services…
     </div>
+
+    <div v-else-if="store.loadedFor !== workspaceId" class="services-error" role="alert">{{ store.error }}</div>
 
     <div v-else-if="store.services.length === 0" class="services-empty">
       <div class="empty-icon">

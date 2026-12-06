@@ -194,7 +194,7 @@ onUnmounted(() => {
       <span>{{ runStore.error }}</span>
     </div>
 
-    <div v-if="runStore.loading && workspaceRuns.length === 0" class="agent-runs-state">
+    <div v-if="workspaceRuns.length === 0 && runStore.loadedFor !== workspaceId && !runStore.error" class="agent-runs-state">
       <span class="agent-runs-spinner" aria-hidden="true" />
       Loading runs…
     </div>

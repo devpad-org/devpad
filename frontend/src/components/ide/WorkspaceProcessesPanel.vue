@@ -8,23 +8,29 @@ const props = defineProps<{
 }>()
 
 const processes = ref<ProcessInfo[]>([])
-const loading = ref(false)
+// Whether the list has been read since the panel showed this workspace: it
+// says it is loading only until then, never while polling.
+const loaded = ref(false)
 const error = ref('')
 const killingPid = ref<number | null>(null)
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
+// A failure's error stays until a read succeeds, so it doesn't blink with
+// each poll while reads keep failing.
 async function refresh() {
-  if (!props.workspaceId || !props.active) return
-  loading.value = processes.value.length === 0
-  error.value = ''
+  const workspaceId = props.workspaceId
+  if (!workspaceId || !props.active) return
   try {
-    const res = await workspaceApi.listProcesses(props.workspaceId)
+    const res = await workspaceApi.listProcesses(workspaceId)
+    if (workspaceId !== props.workspaceId) return
     processes.value = res.processes
+    error.value = ''
   } catch (e: any) {
+    if (workspaceId !== props.workspaceId) return
     error.value = e.message || 'Failed to load processes'
   } finally {
-    loading.value = false
+    if (workspaceId === props.workspaceId) loaded.value = true
   }
 }
 
@@ -86,6 +92,8 @@ watch(
   () => props.workspaceId,
   () => {
     processes.value = []
+    loaded.value = false
+    error.value = ''
     if (props.active) refresh()
   }
 )
@@ -123,7 +131,7 @@ onUnmounted(stopPolling)
 
     <div v-if="error" class="process-error">{{ error }}</div>
 
-    <div v-if="loading" class="process-state">
+    <div v-if="!loaded" class="process-state">
       <div class="process-spinner" />
       Loading processes...
     </div>
