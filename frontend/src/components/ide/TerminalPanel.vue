@@ -270,7 +270,7 @@ watch(() => props.minimized, (isMinimized) => {
 </script>
 
 <template>
-  <div class="terminal-panel">
+  <div class="terminal-panel" :class="{ minimized }">
     <div class="terminal-header">
       <span class="terminal-title">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -331,6 +331,11 @@ watch(() => props.minimized, (isMinimized) => {
   background: var(--bg-elevated);
   border-bottom: 0.5px solid var(--border-subtle);
   flex-shrink: 0;
+}
+
+/* Minimized, the header is all there is: the panel's own edge follows it. */
+.terminal-panel.minimized .terminal-header {
+  border-bottom: none;
 }
 
 .terminal-title {

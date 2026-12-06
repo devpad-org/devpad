@@ -95,7 +95,7 @@ async function handleLogout() {
       <button class="btn-logout" @click="handleLogout">Sign out</button>
     </div>
   </header>
-  <main class="app-main">
+  <main class="app-main" :class="{ 'app-page': auth.isAuthenticated && !hideChrome }">
     <RouterView />
   </main>
   <ToastHost />
@@ -138,13 +138,13 @@ async function handleLogout() {
   }
 }
 
+/* The header is drawn straight on the desk, and the page floats on it below
+   as one panel, as the IDE's panels do under its title bar. */
 .app-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: var(--space-2) var(--space-4);
-  background: var(--bg-elevated);
-  border-bottom: 0.5px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
@@ -170,6 +170,7 @@ async function handleLogout() {
   padding: var(--space-1) var(--space-3);
   font-size: 0.8rem;
   color: var(--text-secondary);
+  border: 0.5px solid transparent;
   border-radius: var(--radius-md);
   transition: all var(--transition-fast);
 }
@@ -218,9 +219,11 @@ async function handleLogout() {
   text-align: center;
 }
 
+/* The open section is a tab of the page's own surface. */
 .nav-link.router-link-active {
   color: var(--accent);
-  background: var(--accent-glow);
+  background: var(--bg-base);
+  border-color: var(--border-subtle);
 }
 
 .header-user {
@@ -253,6 +256,29 @@ async function handleLogout() {
 .app-main {
   flex: 1;
   overflow: auto;
+}
+
+/* The IDE, and the pages shown before signing in, lay out the desk themselves. */
+.app-page {
+  margin: 0 var(--panel-gap) var(--panel-gap);
+  background: var(--bg-base);
+  border: 0.5px solid var(--border-subtle);
+  border-radius: var(--panel-radius);
+}
+
+/* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts. A phone has no room for
+   the desk: the header is a bar and the page runs edge to edge. */
+@media (max-width: 768px), (pointer: coarse) and (max-height: 500px) {
+  .app-header {
+    background: var(--bg-elevated);
+    border-bottom: 0.5px solid var(--border-subtle);
+  }
+
+  .app-page {
+    margin: 0;
+    border: none;
+    border-radius: 0;
+  }
 }
 
 @media (max-width: 768px) {

@@ -156,10 +156,9 @@ function openGitPanel() {
   display: flex;
   align-items: center;
   gap: 2px;
-  min-height: 26px;
+  /* Drawn straight on the desk the panels above float on. */
+  min-height: 30px;
   padding: 0 var(--space-2);
-  background: color-mix(in srgb, var(--bg-elevated) 88%, var(--bg-base));
-  border-top: 0.5px solid var(--border-subtle);
   color: var(--text-secondary);
   font-family: var(--font-sans);
   font-size: 0.72rem;
@@ -254,5 +253,15 @@ function openGitPanel() {
 
 .tone-muted {
   color: var(--text-tertiary);
+}
+
+/* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts. A phone has no desk: the
+   bar is a strip under the edge-to-edge panels. */
+@media (max-width: 768px), (pointer: coarse) and (max-height: 500px) {
+  .git-status-bar {
+    min-height: 26px;
+    background: var(--bg-elevated);
+    border-top: 0.5px solid var(--border-subtle);
+  }
 }
 </style>

@@ -35,7 +35,7 @@ Opening a project opens its IDE. The activity bar on the left switches between:
 - **Database Services**: the workspace's [services](/docs/services).
 - **Project**: a page of its own with the project's open tasks, merge requests and sandboxes at a glance, its protected branches and upstream, how new workspaces are made: its environment, services and setup script, in that order, and its [pipeline setting](/docs/pipelines#project-setting), the jobs a commit without a pipeline file runs.
 
-The terminal is at the bottom. On a phone, the same panels are in the tab bar and its **More** menu.
+The terminal is at the bottom, and the agents' runs are on the right. The panels sit a small gap apart: where a gap shows a grip, drag it to resize the panels on either side of it. On a phone, the same panels are in the tab bar and its **More** menu.
 
 **AI**, **Explorer**, **Source Control**, **Workspace Info** and **Database Services** need your workspace running. If the project has no workspace yet, or it's stopped, each of them is a single page offering to create or start it, with **Create workspace** or **Start workspace**. Tasks, merge requests, pipelines, agents and the **Project** page work without it. Starting, stopping or restarting the workspace carries on to its end, its services with it, if you close the tab or lose the connection meanwhile.
 

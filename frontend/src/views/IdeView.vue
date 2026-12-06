@@ -1057,7 +1057,11 @@ const backLabel = computed(() => {
       <button class="ide-back-btn" @click="handleBack">{{ backLabel }}</button>
     </div>
   </div>
-  <div v-else class="ide-layout" :class="{ 'is-mobile': isMobile, 'is-mobile-project': mobileProject }">
+  <div
+    v-else
+    class="ide-layout"
+    :class="{ 'is-mobile': isMobile, 'is-mobile-project': mobileProject, 'has-status-bar': workspaceLive && !mobileProject }"
+  >
     <!--
       IDE panel IDs:
       - ide-toolbar: top toolbar/title bar
@@ -1188,7 +1192,7 @@ const backLabel = computed(() => {
 
     <!-- Main IDE area -->
     <div class="ide-body">
-      <nav v-if="!mobileProject" id="ide-activity-bar" class="activity-bar" aria-label="Activity bar">
+      <nav v-if="!mobileProject" id="ide-activity-bar" class="ide-panel activity-bar" aria-label="Activity bar">
         <button
           class="activity-btn activity-btn--ai"
           :class="{ active: activeActivity === 'ai' }"
@@ -1537,7 +1541,7 @@ const backLabel = computed(() => {
 
       <aside
         id="ide-left-panel"
-        class="ide-sidebar"
+        class="ide-panel ide-sidebar"
         :class="{ open: mobileSidebarOpen, collapsed: tableSurfaceVisible || workspaceGated }"
         aria-label="Left side panel"
         :style="isMobile ? undefined : { width: sidebar.size.value + 'px' }"
@@ -1621,7 +1625,7 @@ const backLabel = computed(() => {
 
       <!-- Center + Bottom -->
       <div class="ide-center">
-        <section id="ide-primary-surface" class="ide-editor-area" aria-label="Primary IDE surface">
+        <section id="ide-primary-surface" class="ide-panel ide-editor-area" aria-label="Primary IDE surface">
           <div v-if="surfaceGated" class="ide-surface-pane">
             <WorkspaceGate
               :state="gateState"
@@ -1695,12 +1699,12 @@ const backLabel = computed(() => {
         <template v-if="workspaceLive">
         <div
           class="resize-handle resize-handle--vertical"
-          :class="{ active: terminal.isDragging.value, hidden: terminalMinimized }"
+          :class="{ active: terminal.isDragging.value, fixed: terminalMinimized }"
           @pointerdown="terminal.onPointerDown"
         />
         <div
           id="ide-terminal-panel"
-          class="ide-terminal-area"
+          class="ide-panel ide-terminal-area"
           role="region"
           aria-label="Terminal panel"
           :class="{ minimized: terminalMinimized }"
@@ -1722,7 +1726,7 @@ const backLabel = computed(() => {
           @pointerdown="aiSidePanel.onPointerDown"
         />
         <aside
-          class="ide-ai-side-panel"
+          class="ide-panel ide-ai-side-panel"
           :class="{ open: mobileRunsOpen }"
           :style="isMobile ? undefined : { width: aiSidePanel.size.value + 'px' }"
           aria-label="AI agent runs"
@@ -1807,8 +1811,8 @@ const backLabel = computed(() => {
 .ide-spinner {
   width: 24px;
   height: 24px;
-  border: 2px solid var(--border-default);
-  border-top-color: var(--accent-blue);
+  border: 2px solid var(--spinner-track);
+  border-top-color: var(--accent);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
@@ -1820,7 +1824,7 @@ const backLabel = computed(() => {
   justify-content: center;
   height: 100%;
   gap: var(--space-3);
-  color: var(--accent-rose);
+  color: var(--error);
   font-size: 0.85rem;
 }
 
@@ -1831,24 +1835,37 @@ const backLabel = computed(() => {
 
 .ide-back-btn {
   padding: var(--space-2) var(--space-4);
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   color: var(--text-primary);
-  border: 0.5px solid var(--border-default);
+  border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
   font-size: 0.8rem;
   transition: all var(--transition-fast);
 }
 
 .ide-back-btn:hover {
-  border-color: var(--border-active);
+  border-color: var(--border-strong);
   background: var(--bg-hover);
 }
 
+/*
+ * The IDE is panels floating on the desk: each is a background, a border and
+ * rounded corners, a gap apart, and the title bar and status bar are drawn
+ * straight on the desk. Where a drag on the gap resizes a panel, the gap is
+ * the resize handle and shows a grip. A phone has no room for the desk, so
+ * there the panels are edge to edge (.is-mobile, below).
+ */
 .ide-layout {
   display: flex;
   flex-direction: column;
   height: 100%;
   overflow: hidden;
+  background: var(--bg-desk);
+}
+
+.ide-panel {
+  border: 0.5px solid var(--border-subtle);
+  border-radius: var(--panel-radius);
 }
 
 /* Title bar */
@@ -1857,10 +1874,8 @@ const backLabel = computed(() => {
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-1) var(--space-3);
-  background: var(--bg-surface);
-  border-bottom: 0.5px solid var(--border-default);
   flex-shrink: 0;
-  min-height: 36px;
+  min-height: 44px;
 }
 
 .titlebar-back {
@@ -1884,7 +1899,7 @@ const backLabel = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.85rem;
+  font-size: 0.9rem;
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -1896,24 +1911,22 @@ const backLabel = computed(() => {
   gap: 6px;
   font-size: 0.75rem;
   text-transform: capitalize;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .status-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--text-muted);
+  background: var(--text-tertiary);
 }
 
 .status-running .status-dot {
-  background: var(--accent-green);
-  box-shadow: 0 0 6px var(--accent-green);
+  background: var(--success);
 }
 
 .status-creating .status-dot {
-  background: var(--accent-amber);
-  box-shadow: 0 0 6px var(--accent-amber);
+  background: var(--warning);
 }
 
 .titlebar-actions {
@@ -1942,7 +1955,7 @@ const backLabel = computed(() => {
 }
 
 .titlebar-btn:disabled {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   opacity: 0.4;
   cursor: default;
 }
@@ -1980,7 +1993,7 @@ const backLabel = computed(() => {
 .titlebar-separator {
   width: 1px;
   height: 16px;
-  background: var(--border-default);
+  background: var(--border-subtle);
   margin: 0 var(--space-1);
 }
 
@@ -1991,7 +2004,7 @@ const backLabel = computed(() => {
   width: 28px;
   height: 28px;
   border-radius: var(--radius-md);
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   transition: all var(--transition-fast);
 }
 
@@ -2001,7 +2014,7 @@ const backLabel = computed(() => {
 }
 
 .titlebar-toggle.active {
-  color: var(--accent-blue);
+  color: var(--accent);
 }
 
 /* Activity bar */
@@ -2011,21 +2024,23 @@ const backLabel = computed(() => {
   align-items: center;
   width: 48px;
   flex-shrink: 0;
-  background: var(--bg-surface);
-  border-right: 0.5px solid var(--border-default);
-  padding-top: var(--space-2);
+  /* Nothing resizes the activity bar, so this gap is no handle. */
+  margin-right: var(--panel-gap);
+  background: var(--ide-panel-bg);
+  padding: var(--space-1) 0;
   gap: 2px;
 }
 
 .activity-btn {
-  --activity-accent: var(--text-muted);
+  --activity-accent: var(--text-tertiary);
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-md);
-  color: color-mix(in srgb, var(--activity-accent) 58%, var(--text-muted));
+  width: 38px;
+  height: 38px;
+  /* Concentric with the bar's own corners. */
+  border-radius: calc(var(--panel-radius) - var(--space-1));
+  color: color-mix(in srgb, var(--activity-accent) 58%, var(--text-tertiary));
   transition: all var(--transition-fast);
   position: relative;
 }
@@ -2035,15 +2050,15 @@ const backLabel = computed(() => {
 }
 
 .activity-btn--explorer {
-  --activity-accent: var(--accent-blue);
+  --activity-accent: var(--hue-blue);
 }
 
 .activity-btn--git {
-  --activity-accent: var(--accent-purple);
+  --activity-accent: var(--hue-purple);
 }
 
 .activity-btn--info {
-  --activity-accent: var(--accent-green);
+  --activity-accent: var(--success);
 }
 
 .activity-btn--services {
@@ -2051,11 +2066,11 @@ const backLabel = computed(() => {
 }
 
 .activity-btn--tasks {
-  --activity-accent: var(--accent-amber);
+  --activity-accent: var(--warning);
 }
 
 .activity-btn--merge-requests {
-  --activity-accent: var(--accent-blue);
+  --activity-accent: var(--hue-blue);
 }
 
 .activity-btn--pipelines {
@@ -2074,7 +2089,7 @@ const backLabel = computed(() => {
   width: 24px;
   height: 1px;
   margin: var(--space-1) 0;
-  background: var(--border-default);
+  background: var(--border-subtle);
   flex-shrink: 0;
 }
 
@@ -2083,20 +2098,10 @@ const backLabel = computed(() => {
   color: var(--activity-accent);
 }
 
+/* The open activity is a square tinted with its own colour. */
 .activity-btn.active {
-  background: var(--bg-selected);
+  background: color-mix(in srgb, var(--activity-accent) 16%, transparent);
   color: var(--activity-accent);
-}
-
-.activity-btn.active::before {
-  content: '';
-  position: absolute;
-  left: -4px;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  background: var(--activity-accent);
-  border-radius: 1px;
 }
 
 .activity-badge {
@@ -2109,7 +2114,7 @@ const backLabel = computed(() => {
   border-radius: 999px;
   background: var(--activity-accent);
   color: var(--text-on-accent);
-  border: 1px solid var(--bg-surface);
+  border: 1px solid var(--ide-panel-bg);
   font-family: var(--font-sans);
   font-size: 0.65rem;
   font-weight: 700;
@@ -2124,12 +2129,18 @@ const backLabel = computed(() => {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  padding: 0 var(--panel-gap) var(--panel-gap);
+}
+
+/* The status bar below gives the panels their bottom margin. */
+.has-status-bar .ide-body {
+  padding-bottom: 0;
 }
 
 .ide-sidebar {
   flex-shrink: 0;
   overflow: hidden;
-  background: var(--bg-surface);
+  background: var(--ide-panel-bg);
   display: flex;
   flex-direction: column;
 }
@@ -2166,6 +2177,7 @@ const backLabel = computed(() => {
 
 .ide-terminal-area {
   flex-shrink: 0;
+  overflow: hidden;
 }
 
 .ide-terminal-area.minimized {
@@ -2181,10 +2193,13 @@ const backLabel = computed(() => {
 .ide-ai-side-panel {
   flex-shrink: 0;
   overflow-y: auto;
-  background: var(--bg-surface);
+  background: var(--ide-panel-bg);
 }
 
-/* Resize handles */
+/*
+ * Resize handles. A handle is the gap between the two panels a drag on it
+ * resizes, with a grip in the middle; a gap with no grip resizes nothing.
+ */
 .resize-handle {
   flex-shrink: 0;
   touch-action: none;
@@ -2195,47 +2210,61 @@ const backLabel = computed(() => {
 .resize-handle::after {
   content: '';
   position: absolute;
-  transition: background var(--transition-fast);
-  border-radius: 2px;
+  top: 50%;
+  left: 50%;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transform: translate(-50%, -50%);
+  transition:
+    background var(--transition-fast),
+    width var(--transition-fast),
+    height var(--transition-fast);
 }
 
 .resize-handle--horizontal {
-  width: 1px;
-  background: var(--border-default);
+  width: var(--panel-gap);
   cursor: col-resize;
 }
 
 .resize-handle--horizontal::after {
-  top: 0;
-  bottom: 0;
-  left: -2px;
-  width: 5px;
+  width: 2px;
+  height: 28px;
 }
 
 .resize-handle--vertical {
-  height: 1px;
-  background: var(--border-default);
+  height: var(--panel-gap);
   cursor: row-resize;
 }
 
 .resize-handle--vertical::after {
-  left: 0;
-  right: 0;
-  top: -2px;
-  height: 5px;
+  width: 28px;
+  height: 2px;
 }
 
-.resize-handle--vertical.hidden {
-  display: none;
-}
-
+/* Hovered or dragged, the grip runs the length of the straight edges. */
 .resize-handle:hover::after,
 .resize-handle.active::after {
-  background: var(--accent-blue);
+  background: var(--accent);
 }
 
-.resize-handle.active {
-  background: var(--accent-blue);
+.resize-handle--horizontal:hover::after,
+.resize-handle--horizontal.active::after {
+  height: calc(100% - 2 * var(--panel-radius));
+}
+
+.resize-handle--vertical:hover::after,
+.resize-handle--vertical.active::after {
+  width: calc(100% - 2 * var(--panel-radius));
+}
+
+/* A minimized terminal has no height to drag, but keeps its gap. */
+.resize-handle.fixed {
+  cursor: default;
+  pointer-events: none;
+}
+
+.resize-handle.fixed::after {
+  display: none;
 }
 
 /*
@@ -2249,10 +2278,18 @@ const backLabel = computed(() => {
   background: var(--bg-overlay);
 }
 
+/* Edge to edge: no desk, gaps or rounded corners. Each panel's own borders
+   follow below. */
+.is-mobile .ide-panel {
+  border: none;
+  border-radius: 0;
+}
+
 .is-mobile .ide-titlebar {
   gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
-  min-height: 44px;
+  background: var(--bg-elevated);
+  border-bottom: 0.5px solid var(--border-subtle);
 }
 
 .is-mobile .titlebar-back,
@@ -2274,6 +2311,7 @@ const backLabel = computed(() => {
   --mobile-activity-bar-height: 52px;
   position: relative;
   flex-direction: column;
+  padding: 0;
 }
 
 .is-mobile .activity-bar {
@@ -2282,37 +2320,67 @@ const backLabel = computed(() => {
   justify-content: space-around;
   width: 100%;
   height: var(--mobile-activity-bar-height);
+  margin-right: 0;
   padding: 0 var(--space-1);
-  border-right: none;
-  border-top: 0.5px solid var(--border-default);
+  background: var(--bg-elevated);
+  border-top: 0.5px solid var(--border-subtle);
 }
 
 .is-mobile .activity-btn {
   flex: 1;
   max-width: 72px;
   height: 44px;
+  border-radius: var(--radius-md);
 }
 
 .is-mobile .activity-separator {
   display: none;
 }
 
+.is-mobile .activity-btn.active {
+  background: var(--bg-selected);
+}
+
 .is-mobile .activity-btn.active::before {
+  content: '';
+  position: absolute;
   left: 25%;
   right: 25%;
   top: -4px;
-  bottom: auto;
-  width: auto;
   height: 2px;
+  background: var(--activity-accent);
+  border-radius: 1px;
 }
 
 .is-mobile .resize-handle--horizontal {
   display: none;
 }
 
+/* The terminal's top edge is the handle: a line, with room around it for a
+   finger. */
+.is-mobile .resize-handle--vertical {
+  height: 1px;
+  background: var(--border-subtle);
+}
+
 .is-mobile .resize-handle--vertical::after {
   top: -10px;
+  left: 0;
+  width: 100%;
   height: 21px;
+  border-radius: 0;
+  background: none;
+  transform: none;
+}
+
+.is-mobile .resize-handle--vertical.active,
+.is-mobile .resize-handle--vertical:hover::after,
+.is-mobile .resize-handle--vertical.active::after {
+  background: var(--accent);
+}
+
+.is-mobile .resize-handle.fixed {
+  display: none;
 }
 
 .is-mobile .ide-terminal-area:not(.minimized) {
@@ -2334,13 +2402,13 @@ const backLabel = computed(() => {
 .is-mobile .ide-sidebar {
   left: 0;
   transform: translateX(-100%);
-  border-right: 0.5px solid var(--border-default);
+  border-right: 0.5px solid var(--border-subtle);
 }
 
 .is-mobile .ide-ai-side-panel {
   right: 0;
   transform: translateX(100%);
-  border-left: 0.5px solid var(--border-default);
+  border-left: 0.5px solid var(--border-subtle);
 }
 
 .is-mobile .ide-sidebar.open,
@@ -2370,12 +2438,12 @@ const backLabel = computed(() => {
   flex-shrink: 0;
   height: var(--mobile-activity-bar-height);
   padding: 0 var(--space-1);
-  background: var(--bg-surface);
-  border-top: 0.5px solid var(--border-default);
+  background: var(--bg-elevated);
+  border-top: 0.5px solid var(--border-subtle);
 }
 
 .mobile-tab {
-  --activity-accent: var(--text-muted);
+  --activity-accent: var(--text-tertiary);
   position: relative;
   flex: 1;
   min-width: 0;
@@ -2385,7 +2453,7 @@ const backLabel = computed(() => {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  color: color-mix(in srgb, var(--activity-accent) 58%, var(--text-muted));
+  color: color-mix(in srgb, var(--activity-accent) 58%, var(--text-tertiary));
   transition: color var(--transition-fast);
 }
 
@@ -2394,11 +2462,11 @@ const backLabel = computed(() => {
 }
 
 .mobile-tab--tasks {
-  --activity-accent: var(--accent-amber);
+  --activity-accent: var(--warning);
 }
 
 .mobile-tab--merge-requests {
-  --activity-accent: var(--accent-blue);
+  --activity-accent: var(--hue-blue);
 }
 
 .mobile-tab--agents {
@@ -2449,7 +2517,7 @@ const backLabel = computed(() => {
   border-radius: 999px;
   background: var(--activity-accent);
   color: var(--text-on-accent);
-  border: 1px solid var(--bg-surface);
+  border: 1px solid var(--bg-elevated);
   font-size: 0.65rem;
   font-weight: 700;
   line-height: 14px;
