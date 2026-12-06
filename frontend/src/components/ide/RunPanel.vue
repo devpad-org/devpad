@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue'
 import DocLink from '@/components/DocLink.vue'
+import RunIcon from '@/components/ide/RunIcon.vue'
 import RunOutput from '@/components/ide/RunOutput.vue'
 import { ideShellKey } from '@/components/ide/ideShell'
 import { RUN_FILE_TEMPLATE, commandActive, type WorkspaceCommand } from '@/api/run'
@@ -135,26 +136,42 @@ function preview(port: number) {
           <div class="run-detail-actions">
             <button
               v-if="shown.configuration?.port && shownActive"
-              class="run-btn"
+              class="run-act"
               :title="`Open a preview of port ${shown.configuration.port} in a new tab`"
+              :aria-label="`Open a preview of port ${shown.configuration.port}`"
               @click="preview(shown.configuration.port)"
             >
-              Open preview
+              <RunIcon name="preview" />
             </button>
             <button
               v-if="shown.configuration && shownActive"
-              class="run-btn"
+              class="run-act"
               :disabled="isBusy(shown)"
-              title="Stop it and run it again"
+              :title="`Restart ${shown.label}`"
+              :aria-label="`Restart ${shown.label}`"
               @click="runEntry(shown, true)"
             >
-              Restart
+              <RunIcon name="restart" />
             </button>
-            <button v-if="shownActive" class="run-btn" :disabled="isBusy(shown)" title="Stop it and everything it started" @click="runs.stop(shown)">
-              Stop
+            <button
+              v-if="shownActive"
+              class="run-act run-act--stop"
+              :disabled="isBusy(shown)"
+              :title="`Stop ${shown.label} and everything it started`"
+              :aria-label="`Stop ${shown.label}`"
+              @click="runs.stop(shown)"
+            >
+              <RunIcon name="stop" />
             </button>
-            <button v-else-if="shown.configuration" class="run-btn run-btn--primary" :disabled="isBusy(shown)" @click="runEntry(shown)">
-              Run
+            <button
+              v-else-if="shown.configuration"
+              class="run-act run-act--start"
+              :disabled="isBusy(shown)"
+              :title="`Run ${shown.label}`"
+              :aria-label="`Run ${shown.label}`"
+              @click="runEntry(shown)"
+            >
+              <RunIcon name="run" />
             </button>
           </div>
         </header>
@@ -165,7 +182,7 @@ function preview(port: number) {
           :visible="visible"
         />
         <div v-else class="run-empty">
-          <p v-if="shown">Press <strong>Run</strong> to start {{ shown.label }}. Its output shows here.</p>
+          <p v-if="shown">Run {{ shown.label }} with the play button above. Its output shows here.</p>
           <p v-else-if="runs.configurations.length">Pick a configuration to see its output.</p>
           <p v-else>
             List the commands you start often, such as a build or a dev server, in <code>{{ RUN_FILE }}</code>,
@@ -351,31 +368,41 @@ function preview(port: number) {
 
 .run-detail-actions {
   display: flex;
-  gap: var(--space-1);
+  align-items: center;
+  gap: 2px;
   flex-shrink: 0;
 }
 
-.run-btn {
-  padding: 2px var(--space-2);
-  border: 0.5px solid var(--border-subtle);
+/* As the title bar's Run control: the icon's colour says what it does. */
+.run-act {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
   border-radius: var(--radius-sm);
-  font-size: 0.72rem;
-  color: var(--text-primary);
-  transition: background var(--transition-fast);
+  color: var(--text-secondary);
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.run-btn:hover:not(:disabled) {
+.run-act:hover:not(:disabled) {
   background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
-.run-btn:disabled {
-  opacity: 0.5;
+.run-act:disabled {
+  opacity: 0.4;
   cursor: default;
 }
 
-.run-btn--primary {
-  border-color: var(--accent-border);
-  background: var(--accent-dim);
+.run-act--start,
+.run-act--start:hover:not(:disabled) {
+  color: var(--success);
+}
+
+.run-act--stop,
+.run-act--stop:hover:not(:disabled) {
+  color: var(--error);
 }
 
 .run-empty {

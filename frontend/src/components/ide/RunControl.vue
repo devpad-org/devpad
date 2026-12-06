@@ -3,6 +3,7 @@ import { computed, inject, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { RUN_FILE_TEMPLATE, commandActive } from '@/api/run'
 import { workspaceApi } from '@/api/workspaces'
+import RunIcon from '@/components/ide/RunIcon.vue'
 import { ideShellKey } from '@/components/ide/ideShell'
 import { runKey, useRunStore } from '@/stores/runs'
 import { useToastStore } from '@/stores/toasts'
@@ -162,10 +163,7 @@ async function createRunFile() {
         :aria-label="`Restart ${selected.name}`"
         @click="runSelected(true)"
       >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-          <path d="M3 3v5h5" />
-        </svg>
+        <RunIcon name="restart" />
       </button>
       <button
         v-if="selectedRunning"
@@ -175,7 +173,7 @@ async function createRunFile() {
         :aria-label="`Stop ${selected.name}`"
         @click="stopSelected"
       >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
+        <RunIcon name="stop" />
       </button>
       <button
         v-else
@@ -185,7 +183,7 @@ async function createRunFile() {
         :aria-label="`Run ${selected.name}`"
         @click="runSelected()"
       >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z" /></svg>
+        <RunIcon name="run" />
       </button>
     </template>
   </span>

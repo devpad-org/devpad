@@ -107,17 +107,17 @@ configurations:
 - **Names** are up to 40 lowercase letters, digits, `-` and `_`.
 - **`run`** is the command, run by `bash` as a login shell, as a terminal would, with the workspace's environment and its [service variables](/docs/services#connection-variables). Use `|` for a script of several lines.
 - **`cwd`**, if given, is the directory it runs in, relative to `/workspace`. Without it, it runs in `/workspace`.
-- **`port`**, if given, is the port it serves on, and **Open preview** opens a [preview](#previews) of it while it runs.
+- **`port`**, if given, is the port it serves on, and while it runs the Run panel offers a button above its output that opens a [preview](#previews) of it.
 
-The title bar's **Run** control runs the configuration it shows, and offers **Restart** and **Stop** while it runs. Its menu chooses which configuration that is, showing which are running, along with **Edit .devpad/run.yml** (or **Create .devpad/run.yml** when there is none). The **Run** tab beside the terminal lists the configurations with their status (**Running**, **Exited**, **Exited with** a code, **Stopped**): pick one to see its output, with **Run**, **Restart** and **Stop** above it.
+The title bar's **Run** control runs the configuration it shows with its play button, and offers restart and stop buttons in its place while it runs. Its menu chooses which configuration that is, showing which are running, along with **Edit .devpad/run.yml** (or **Create .devpad/run.yml** when there is none). The **Run** tab beside the terminal lists the configurations with their status (**Running**, **Exited**, **Exited with** a code, **Stopped**): pick one to see its output, with the same run, restart and stop buttons above it.
 
-- Devpad reads the file from your workspace as it is when you press Run, so an edit counts as soon as you save it, before you commit it. If the file has a mistake, the Run menu and panel say what and on which line, and nothing runs until it's fixed.
-- Each configuration runs once at a time: while one runs, **Restart** stops it and runs it again.
+- Devpad reads the file from your workspace as it is each time you run one, so an edit counts as soon as you save it, before you commit it. If the file has a mistake, the Run menu and panel say what and on which line, and nothing runs until it's fixed.
+- Each configuration runs once at a time: while one runs, restart stops it and runs it again.
 - Each runs in a terminal of its own, so it colours its output and shows progress as it would in yours. It takes no input.
-- **Stop** stops the command and everything it started. A configuration keeps running when you close the tab, until you stop it or the workspace stops.
+- Stop stops the command and everything it started. A configuration keeps running when you close the tab, until you stop it or the workspace stops.
 - The workspace keeps the last megabyte of each one's output, and finished runs' output for half an hour.
 - Up to 8 configurations can run at once.
-- Long-running commands an agent starts in your workspace, such as a dev server the assistant starts to check its work, show under **Started by agents** while they run, and **Stop** above their output stops them.
+- Long-running commands an agent starts in your workspace, such as a dev server the assistant starts to check its work, show under **Started by agents** while they run, and the stop button above their output stops them.
 
 ## Previews {#previews}
 
