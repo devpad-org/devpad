@@ -10,7 +10,9 @@ import { useToastStore } from '@/stores/toasts'
 import { openPortPreview } from '@/components/ide/runPreview'
 
 // The Run panel, beside the terminal: the workspace's run configurations
-// and the commands agents started, each with its output.
+// and the commands agents started, each with its output. The list only
+// chooses what the panel shows; the header above the output starts and
+// stops it, as the title bar's Run control does its configuration.
 
 const props = defineProps<{
   workspaceId: number
@@ -85,60 +87,32 @@ function preview(port: number) {
           <span>{{ runs.configs.error }}</span>
           <button class="run-link" @click="openRunFile">Open {{ runs.configs.file }}</button>
         </div>
-        <div
+        <button
           v-for="entry in runEntries"
           :key="entry.key"
           class="run-row"
           :class="{ selected: runs.shownKey === entry.key }"
+          :title="entry.configuration ? entry.configuration.run : 'No longer in the run file'"
+          :aria-current="runs.shownKey === entry.key ? 'true' : undefined"
+          @click="runs.show(entry.key)"
         >
-          <button
-            class="run-row-main"
-            :title="entry.configuration ? entry.configuration.run : 'No longer in the run file'"
-            :aria-current="runs.shownKey === entry.key ? 'true' : undefined"
-            @click="runs.show(entry.key)"
-          >
-            <span class="run-dot" :class="`tone-${statusOf(entry.command).tone}`" />
-            <span class="run-row-label" :class="{ gone: !entry.configuration }">{{ entry.label }}</span>
-          </button>
-          <button
-            v-if="entry.command && commandActive(entry.command.status)"
-            class="run-row-action"
-            :aria-label="`Stop ${entry.label}`"
-            title="Stop"
-            :disabled="isBusy(entry)"
-            @click="runs.stop(entry)"
-          >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
-          </button>
-          <button
-            v-else-if="entry.configuration"
-            class="run-row-action"
-            :aria-label="`Run ${entry.label}`"
-            title="Run"
-            :disabled="isBusy(entry)"
-            @click="runEntry(entry)"
-          >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z" /></svg>
-          </button>
-        </div>
+          <span class="run-dot" :class="`tone-${statusOf(entry.command).tone}`" />
+          <span class="run-row-label" :class="{ gone: !entry.configuration }">{{ entry.label }}</span>
+        </button>
         <template v-if="agentEntries.length">
           <div class="run-list-heading">Started by agents</div>
-          <div
+          <button
             v-for="entry in agentEntries"
             :key="entry.key"
             class="run-row"
             :class="{ selected: runs.shownKey === entry.key }"
+            :title="entry.label"
+            :aria-current="runs.shownKey === entry.key ? 'true' : undefined"
+            @click="runs.show(entry.key)"
           >
-            <button
-              class="run-row-main"
-              :title="entry.label"
-              :aria-current="runs.shownKey === entry.key ? 'true' : undefined"
-              @click="runs.show(entry.key)"
-            >
-              <span class="run-dot" :class="`tone-${statusOf(entry.command).tone}`" />
-              <span class="run-row-label run-row-label--command">{{ entry.label }}</span>
-            </button>
-          </div>
+            <span class="run-dot" :class="`tone-${statusOf(entry.command).tone}`" />
+            <span class="run-row-label run-row-label--command">{{ entry.label }}</span>
+          </button>
         </template>
         <div v-if="runs.configs && !runs.configs.file && !runs.configsError" class="run-list-note">
           <span>No run configurations yet.</span>
@@ -195,7 +169,7 @@ function preview(port: number) {
           <p v-else-if="runs.configurations.length">Pick a configuration to see its output.</p>
           <p v-else>
             List the commands you start often, such as a build or a dev server, in <code>{{ RUN_FILE }}</code>,
-            and start and stop them here or from the title bar's Run menu.
+            and start and stop them here or from the title bar's Run control.
           </p>
         </div>
       </section>
@@ -269,25 +243,14 @@ function preview(port: number) {
 .run-row {
   display: flex;
   align-items: center;
+  gap: var(--space-2);
   width: 100%;
   min-height: 26px;
-  padding-right: var(--space-2);
+  padding: 0 var(--space-3);
   font-size: 0.78rem;
   color: var(--text-secondary);
-  transition: background var(--transition-fast);
-}
-
-.run-row-main {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  align-self: stretch;
-  align-items: center;
-  gap: var(--space-2);
-  padding-left: var(--space-3);
-  font-size: inherit;
-  color: inherit;
   text-align: left;
+  transition: background var(--transition-fast);
 }
 
 .run-row:hover {
@@ -317,33 +280,6 @@ function preview(port: number) {
 .run-row-label--command {
   font-family: var(--font-mono);
   font-size: 0.72rem;
-}
-
-.run-row-action {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-sm);
-  color: var(--text-tertiary);
-  opacity: 0;
-  transition: opacity var(--transition-fast), background var(--transition-fast);
-}
-
-.run-row:hover .run-row-action,
-.run-row.selected .run-row-action,
-.run-row-action:focus-visible {
-  opacity: 1;
-}
-
-.run-row-action:disabled {
-  cursor: default;
-}
-
-.run-row-action:hover:not(:disabled) {
-  background: var(--bg-raised);
-  color: var(--text-primary);
 }
 
 .run-dot {

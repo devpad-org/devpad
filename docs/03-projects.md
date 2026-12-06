@@ -109,7 +109,7 @@ configurations:
 - **`cwd`**, if given, is the directory it runs in, relative to `/workspace`. Without it, it runs in `/workspace`.
 - **`port`**, if given, is the port it serves on, and **Open preview** opens a [preview](#previews) of it while it runs.
 
-The title bar's **Run** control runs the configuration it shows, and its menu lists them all, each with its own run and stop button, along with **Edit .devpad/run.yml** (or **Create .devpad/run.yml** when there is none). While the chosen one runs, the control offers **Restart** and **Stop** instead. The **Run** tab beside the terminal lists the configurations with their status (**Running**, **Exited**, **Exited with** a code, **Stopped**) and shows each one's output.
+The title bar's **Run** control runs the configuration it shows, and offers **Restart** and **Stop** while it runs. Its menu chooses which configuration that is, showing which are running, along with **Edit .devpad/run.yml** (or **Create .devpad/run.yml** when there is none). The **Run** tab beside the terminal lists the configurations with their status (**Running**, **Exited**, **Exited with** a code, **Stopped**): pick one to see its output, with **Run**, **Restart** and **Stop** above it.
 
 - Devpad reads the file from your workspace as it is when you press Run, so an edit counts as soon as you save it, before you commit it. If the file has a mistake, the Run menu and panel say what and on which line, and nothing runs until it's fixed.
 - Each configuration runs once at a time: while one runs, **Restart** stops it and runs it again.
@@ -117,7 +117,7 @@ The title bar's **Run** control runs the configuration it shows, and its menu li
 - **Stop** stops the command and everything it started. A configuration keeps running when you close the tab, until you stop it or the workspace stops.
 - The workspace keeps the last megabyte of each one's output, and finished runs' output for half an hour.
 - Up to 8 configurations can run at once.
-- Long-running commands an agent starts in your workspace, such as a dev server the assistant starts to check its work, show under **Started by agents** while they run.
+- Long-running commands an agent starts in your workspace, such as a dev server the assistant starts to check its work, show under **Started by agents** while they run, and **Stop** above their output stops them.
 
 ## Previews {#previews}
 

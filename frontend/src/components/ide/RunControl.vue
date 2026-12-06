@@ -4,11 +4,13 @@ import { useRoute } from 'vue-router'
 import { RUN_FILE_TEMPLATE, commandActive } from '@/api/run'
 import { workspaceApi } from '@/api/workspaces'
 import { ideShellKey } from '@/components/ide/ideShell'
-import { runKey, useRunStore, type RunEntry } from '@/stores/runs'
+import { runKey, useRunStore } from '@/stores/runs'
 import { useToastStore } from '@/stores/toasts'
 
 // The title bar's Run control: the configuration it runs, Run or Stop and
-// Restart for it, and a menu of every configuration in the run file.
+// Restart for it, and a menu that picks it from the run file. The Run
+// panel's header is the only other place that starts and stops; the
+// menu and the panel's list only choose.
 
 const props = defineProps<{
   workspaceId: number
@@ -38,10 +40,6 @@ const selected = computed(() => runs.selected)
 const selectedEntry = computed(() => (selected.value ? runs.entries.find((e) => e.key === runKey(selected.value!.name)) ?? null : null))
 const selectedRunning = computed(() => !!selectedEntry.value?.command && commandActive(selectedEntry.value.command.status))
 const selectedBusy = computed(() => !!selectedEntry.value && runs.busy.has(selectedEntry.value.key))
-
-function entryFor(name: string): RunEntry | undefined {
-  return runs.entries.find((e) => e.key === runKey(name))
-}
 
 function running(name: string): boolean {
   const command = runs.latestByName.get(name)
@@ -113,17 +111,6 @@ function pick(name: string) {
   runs.select(name)
   runs.show(runKey(name))
   close()
-}
-
-function runFromMenu(name: string) {
-  runs.select(name)
-  void runs.run(name)
-  close()
-}
-
-function stopFromMenu(name: string) {
-  const entry = entryFor(name)
-  if (entry) void runs.stop(entry)
 }
 
 function showPanel() {
@@ -222,35 +209,21 @@ async function createRunFile() {
         <p v-else-if="runs.configs && !runs.configs.file" class="run-menu-note">
           List the commands you start often, such as a build or a dev server, in <code>{{ RUN_FILE }}</code>.
         </p>
-        <div v-for="c in runs.configurations" :key="c.name" class="run-menu-row" :class="{ selected: c.name === selected?.name }">
-          <button class="run-menu-pick" role="menuitemradio" :aria-checked="c.name === selected?.name" :title="c.run" @click="pick(c.name)">
-            <span class="run-select-dot" :class="{ running: running(c.name) }" />
-            <span class="run-menu-name">{{ c.name }}</span>
-            <span v-if="c.port" class="run-menu-port">:{{ c.port }}</span>
-          </button>
-          <button
-            v-if="running(c.name)"
-            class="run-menu-action"
-            role="menuitem"
-            :aria-label="`Stop ${c.name}`"
-            title="Stop"
-            :disabled="runs.busy.has(runKey(c.name))"
-            @click="stopFromMenu(c.name)"
-          >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
-          </button>
-          <button
-            v-else
-            class="run-menu-action"
-            role="menuitem"
-            :aria-label="`Run ${c.name}`"
-            title="Run"
-            :disabled="runs.busy.has(runKey(c.name))"
-            @click="runFromMenu(c.name)"
-          >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z" /></svg>
-          </button>
-        </div>
+        <button
+          v-for="c in runs.configurations"
+          :key="c.name"
+          class="run-menu-pick"
+          :class="{ selected: c.name === selected?.name }"
+          role="menuitemradio"
+          :aria-checked="c.name === selected?.name"
+          :title="c.run"
+          @click="pick(c.name)"
+        >
+          <span class="run-select-dot" :class="{ running: running(c.name) }" />
+          <span class="run-menu-name">{{ c.name }}</span>
+          <span v-if="running(c.name)" class="run-menu-state">Running</span>
+          <span v-if="c.port" class="run-menu-port">:{{ c.port }}</span>
+        </button>
         <div class="run-menu-divider" />
         <button class="run-menu-item" role="menuitem" @click="showPanel">Show Run panel</button>
         <button v-if="runs.configs?.file" class="run-menu-item" role="menuitem" @click="openRunFile">Edit {{ runs.configs.file }}</button>
@@ -372,35 +345,29 @@ async function createRunFile() {
   border-block: 0.5px solid var(--error-border);
 }
 
-.run-menu-row {
-  display: flex;
-  align-items: center;
-  padding-right: var(--space-2);
-  transition: background var(--transition-fast);
-}
-
-.run-menu-row:hover {
-  background: var(--bg-hover);
-}
-
-.run-menu-row.selected {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
 .run-menu-pick {
   display: flex;
-  flex: 1;
-  min-width: 0;
   align-items: center;
   gap: var(--space-2);
   min-height: 28px;
-  padding-left: var(--space-3);
+  padding: 0 var(--space-3);
   font-size: 0.8rem;
   color: var(--text-primary);
   text-align: left;
+  transition: background var(--transition-fast);
+}
+
+.run-menu-pick:hover {
+  background: var(--bg-hover);
+}
+
+.run-menu-pick.selected {
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .run-menu-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -412,19 +379,9 @@ async function createRunFile() {
   color: var(--text-tertiary);
 }
 
-.run-menu-action {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-sm);
+.run-menu-state {
+  font-size: 0.7rem;
   color: var(--text-tertiary);
-}
-
-.run-menu-action:hover:not(:disabled) {
-  background: var(--bg-raised);
-  color: var(--text-primary);
 }
 
 .run-menu-divider {
