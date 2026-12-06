@@ -153,6 +153,7 @@ async function createRunFile() {
       </svg>
     </button>
     <template v-if="selected && !runs.agentOutdated">
+      <span class="run-control-divider" />
       <button
         v-if="selectedRunning"
         class="run-go"
@@ -234,10 +235,23 @@ async function createRunFile() {
 </template>
 
 <style scoped>
+/* One outlined unit, so the configuration and the buttons that act on it
+   read as one thing apart from the title bar's other buttons. */
 .run-control {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
+  height: 28px;
+  padding: 1px;
+  border: 0.5px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.run-control-divider {
+  width: 0.5px;
+  height: 14px;
+  margin: 0 1px;
+  background: var(--border-subtle);
 }
 
 .run-select {
@@ -245,9 +259,8 @@ async function createRunFile() {
   align-items: center;
   gap: 6px;
   max-width: 180px;
-  height: 26px;
+  height: 100%;
   padding: 0 var(--space-2);
-  border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   font-size: 0.75rem;
   color: var(--text-secondary);
@@ -280,15 +293,14 @@ async function createRunFile() {
   box-shadow: 0 0 0 2px var(--success-bg);
 }
 
-/* Sized as the title bar's other buttons; the icon's colour says what it
-   does. */
+/* The icon's colour says what it does. */
 .run-go {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-md);
+  width: 24px;
+  height: 100%;
+  border-radius: var(--radius-sm);
   color: var(--text-secondary);
   transition: all var(--transition-fast);
 }
