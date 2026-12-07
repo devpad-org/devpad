@@ -71,6 +71,14 @@ export interface ErrorSegment {
   content: string
 }
 
+// What devpad told the model in the middle of a reply, such as that its
+// sub-agents were still running: devpad's words, which the model read as a
+// message of their own.
+export interface NoticeSegment {
+  type: 'notice'
+  content: string
+}
+
 export type MessageSegment =
   | TextSegment
   | ToolSegment
@@ -79,6 +87,7 @@ export type MessageSegment =
   | PlanSegment
   | ThinkingSegment
   | ErrorSegment
+  | NoticeSegment
 
 export interface DisplayMessage {
   // Tells one message's components from another's when the list is replaced.
@@ -292,7 +301,8 @@ export function hasDisplayableRunEventContent(event: StreamEvent): boolean {
     event.approvalResolved ||
     event.questionRequired ||
     event.questionResolved ||
-    event.plan?.length,
+    event.plan?.length ||
+    event.notice,
   )
 }
 
@@ -347,6 +357,10 @@ export function applyRunEvent(msg: DisplayMessage, event: StreamEvent): void {
   if (event.plan) {
     upsertPlanSegment(msg.segments, event.plan)
   }
+
+  if (event.notice) {
+    msg.segments.push({ type: 'notice', content: event.notice })
+  }
 }
 
 function reconstructAssistantDisplay(rawMsgs: ChatMessage[], start: number, end: number): DisplayMessage {
@@ -355,6 +369,10 @@ function reconstructAssistantDisplay(rawMsgs: ChatMessage[], start: number, end:
 
   for (let i = start; i < end; i++) {
     const msg = rawMsgs[i]
+    if (msg.notice) {
+      display.segments.push({ type: 'notice', content: msg.content })
+      continue
+    }
     if (msg.role !== 'assistant') {
       continue
     }
@@ -406,12 +424,14 @@ function reconstructAssistantDisplay(rawMsgs: ChatMessage[], start: number, end:
 
 // reconstructDisplayMessages converts a raw ChatMessage[] into DisplayMessage[] for rendering.
 // Assistant/tool rounds are merged back into a single reply until the next user message.
+// What devpad told the model mid-reply is part of the reply, not a message of the user's.
 export function reconstructDisplayMessages(rawMsgs: ChatMessage[]): DisplayMessage[] {
   const display: DisplayMessage[] = []
+  const sentByUser = (msg: ChatMessage) => msg.role === 'user' && !msg.notice
 
   for (let i = 0; i < rawMsgs.length;) {
     const msg = rawMsgs[i]
-    if (msg.role === 'user') {
+    if (sentByUser(msg)) {
       display.push(newDisplayMessage('user', { content: msg.content, images: msg.images }))
       i++
       continue
@@ -419,7 +439,7 @@ export function reconstructDisplayMessages(rawMsgs: ChatMessage[]): DisplayMessa
 
     if (msg.role === 'assistant') {
       let end = i + 1
-      for (; end < rawMsgs.length && rawMsgs[end].role !== 'user'; end++) {
+      for (; end < rawMsgs.length && !sentByUser(rawMsgs[end]); end++) {
         // Walk through assistant/tool rounds until the next user message.
       }
       display.push(reconstructAssistantDisplay(rawMsgs, i, end))
@@ -475,6 +495,8 @@ function cloneMessageSegment(seg: MessageSegment): MessageSegment {
       return { type: 'thinking', content: seg.content }
     case 'error':
       return { type: 'error', content: seg.content }
+    case 'notice':
+      return { type: 'notice', content: seg.content }
   }
 }
 
@@ -486,6 +508,8 @@ export type WorkStep =
   | { type: 'tools'; key: string; group: ToolGroupDisplay }
   // An approval the user has answered: one more line of the work.
   | { type: 'approval'; key: string; segment: ApprovalSegment }
+  // What devpad told the model, between its steps.
+  | { type: 'notice'; key: string; segment: NoticeSegment }
 
 export type TurnBlock =
   | { type: 'prose'; key: string; content: string }
@@ -547,6 +571,10 @@ export function turnBlocks(msg: DisplayMessage): TurnBlock[] {
       case 'error':
         flushSteps()
         blocks.push({ type: 'error', key: `error-${index}`, content: seg.content })
+        return
+      case 'notice':
+        flushTools()
+        steps.push({ type: 'notice', key: `notice-${index}`, segment: seg })
         return
       case 'plan':
         // The plan shows in its own bar above the message box.

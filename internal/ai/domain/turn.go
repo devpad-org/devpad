@@ -30,6 +30,11 @@ type Turn struct {
 	// model is sent, such as a slash command expanded into its prompt.
 	// Providers never see it.
 	DisplayText string
+	// Notice marks a user turn devpad wrote to the model in the middle of a
+	// run, such as that its sub-agents are still running, rather than one
+	// the user sent. Providers see it as any other user turn; people see it
+	// as devpad's.
+	Notice bool
 }
 
 // Part stores one normalized piece of a turn.
@@ -98,6 +103,13 @@ func NewTextTurn(role Role, text string) Turn {
 	if text != "" {
 		turn.Parts = append(turn.Parts, Part{Kind: PartText, Text: text})
 	}
+	return turn
+}
+
+// NewNoticeTurn creates the user turn for a notice devpad sends the model.
+func NewNoticeTurn(text string) Turn {
+	turn := NewTextTurn(RoleUser, text)
+	turn.Notice = true
 	return turn
 }
 

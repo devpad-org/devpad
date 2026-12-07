@@ -30,8 +30,11 @@ type ClientEvent struct {
 	Plan           []PlanStep
 	ContextSize    *ContextSize
 	Usage          *Usage // what one provider request was billed for
-	Done           bool
-	ErrorMessage   string
+	// Notice is what devpad told the model in the middle of the run, as a
+	// user turn of its own (Turn.Notice) that ends the step before it.
+	Notice       string
+	Done         bool
+	ErrorMessage string
 }
 
 // StreamEvent represents a single SSE chunk from a streaming chat completion.

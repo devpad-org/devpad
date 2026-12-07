@@ -169,7 +169,7 @@ func (r *ConversationRepository) ReplaceTurns(ctx context.Context, conversationI
 
 func insertTurns(ctx context.Context, tx *sql.Tx, conversationID int64, startPosition int, turns []domain.Turn) error {
 	turnStmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO ai_turns (conversation_id, position, role, display_text) VALUES (?, ?, ?, ?)`,
+		`INSERT INTO ai_turns (conversation_id, position, role, display_text, notice) VALUES (?, ?, ?, ?, ?)`,
 	)
 	if err != nil {
 		return fmt.Errorf("preparing turn insert: %w", err)
@@ -190,7 +190,7 @@ func insertTurns(ctx context.Context, tx *sql.Tx, conversationID int64, startPos
 
 	for i, turn := range turns {
 		position := startPosition + i
-		result, err := turnStmt.ExecContext(ctx, conversationID, position, string(turn.Role), turn.DisplayText)
+		result, err := turnStmt.ExecContext(ctx, conversationID, position, string(turn.Role), turn.DisplayText, turn.Notice)
 		if err != nil {
 			return fmt.Errorf("inserting turn at position %d: %w", position, err)
 		}
@@ -310,7 +310,7 @@ func (r storedImageRef) imagePart() domain.ImagePart {
 
 func (r *ConversationRepository) GetTurns(ctx context.Context, conversationID, userID int64) ([]domain.Turn, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT t.id, t.position, t.role, t.display_text,
+		`SELECT t.id, t.position, t.role, t.display_text, t.notice,
 		        p.position, p.kind, p.text, p.thinking_state,
 		        p.tool_call_id, p.tool_call_item_id, p.tool_call_name, p.tool_call_args,
 		        p.tool_result_call_id, p.tool_result_name, p.tool_result_content, p.tool_result_is_error,
@@ -332,6 +332,7 @@ func (r *ConversationRepository) GetTurns(ctx context.Context, conversationID, u
 		position    int
 		role        string
 		displayText string
+		notice      bool
 	}
 
 	var orderedKeys []turnKey
@@ -342,11 +343,12 @@ func (r *ConversationRepository) GetTurns(ctx context.Context, conversationID, u
 		var (
 			turnID, turnPos   int64
 			role, displayText string
+			notice            bool
 			partPos           sql.NullInt64
 			row               partRow
 		)
 		if err := rows.Scan(
-			&turnID, &turnPos, &role, &displayText,
+			&turnID, &turnPos, &role, &displayText, &notice,
 			&partPos, &row.kind, &row.text, &row.thinkingState,
 			&row.toolCallID, &row.toolCallItemID, &row.toolCallName, &row.toolCallArgs,
 			&row.toolResultCallID, &row.toolResultName, &row.toolResultContent, &row.toolResultIsError,
@@ -357,7 +359,7 @@ func (r *ConversationRepository) GetTurns(ctx context.Context, conversationID, u
 
 		if !seenTurns[turnID] {
 			seenTurns[turnID] = true
-			orderedKeys = append(orderedKeys, turnKey{id: turnID, position: int(turnPos), role: role, displayText: displayText})
+			orderedKeys = append(orderedKeys, turnKey{id: turnID, position: int(turnPos), role: role, displayText: displayText, notice: notice})
 		}
 
 		if !row.kind.Valid {
@@ -380,6 +382,7 @@ func (r *ConversationRepository) GetTurns(ctx context.Context, conversationID, u
 			Role:        domain.Role(key.role),
 			Parts:       turnParts[key.id],
 			DisplayText: key.displayText,
+			Notice:      key.notice,
 		})
 	}
 	return turns, nil

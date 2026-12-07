@@ -57,6 +57,17 @@ function plainLine(line: string): string {
         <MarkdownMessage v-if="open.has(step.key)" class="prose thought" :content="step.segment.content" />
       </AiStepRow>
       <AiApprovalCard v-else-if="step.type === 'approval'" :segment="step.segment" />
+      <AiStepRow
+        v-else-if="step.type === 'notice'"
+        icon="agent"
+        verb="devpad told it"
+        :target="step.segment.content"
+        :open="open.has(step.key)"
+        expandable
+        @toggle="toggle(step.key)"
+      >
+        <p v-if="open.has(step.key)" class="notice">{{ step.segment.content }}</p>
+      </AiStepRow>
       <AiToolRow v-else-if="step.group.tools.length === 1" :tool="step.group.tools[0]" />
       <AiStepRow
         v-else
@@ -121,6 +132,15 @@ function plainLine(line: string): string {
 .thought :deep(h4) {
   color: var(--text-secondary);
   font-size: 1em;
+}
+
+/* What devpad told the model, opened: its words in full. */
+.notice {
+  margin: 0;
+  padding: 2px var(--space-3) 2px 0;
+  color: var(--text-secondary);
+  font-size: var(--chat-small);
+  line-height: 1.55;
 }
 
 /* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts, where rows are taller. */

@@ -45,6 +45,20 @@ func TestCarryOverKeepsOnlyTheText(t *testing.T) {
 	}
 }
 
+// What devpad told an earlier round's agent is not carried into the next.
+func TestCarryOverLeavesOutNotices(t *testing.T) {
+	turns := []domain.Turn{
+		domain.NewTextTurn(domain.RoleUser, "Implement the cart."),
+		domain.NewTextTurn(domain.RoleAssistant, "Done."),
+		domain.NewNoticeTurn("Your sub-agent #7 is still running."),
+		domain.NewTextTurn(domain.RoleAssistant, "Waited; done now."),
+	}
+	got := carryOver(turns, maxCarriedBytes)
+	if len(got) != 2 || got[1].Text() != "Done.\n\nWaited; done now." {
+		t.Fatalf("expected the notice to be left out, got %+v", got)
+	}
+}
+
 func TestCarryOverKeepsTheTaskAndLatestMessagesWhenLong(t *testing.T) {
 	task := strings.Repeat("the task. ", 1000) + "Done."
 	turns := []domain.Turn{domain.NewTextTurn(domain.RoleUser, task)}

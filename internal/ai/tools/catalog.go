@@ -207,7 +207,7 @@ func AgentTools() []domain.ToolDefinition {
 			Type: "function",
 			Function: domain.ToolFunction{
 				Name:        "spawn_sub_agent",
-				Description: "Start a child AI agent run for an independent subtask. The child appears nested under this run in the Agent Runs sidebar. Use agent_id from list_available_agents to assign the best purpose-built agent. Use wait_for_result only when you need this single child's final answer before continuing; otherwise keep the returned runId and call wait_for_sub_agents later.",
+				Description: "Start a child AI agent run for an independent subtask. The child appears nested under this run in the Agent Runs sidebar. Use agent_id from list_available_agents to assign the best purpose-built agent. Use wait_for_result only when you need this single child's final answer before continuing; otherwise keep the returned runId and call wait_for_sub_agents later. A child stops when this run ends, so collect its result before you end your turn.",
 				Parameters:  json.RawMessage(`{"type":"object","properties":{"prompt":{"type":"string","description":"Complete instructions for the child agent, including all necessary context, scope, and expected output."},"agent_id":{"type":"string","description":"Optional agent ID from list_available_agents. Defaults to the built-in coding agent."},"model":{"type":"string","description":"Optional model ID from the models list_available_agents returns, all from the current model's provider: another provider's model is refused. Defaults to the agent's model in that list."},"effort":{"type":"string","description":"Optional reasoning effort, one of the efforts list_available_agents gives for the chosen model. Defaults to the agent's effort in that list when the child runs on the agent's model, else the model's default effort."},"wait_for_result":{"type":"boolean","description":"When true, wait for the child run to finish and return its final text in the summary field. Defaults to false."},"timeout_seconds":{"type":"integer","description":"Maximum seconds to wait when wait_for_result is true. Defaults to 240, which is also the maximum."}},"required":["prompt"]}`),
 			},
 		},
@@ -223,7 +223,7 @@ func AgentTools() []domain.ToolDefinition {
 			Type: "function",
 			Function: domain.ToolFunction{
 				Name:        "wait_for_sub_agents",
-				Description: "Wait for one or more previously spawned child AI agent runs from this parent run. Use this after spawning multiple sub-agents in parallel; pass their runIds and the tool returns ordered results with status, summary, error, timedOut, and stillRunning fields. A child marked stillRunning has not failed: it keeps working after the wait ends, so call this tool again to collect its result rather than redoing its work.",
+				Description: "Wait for one or more previously spawned child AI agent runs from this parent run. Use this after spawning multiple sub-agents in parallel; pass their runIds and the tool returns ordered results with status, summary, error, timedOut, and stillRunning fields. A child marked stillRunning has not failed: it keeps working after the wait ends, so call this tool again to collect its result rather than redoing its work. Every child stops when this run ends, so wait for all of them before you end your turn.",
 				Parameters:  json.RawMessage(`{"type":"object","properties":{"run_ids":{"type":"array","description":"Child agent run IDs returned by spawn_sub_agent. Results are returned in the same order; pass one ID as a one-item array when waiting for a single child.","items":{"type":"integer"},"minItems":1,"maxItems":20},"timeout_seconds":{"type":"integer","description":"Maximum seconds to wait for all requested child runs. Defaults to 240, which is also the maximum."}},"required":["run_ids"]}`),
 			},
 		},
@@ -265,6 +265,7 @@ Sub-agents:
 - By default the tool returns a child run ID immediately. Set wait_for_result=true when you need the child's answer before continuing; the result will include a summary field with the child's final response.
 - For parallel fan-out/fan-in work, call spawn_sub_agent multiple times with wait_for_result=false, keep the returned runIds, then call wait_for_sub_agents with those runIds when you need all child results.
 - A wait can end before a child does. A child reported as stillRunning has not failed and keeps working, so wait for it again instead of redoing its work or starting another child for it.
+- Your sub-agents stop when your run ends, and their results never reach you. Wait for every sub-agent you start before you end your turn.
 
 Format your chat replies using Markdown for readability:
 - Use **bold** for emphasis and key terms.

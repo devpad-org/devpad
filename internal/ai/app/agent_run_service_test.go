@@ -376,6 +376,25 @@ var testModels = providerModels{
 	"claude-sonnet": "anthropic",
 }
 
+// heldParentStream answers the first run it starts, a parent, with a stream
+// that stays open until the runner shuts down, so the parent stays active,
+// and each later one, its sub-agents, with child.
+func heldParentStream(child func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error)) func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
+	var mu sync.Mutex
+	started := false
+	parent := make(chan domain.ClientEvent)
+	return func(ctx context.Context, req AgentChatRequest) (<-chan domain.ClientEvent, error) {
+		mu.Lock()
+		first := !started
+		started = true
+		mu.Unlock()
+		if first {
+			return parent, nil
+		}
+		return child(ctx, req)
+	}
+}
+
 func streamFrom(events <-chan domain.ClientEvent) func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
 	return func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
 		return events, nil
@@ -914,18 +933,16 @@ func TestAgentRunService_RepairsToolCallsMissingFromSavedHistory(t *testing.T) {
 
 func TestAgentRunService_DoesNotPersistChildRunConversation(t *testing.T) {
 	repo := newFakeAgentRunRepository()
-	service, conversations := newConversationRunner(t, repo, func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
+	service, conversations := newConversationRunner(t, repo, heldParentStream(func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
 		ch := make(chan domain.ClientEvent, 2)
 		ch <- domain.ClientEvent{TextDelta: "child output"}
 		ch <- domain.ClientEvent{Done: true}
 		close(ch)
 		return ch, nil
-	})
+	}))
 
-	parent := &domain.AgentRun{UserID: testUserID, WorkspaceID: testWorkspaceID, ConversationID: testConversationID, Model: "gpt-5.4", Status: domain.AgentRunRunning}
-	if err := repo.CreateRun(context.Background(), parent); err != nil {
-		t.Fatalf("create parent: %v", err)
-	}
+	parent := startTestRun(t, service, "parent")
+	parentAppends := conversations.appendCount()
 
 	child, err := service.StartChildRun(context.Background(), parent.ID, StartChildAgentRunRequest{
 		UserID:         testUserID,
@@ -939,7 +956,7 @@ func TestAgentRunService_DoesNotPersistChildRunConversation(t *testing.T) {
 	}
 	waitForRunStatus(t, repo, child.ID, domain.AgentRunCompleted)
 
-	if n := conversations.appendCount(); n != 0 {
+	if n := conversations.appendCount() - parentAppends; n != 0 {
 		t.Fatalf("expected child run not to write to the conversation, got %d appends", n)
 	}
 }
@@ -1019,12 +1036,12 @@ func TestAgentRunService_CancelRunCancelsActiveRun(t *testing.T) {
 
 func TestAgentRunService_StartChildRunPersistsParentRun(t *testing.T) {
 	repo := newFakeAgentRunRepository()
-	service, _ := newConversationRunner(t, repo, func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
+	service, _ := newConversationRunner(t, repo, heldParentStream(func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
 		ch := make(chan domain.ClientEvent, 1)
 		ch <- domain.ClientEvent{Done: true}
 		close(ch)
 		return ch, nil
-	})
+	}))
 
 	parent := startTestRun(t, service, "parent")
 	child, err := service.StartChildRun(context.Background(), parent.ID, StartChildAgentRunRequest{
@@ -1049,18 +1066,15 @@ func TestAgentRunService_StartChildRunPersistsParentRun(t *testing.T) {
 func TestAgentRunService_StartChildRunKeepsTheParentsProvider(t *testing.T) {
 	repo := newFakeAgentRunRepository()
 	var started []string
-	service, _ := newConversationRunner(t, repo, func(_ context.Context, req AgentChatRequest) (<-chan domain.ClientEvent, error) {
+	service, _ := newConversationRunner(t, repo, heldParentStream(func(_ context.Context, req AgentChatRequest) (<-chan domain.ClientEvent, error) {
 		started = append(started, req.Model)
 		ch := make(chan domain.ClientEvent, 1)
 		ch <- domain.ClientEvent{Done: true}
 		close(ch)
 		return ch, nil
-	})
+	}))
 
-	parent := &domain.AgentRun{UserID: testUserID, WorkspaceID: testWorkspaceID, Model: testModel, Status: domain.AgentRunRunning}
-	if err := repo.CreateRun(context.Background(), parent); err != nil {
-		t.Fatalf("create parent: %v", err)
-	}
+	parent := startTestRun(t, service, "parent")
 	start := func(model string) error {
 		_, err := service.StartChildRun(context.Background(), parent.ID, StartChildAgentRunRequest{
 			UserID:      testUserID,
@@ -1105,26 +1119,17 @@ func TestAgentRunService_StartChildRunKeepsTheParentsProvider(t *testing.T) {
 
 func TestAgentRunService_StartChildRunLimitsActiveChildren(t *testing.T) {
 	repo := newFakeAgentRunRepository()
-	service, _ := newConversationRunner(t, repo, func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
-		t.Fatal("child run should not start when active child limit is reached")
-		return nil, nil
-	})
+	service, _ := newConversationRunner(t, repo, heldParentStream(func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
+		t.Error("child run should not start when active child limit is reached")
+		return nil, errors.New("not started")
+	}))
 
-	parent := &domain.AgentRun{
-		UserID:      8,
-		WorkspaceID: 3,
-		Model:       "gpt-5.4",
-		Status:      domain.AgentRunRunning,
-		InputTurns:  []domain.Turn{domain.NewTextTurn(domain.RoleUser, "parent")},
-	}
-	if err := repo.CreateRun(context.Background(), parent); err != nil {
-		t.Fatalf("create parent: %v", err)
-	}
+	parent := startTestRun(t, service, "parent")
 	for i := 0; i < maxActiveChildRunsPerParent; i++ {
 		child := &domain.AgentRun{
 			ParentRunID: parent.ID,
-			UserID:      8,
-			WorkspaceID: 3,
+			UserID:      testUserID,
+			WorkspaceID: testWorkspaceID,
 			Model:       "gpt-5.4",
 			Status:      domain.AgentRunRunning,
 			InputTurns:  []domain.Turn{domain.NewTextTurn(domain.RoleUser, "child")},
@@ -1135,8 +1140,8 @@ func TestAgentRunService_StartChildRunLimitsActiveChildren(t *testing.T) {
 	}
 
 	_, err := service.StartChildRun(context.Background(), parent.ID, StartChildAgentRunRequest{
-		UserID:      8,
-		WorkspaceID: 3,
+		UserID:      testUserID,
+		WorkspaceID: testWorkspaceID,
 		Model:       "gpt-5.4",
 		Prompt:      "another child",
 	})

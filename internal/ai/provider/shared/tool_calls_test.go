@@ -136,3 +136,68 @@ func TestReadSSEStream_ToolCallDeltas(t *testing.T) {
 		})
 	}
 }
+
+// A call streamed without an id gets one of devpad's, the same each time the
+// calls are read; fragments that name and carry nothing are no call.
+func TestToolCallAccumulator_CallWithoutAnID(t *testing.T) {
+	var a ToolCallAccumulator
+	if !a.Empty() {
+		t.Fatal("expected a new accumulator to be empty")
+	}
+	a.Add(ToolCallDelta{Index: 1})
+	if !a.Empty() {
+		t.Fatal("expected a fragment with nothing in it to be no call")
+	}
+
+	var delta ToolCallDelta
+	delta.Index = 0
+	delta.Function.Name = "write_file"
+	delta.Function.Arguments = `{"path":"a.js"}`
+	a.Add(delta)
+	if a.Empty() {
+		t.Fatal("expected the call to count")
+	}
+
+	calls := a.Calls()
+	if len(calls) != 1 || calls[0].Function.Name != "write_file" || !strings.HasPrefix(calls[0].ID, "call_devpad_") {
+		t.Fatalf("expected the call under an id of devpad's, got %+v", calls)
+	}
+	if again := a.Calls(); again[0].ID != calls[0].ID {
+		t.Fatalf("expected the same id each time, got %q then %q", calls[0].ID, again[0].ID)
+	}
+}
+
+// A response that finished to call tools but holds none that can be read
+// fails, rather than end as if the model were done.
+func TestReadSSEStream_ToolCallsFinishWithoutACallFails(t *testing.T) {
+	sse := `data: {"choices":[{"delta":{"content":""},"finish_reason":"tool_calls"}]}` + "\n\n" + "data: [DONE]\n\n"
+	ch := make(chan domain.ProviderEvent, 8)
+	go ReadSSEStream("Test", io.NopCloser(strings.NewReader(sse)), ch)
+
+	var events []domain.ProviderEvent
+	for event := range ch {
+		events = append(events, event)
+	}
+	last := events[len(events)-1]
+	want := "Test ended its response to call a tool but sent no tool call devpad could read"
+	if last.Err == nil || last.Err.Error() != want {
+		t.Fatalf("expected final error %q, got %+v", want, last)
+	}
+}
+
+func TestStreamTail_KeepsTheLastEvents(t *testing.T) {
+	var tail StreamTail
+	for i := 0; i < maxTailEvents+3; i++ {
+		tail.Add(strings.Repeat("x", i))
+	}
+	tail.Add(strings.Repeat("y", maxLoggedEventBytes+10))
+	if len(tail.events) != maxTailEvents {
+		t.Fatalf("expected %d events kept, got %d", maxTailEvents, len(tail.events))
+	}
+	if got := tail.events[0]; got != strings.Repeat("x", 4) {
+		t.Fatalf("expected the oldest kept event to be the fifth, got %q", got)
+	}
+	if got := tail.events[maxTailEvents-1]; got != strings.Repeat("y", maxLoggedEventBytes)+"…" {
+		t.Fatalf("expected a long event to be cut, got %d bytes", len(got))
+	}
+}

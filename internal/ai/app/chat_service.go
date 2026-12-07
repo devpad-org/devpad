@@ -41,6 +41,9 @@ type AgentChatRequest struct {
 	AgentPrompt    string
 	// Budget stops the run once spent. Nil means no limit.
 	Budget *domain.Budget
+	// RunningSubAgents, which may be nil, lists the run's sub-agents that are
+	// still running. The run's end stops them.
+	RunningSubAgents func() []int64
 }
 
 // WorkspaceChecker refuses a run in a workspace the user does not own or
@@ -131,15 +134,16 @@ func (s *chatService) StreamAgent(ctx context.Context, req AgentChatRequest) (<-
 		return nil, err
 	}
 	return s.agent.Stream(ctx, orchestrator.AgentChatRequest{
-		UserID:         req.UserID,
-		WorkspaceID:    req.WorkspaceID,
-		CurrentRunID:   req.CurrentRunID,
-		ConversationID: req.ConversationID,
-		Model:          req.Model,
-		Turns:          turns,
-		Thinking:       req.Thinking,
-		AgentPrompt:    req.AgentPrompt,
-		Budget:         req.Budget,
+		UserID:           req.UserID,
+		WorkspaceID:      req.WorkspaceID,
+		CurrentRunID:     req.CurrentRunID,
+		ConversationID:   req.ConversationID,
+		Model:            req.Model,
+		Turns:            turns,
+		Thinking:         req.Thinking,
+		AgentPrompt:      req.AgentPrompt,
+		Budget:           req.Budget,
+		RunningSubAgents: req.RunningSubAgents,
 		RecordUsage: usageRecorderFor(s.usage, domain.UsageRecord{
 			UserID:      req.UserID,
 			WorkspaceID: req.WorkspaceID,

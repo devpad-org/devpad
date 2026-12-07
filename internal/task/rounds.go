@@ -23,7 +23,8 @@ const maxCarriedBytes = 32 * 1024
 func carryOver(turns []domain.Turn, budget int) []domain.Turn {
 	var msgs []domain.Turn
 	for _, turn := range turns {
-		if turn.Role != domain.RoleUser && turn.Role != domain.RoleAssistant {
+		// What devpad told an earlier round's agent was about that round.
+		if (turn.Role != domain.RoleUser && turn.Role != domain.RoleAssistant) || turn.Notice {
 			continue
 		}
 		for _, part := range turn.Parts {

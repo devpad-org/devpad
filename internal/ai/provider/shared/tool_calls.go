@@ -1,6 +1,9 @@
 package shared
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"log"
 	"slices"
 	"strings"
 
@@ -27,7 +30,9 @@ type pendingToolCall struct {
 // which call a fragment belongs to. Providers differ in which fragments repeat
 // the id and name, so a repeat adds nothing and only the arguments accumulate.
 type ToolCallAccumulator struct {
-	pending map[int]*pendingToolCall
+	// Provider names the provider in what the accumulator logs.
+	Provider string
+	pending  map[int]*pendingToolCall
 }
 
 // Add folds one fragment into its call. A fragment with both a name and an id
@@ -53,8 +58,10 @@ func (a *ToolCallAccumulator) Add(delta ToolCallDelta) {
 	p.arguments.WriteString(delta.Function.Arguments)
 }
 
-// Calls returns the calls in index order. A call that never got an id is left
-// out, since its result could not be sent back.
+// Calls returns the calls in index order. A call the provider sent no id for
+// gets one of devpad's, which its result goes back with, rather than be lost:
+// a response whose tool call vanished would end its run as if the model had
+// finished. Fragments that name and carry nothing are no call.
 func (a *ToolCallAccumulator) Calls() []domain.ToolCall {
 	indexes := make([]int, 0, len(a.pending))
 	for index := range a.pending {
@@ -65,8 +72,12 @@ func (a *ToolCallAccumulator) Calls() []domain.ToolCall {
 	var calls []domain.ToolCall
 	for _, index := range indexes {
 		p := a.pending[index]
-		if p.call.ID == "" {
+		if p.blank() {
 			continue
+		}
+		if p.call.ID == "" {
+			p.call.ID = newToolCallID()
+			log.Printf("%s sent a %q tool call without an id; devpad calls it %s", a.Provider, p.call.Function.Name, p.call.ID)
 		}
 		call := p.call
 		if call.Type == "" {
@@ -76,6 +87,27 @@ func (a *ToolCallAccumulator) Calls() []domain.ToolCall {
 		calls = append(calls, call)
 	}
 	return calls
+}
+
+// Empty reports whether no call has been streamed.
+func (a *ToolCallAccumulator) Empty() bool {
+	for _, p := range a.pending {
+		if !p.blank() {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *pendingToolCall) blank() bool {
+	return p.call.ID == "" && p.call.Function.Name == "" && p.arguments.Len() == 0
+}
+
+// newToolCallID makes an id for a tool call the provider sent none for.
+func newToolCallID() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return "call_devpad_" + hex.EncodeToString(b[:])
 }
 
 // Emit sends the accumulated calls, if there are any.

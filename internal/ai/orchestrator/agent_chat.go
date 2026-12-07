@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 
@@ -103,6 +104,10 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 		}},
 	})
 	turns = append(turns, req.Turns...)
+	// reminded is set when the model was last told that ending its turn
+	// stops its sub-agents: if it ends its turn again straight away, it
+	// means to.
+	reminded := false
 	for i := 0; ; i++ {
 		if ctx.Err() != nil {
 			return
@@ -144,6 +149,7 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 		var reasoningAccum strings.Builder
 		var thinkingState json.RawMessage
 		var contentAccum strings.Builder
+		var outputTokens int64
 
 		streamDone := false
 		for !streamDone {
@@ -162,6 +168,7 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 					return
 				}
 				if event.Usage != nil {
+					outputTokens += event.Usage.OutputTokens
 					if !emitEvent(ctx, out, domain.ClientEvent{Usage: meter.meter(*event.Usage)}) {
 						return
 					}
@@ -201,8 +208,14 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 			}
 		}
 
-		if len(toolCalls) == 0 {
-			break
+		if len(toolCalls) == 0 && strings.TrimSpace(contentAccum.String()) == "" {
+			// A response with neither words nor a tool call answers nothing.
+			// Ending the run as done would pass unfinished work off as
+			// finished, so it fails, and says so.
+			log.Printf("agent run %d: %s ended a response with no text and no tool call, after %d output tokens and %d characters of reasoning",
+				req.CurrentRunID, model.ID, outputTokens, reasoningAccum.Len())
+			emitStop(ctx, out, emptyResponseMessage(model))
+			return
 		}
 
 		assistantTurn := domain.Turn{Role: domain.RoleAssistant}
@@ -218,6 +231,25 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 		if contentAccum.Len() > 0 {
 			assistantTurn.Parts = append(assistantTurn.Parts, domain.Part{Kind: domain.PartText, Text: contentAccum.String()})
 		}
+
+		if len(toolCalls) == 0 {
+			// The model ended its turn. Sub-agents still running would be
+			// stopped by the run's end, so it is told once, and goes on; if
+			// it ends its turn again straight away, it means to stop them.
+			running := req.runningSubAgents()
+			if len(running) == 0 || reminded {
+				break
+			}
+			notice := subAgentsRunningNotice(running)
+			turns = append(turns, assistantTurn, domain.NewNoticeTurn(notice))
+			if !emitEvent(ctx, out, domain.ClientEvent{Notice: notice}) {
+				return
+			}
+			reminded = true
+			continue
+		}
+		reminded = false
+
 		for _, toolCall := range toolCalls {
 			toolCall := toolCall
 			assistantTurn.Parts = append(assistantTurn.Parts, domain.Part{Kind: domain.PartToolCall, ToolCall: &toolCall})
@@ -588,6 +620,35 @@ func (m usageMeter) drain(stream <-chan domain.ProviderEvent) {
 			}
 		}
 	}()
+}
+
+// emptyResponseMessage says why a run stopped at a response with nothing in
+// it.
+func emptyResponseMessage(model domain.Model) string {
+	name := model.Name
+	if name == "" {
+		name = model.ID
+	}
+	return fmt.Sprintf("%s ended its response without any text or tool call, so the run stopped", name)
+}
+
+// subAgentsRunningNotice tells a model that ended its turn what that does to
+// its sub-agents still running. The user reads it too.
+func subAgentsRunningNotice(runIDs []int64) string {
+	names := make([]string, len(runIDs))
+	for i, id := range runIDs {
+		names[i] = fmt.Sprintf("#%d", id)
+	}
+	list := names[0]
+	if len(names) > 1 {
+		list = strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+	}
+	if len(runIDs) == 1 {
+		return fmt.Sprintf("Your sub-agent %s is still running. Wait for it with wait_for_sub_agents before you end your turn: "+
+			"ending your turn stops it, and its result never reaches you. If you do mean to stop it, end your turn again.", list)
+	}
+	return fmt.Sprintf("Your sub-agents %s are still running. Wait for them with wait_for_sub_agents before you end your turn: "+
+		"ending your turn stops them, and their results never reach you. If you do mean to stop them, end your turn again.", list)
 }
 
 // emitStop ends a run that hit a limit. It fails, so whoever started it does

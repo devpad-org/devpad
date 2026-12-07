@@ -39,6 +39,12 @@ func (t *runTranscript) add(event domain.ClientEvent) []domain.Turn {
 	if event.ToolResult != nil {
 		round.toolResults = append(round.toolResults, *event.ToolResult)
 	}
+	// devpad tells the model something only after a step that called no
+	// tools, so the step is over and the notice follows it.
+	if event.Notice != "" {
+		turns := t.flush()
+		return append(turns, domain.NewNoticeTurn(event.Notice))
+	}
 
 	if !round.complete() {
 		return nil
