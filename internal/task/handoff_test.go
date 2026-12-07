@@ -34,6 +34,22 @@ func TestHandoffTranscriptKeepsOnlyTheConversationText(t *testing.T) {
 	}
 }
 
+// What devpad told the conversation's model is neither carried into the task
+// nor passed off as the user's.
+func TestHandoffTranscriptLeavesOutNotices(t *testing.T) {
+	turns := []domain.Turn{
+		domain.NewTextTurn(domain.RoleUser, "Add a cart."),
+		domain.NewTextTurn(domain.RoleAssistant, "Done."),
+		domain.NewNoticeTurn("Your sub-agent #7 is still running."),
+		domain.NewTextTurn(domain.RoleAssistant, "Waited; done now."),
+	}
+	got := HandoffTranscript(turns, maxHandoffBytes)
+	want := "**User:**\n```text\nAdd a cart.\n```\n\n**Assistant:**\n```text\nDone.\n```\n\n**Assistant:**\n```text\nWaited; done now.\n```"
+	if got != want {
+		t.Fatalf("transcript:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestHandoffTranscriptNotesTheImagesItLeavesOut(t *testing.T) {
 	image := domain.NewImagePart(domain.ImagePart{AttachmentID: 1})
 	turns := []domain.Turn{

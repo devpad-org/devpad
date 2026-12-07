@@ -1316,8 +1316,9 @@ func eventsWith(events []domain.ClientEvent, has func(domain.ClientEvent) bool) 
 }
 
 // A response with neither text nor a tool call, such as one that only
-// reasoned, fails the run rather than end it as done.
-func TestAgentChatOrchestrator_EmptyResponseFailsTheRun(t *testing.T) {
+// reasoned, is answered with a notice once; a second in a row fails the run
+// rather than end it as done.
+func TestAgentChatOrchestrator_TwoEmptyResponsesFailTheRun(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		response []domain.ProviderEvent
@@ -1330,18 +1331,76 @@ func TestAgentChatOrchestrator_EmptyResponseFailsTheRun(t *testing.T) {
 		{name: "only whitespace", response: []domain.ProviderEvent{{TextDelta: "\n\n"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			chat := &scriptedChat{responses: [][]domain.ProviderEvent{tc.response}}
+			chat := &scriptedChat{responses: [][]domain.ProviderEvent{tc.response, tc.response}}
 			events := runScripted(t, chat, nil)
 
+			notices := eventsWith(events, func(e domain.ClientEvent) bool { return e.Notice != "" })
+			if len(notices) != 1 || notices[0].Notice != emptyResponseNotice {
+				t.Fatalf("expected the model to be told once that its response was empty, got %+v", notices)
+			}
 			failures := eventsWith(events, func(e domain.ClientEvent) bool { return e.ErrorMessage != "" })
-			want := "Test Model ended its response without any text or tool call, so the run stopped"
+			want := "Test Model ended two responses in a row without any text or tool call, so the run stopped"
 			if len(failures) != 1 || failures[0].ErrorMessage != want {
 				t.Fatalf("expected the run to fail with %q, got %+v", want, events)
 			}
 			if last := events[len(events)-1]; !last.Done {
 				t.Fatalf("expected the run to end, got %+v", last)
 			}
+			if chat.requestCount() != 2 {
+				t.Fatalf("expected 2 model requests, got %d", chat.requestCount())
+			}
 		})
+	}
+}
+
+// A model told its response was empty that then does its work ends as usual,
+// and is never sent the empty response, which a provider would refuse.
+func TestAgentChatOrchestrator_EmptyResponseIsToldOnceAndLeftOut(t *testing.T) {
+	chat := &scriptedChat{responses: [][]domain.ProviderEvent{
+		{{ReasoningDelta: "Let me write weapons.js."}},
+		{{ToolCalls: []domain.ToolCall{call("write-1", "write_file")}}},
+		{{TextDelta: "Wrote weapons.js."}},
+	}}
+	events := runScripted(t, chat, nil)
+
+	if failures := eventsWith(events, func(e domain.ClientEvent) bool { return e.ErrorMessage != "" }); len(failures) != 0 {
+		t.Fatalf("expected the run to end as done, got %+v", failures)
+	}
+	if chat.requestCount() != 3 {
+		t.Fatalf("expected 3 model requests, got %d", chat.requestCount())
+	}
+
+	// The second request follows the user's message with the notice alone.
+	second := chat.requests[1].Turns
+	asked, notice := second[len(second)-2], second[len(second)-1]
+	if asked.Role != domain.RoleUser || asked.Notice || asked.Text() != "go" {
+		t.Fatalf("expected the user's message before the notice, with no empty response between, got %+v", asked)
+	}
+	if notice.Role != domain.RoleUser || !notice.Notice || notice.Text() != emptyResponseNotice {
+		t.Fatalf("expected the notice as a user turn marked as devpad's, got %+v", notice)
+	}
+}
+
+// Once the model has done something, an empty response is told again rather
+// than ending the run.
+func TestAgentChatOrchestrator_EmptyResponseNoticeIsEarnedAgain(t *testing.T) {
+	chat := &scriptedChat{responses: [][]domain.ProviderEvent{
+		nil,
+		{{ToolCalls: []domain.ToolCall{call("read-1", "read_file")}}},
+		nil,
+		{{TextDelta: "Done."}},
+	}}
+	events := runScripted(t, chat, nil)
+
+	notices := eventsWith(events, func(e domain.ClientEvent) bool { return e.Notice != "" })
+	if len(notices) != 2 {
+		t.Fatalf("expected a notice for each empty response after work, got %+v", notices)
+	}
+	if failures := eventsWith(events, func(e domain.ClientEvent) bool { return e.ErrorMessage != "" }); len(failures) != 0 {
+		t.Fatalf("expected the run to end as done, got %+v", failures)
+	}
+	if chat.requestCount() != 4 {
+		t.Fatalf("expected 4 model requests, got %d", chat.requestCount())
 	}
 }
 

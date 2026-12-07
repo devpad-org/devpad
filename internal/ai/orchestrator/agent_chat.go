@@ -108,6 +108,9 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 	// stops its sub-agents: if it ends its turn again straight away, it
 	// means to.
 	reminded := false
+	// nudged is set when the model's last response was empty and it was told
+	// so: a second empty response in a row stops the run.
+	nudged := false
 	for i := 0; ; i++ {
 		if ctx.Err() != nil {
 			return
@@ -209,14 +212,31 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 		}
 
 		if len(toolCalls) == 0 && strings.TrimSpace(contentAccum.String()) == "" {
-			// A response with neither words nor a tool call answers nothing.
-			// Ending the run as done would pass unfinished work off as
-			// finished, so it fails, and says so.
-			log.Printf("agent run %d: %s ended a response with no text and no tool call, after %d output tokens and %d characters of reasoning",
-				req.CurrentRunID, model.ID, outputTokens, reasoningAccum.Len())
-			emitStop(ctx, out, emptyResponseMessage(model))
-			return
+			// A response with neither words nor a tool call answers nothing,
+			// and ending the run as done would pass unfinished work off as
+			// finished. The model is told once, as a call it meant to make
+			// may have been lost; a second empty response in a row fails the
+			// run. The empty response itself is left out of what the model is
+			// sent next, as providers refuse an assistant message with
+			// nothing to say, and so the transcript leaves it out too.
+			outcome := "told it so"
+			if nudged {
+				outcome = "the second in a row, so the run stops"
+			}
+			log.Printf("agent run %d: %s ended a response with no text and no tool call, after %d output tokens and %d characters of reasoning (%s)",
+				req.CurrentRunID, model.ID, outputTokens, reasoningAccum.Len(), outcome)
+			if nudged {
+				emitStop(ctx, out, emptyResponseMessage(model))
+				return
+			}
+			turns = append(turns, domain.NewNoticeTurn(emptyResponseNotice))
+			if !emitEvent(ctx, out, domain.ClientEvent{Notice: emptyResponseNotice}) {
+				return
+			}
+			nudged = true
+			continue
 		}
+		nudged = false
 
 		assistantTurn := domain.Turn{Role: domain.RoleAssistant}
 		if reasoningAccum.Len() > 0 || len(thinkingState) > 0 {
@@ -622,14 +642,21 @@ func (m usageMeter) drain(stream <-chan domain.ProviderEvent) {
 	}()
 }
 
-// emptyResponseMessage says why a run stopped at a response with nothing in
-// it.
+// emptyResponseNotice tells a model that its response had nothing in it,
+// once. A tool call it meant to make may never have reached devpad, so it
+// is told that nothing ran.
+const emptyResponseNotice = "Your last response had no text and no tool call, so nothing ran. " +
+	"If you meant to call a tool, call it again; if your work is done, say what you did. " +
+	"Another empty response stops the run."
+
+// emptyResponseMessage says why a run stopped at a second response in a row
+// with nothing in it.
 func emptyResponseMessage(model domain.Model) string {
 	name := model.Name
 	if name == "" {
 		name = model.ID
 	}
-	return fmt.Sprintf("%s ended its response without any text or tool call, so the run stopped", name)
+	return fmt.Sprintf("%s ended two responses in a row without any text or tool call, so the run stopped", name)
 }
 
 // subAgentsRunningNotice tells a model that ended its turn what that does to

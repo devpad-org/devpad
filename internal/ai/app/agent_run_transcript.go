@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/devpad-org/devpad/internal/ai/domain"
 )
@@ -40,9 +41,16 @@ func (t *runTranscript) add(event domain.ClientEvent) []domain.Turn {
 		round.toolResults = append(round.toolResults, *event.ToolResult)
 	}
 	// devpad tells the model something only after a step that called no
-	// tools, so the step is over and the notice follows it.
+	// tools, so the step is over and the notice follows it. A step with no
+	// words either is one the model was told was empty: the orchestrator
+	// leaves it out of what the model is sent next, so it is not saved.
 	if event.Notice != "" {
-		turns := t.flush()
+		var turns []domain.Turn
+		if strings.TrimSpace(round.content) == "" && len(round.toolCalls) == 0 {
+			t.round = agentRunTranscriptRound{}
+		} else {
+			turns = t.flush()
+		}
 		return append(turns, domain.NewNoticeTurn(event.Notice))
 	}
 

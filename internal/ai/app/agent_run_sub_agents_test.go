@@ -235,3 +235,29 @@ func TestAgentRunService_SavesANoticeAsItsOwnTurn(t *testing.T) {
 		}
 	}
 }
+
+// A response with no words and no tool call, which the model was told was
+// empty, is not saved: the model is not sent it again, and the saved history
+// is what it is sent.
+func TestAgentRunService_LeavesOutTheEmptyResponseANoticeAnswers(t *testing.T) {
+	repo := newFakeAgentRunRepository()
+	events := make(chan domain.ClientEvent, 4)
+	service, conversations := newConversationRunner(t, repo, streamFrom(events))
+
+	run := startTestRun(t, service, "do it")
+	events <- domain.ClientEvent{ReasoningDelta: "Let me write weapons.js."}
+	events <- domain.ClientEvent{Notice: "your last response was empty"}
+	events <- domain.ClientEvent{TextDelta: "wrote it"}
+	events <- domain.ClientEvent{Done: true}
+	close(events)
+	waitForRunStatus(t, repo, run.ID, domain.AgentRunCompleted)
+
+	history := conversations.history(testConversationID)
+	want := "user:do it | user:your last response was empty | assistant:wrote it"
+	if got := strings.Join(turnSummary(history), " | "); got != want {
+		t.Fatalf("unexpected history\n got: %s\nwant: %s", got, want)
+	}
+	if !history[1].Notice {
+		t.Fatal("expected the notice to be marked as devpad's")
+	}
+}
