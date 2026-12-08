@@ -437,7 +437,9 @@ export function reconstructDisplayMessages(rawMsgs: ChatMessage[]): DisplayMessa
       continue
     }
 
-    if (msg.role === 'assistant') {
+    // A reply can open with devpad's words: told its first response was
+    // empty, the model answers after them.
+    if (msg.role === 'assistant' || msg.notice) {
       let end = i + 1
       for (; end < rawMsgs.length && !sentByUser(rawMsgs[end]); end++) {
         // Walk through assistant/tool rounds until the next user message.
