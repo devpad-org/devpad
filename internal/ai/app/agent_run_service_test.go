@@ -715,6 +715,67 @@ func TestAgentRunService_FailsRunWhoseRunningStatusCannotBeSaved(t *testing.T) {
 	waitForRunStatus(t, repo, next.ID, domain.AgentRunCompleted)
 }
 
+// A run's context ends with the run, however the run ends, so the runner
+// keeps nothing of it and nothing still working for it waits on.
+func TestAgentRunService_EndsTheContextOfARunThatEnded(t *testing.T) {
+	tests := []struct {
+		name   string
+		status domain.AgentRunStatus
+		end    func(repo *fakeAgentRunRepository, events chan domain.ClientEvent)
+	}{
+		{
+			name:   "finished",
+			status: domain.AgentRunCompleted,
+			end: func(_ *fakeAgentRunRepository, events chan domain.ClientEvent) {
+				events <- domain.ClientEvent{TextDelta: "done"}
+				events <- domain.ClientEvent{Done: true}
+			},
+		},
+		{
+			name:   "stream closed",
+			status: domain.AgentRunCompleted,
+			end: func(_ *fakeAgentRunRepository, events chan domain.ClientEvent) {
+				close(events)
+			},
+		},
+		{
+			// The stream's sender is still going and, unread, would wait
+			// on the context for ever.
+			name:   "event not saved",
+			status: domain.AgentRunFailed,
+			end: func(repo *fakeAgentRunRepository, events chan domain.ClientEvent) {
+				repo.failAppends(errors.New("disk full"))
+				events <- domain.ClientEvent{TextDelta: "lost"}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newFakeAgentRunRepository()
+			events := make(chan domain.ClientEvent, 2)
+			runCtx := make(chan context.Context, 1)
+			service, _ := newConversationRunner(t, repo, func(ctx context.Context, _ AgentChatRequest) (<-chan domain.ClientEvent, error) {
+				runCtx <- ctx
+				return events, nil
+			})
+
+			run := startTestRun(t, service, "build it")
+			ctx := <-runCtx
+			tt.end(repo, events)
+
+			waitForRunStatus(t, repo, run.ID, tt.status)
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("expected the run's context to end with the run")
+			}
+			if service.isActive(run.ID) {
+				t.Fatal("expected the runner to forget the run")
+			}
+		})
+	}
+}
+
 func TestAgentRunService_RejectsSecondRunWhileConversationIsActive(t *testing.T) {
 	repo := newFakeAgentRunRepository()
 	first := make(chan domain.ClientEvent, 1)
