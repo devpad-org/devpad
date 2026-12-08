@@ -660,8 +660,10 @@ func (s *agentRunService) Shutdown(ctx context.Context) error {
 
 func (s *agentRunService) consumeRun(ctx context.Context, runID int64, recorder *conversationRecorder, stream <-chan domain.ClientEvent) {
 	defer s.wg.Done()
-	// However the run ends, its sub-agents stop: nothing would read what
-	// they came to, and they would go on spending its budget.
+	// However the run ends, its context ends, which stops whatever still
+	// works for it, such as a stream this stopped reading, and so do its
+	// sub-agents: nothing would read what they came to, and they would go
+	// on spending its budget.
 	defer s.release(runID)
 
 	if err := s.repo.UpdateStatus(context.Background(), runID, domain.AgentRunRunning, ""); err != nil {
@@ -981,10 +983,17 @@ func (s *agentRunService) register(run *domain.AgentRun, cancel context.CancelCa
 	return nil
 }
 
-// release forgets a run that has ended and stops its sub-agents still
-// running, which in turn stop theirs.
+// errRunEnded is why the context of a run that ended by itself is done.
+var errRunEnded = errors.New("the agent run ended")
+
+// release forgets a run that has ended, ends its context, and stops its
+// sub-agents still running, which in turn stop theirs. A run's context lives
+// under the runner's, so until it is ended the runner keeps it, and whatever
+// still works for the run, such as a stream nothing reads any more, waits on
+// it, for as long as the server runs.
 func (s *agentRunService) release(runID int64) {
 	s.mu.Lock()
+	ended, ok := s.active[runID]
 	delete(s.active, runID)
 	delete(s.budgets, runID)
 	var children []context.CancelCauseFunc
@@ -995,6 +1004,10 @@ func (s *agentRunService) release(runID int64) {
 	}
 	s.mu.Unlock()
 
+	if ok {
+		// A run already stopped keeps the cause it was stopped with.
+		ended.cancel(errRunEnded)
+	}
 	for _, cancel := range children {
 		cancel(&parentEndedError{parentRunID: runID})
 	}
