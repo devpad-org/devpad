@@ -241,7 +241,7 @@ async function deleteEditingAgent(): Promise<void> {
   justify-content: space-between;
   gap: var(--space-2);
   padding: 0 var(--space-3);
-  border-bottom: 0.5px solid var(--border-default);
+  border-bottom: 0.5px solid var(--border-subtle);
   background: var(--ide-header-bg);
   height: 38px;
   flex-shrink: 0;
@@ -275,23 +275,29 @@ async function deleteEditingAgent(): Promise<void> {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 0.5px solid var(--border-default);
+  border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
   color: var(--text-secondary);
   transition: all var(--transition-fast);
 }
 
+/* Like the other panels' header buttons: no border, a background on hover. */
 .agents-add {
   width: 22px;
   height: 22px;
+  border: none;
   border-radius: var(--radius-sm);
 }
 
-.agents-add:hover,
-.agent-default:hover,
+.agents-add:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.agent-default:hover:not(:disabled),
 .agent-edit:hover,
 .agent-modal-close:hover {
-  border-color: var(--border-active);
+  border-color: var(--border-strong);
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -310,13 +316,13 @@ async function deleteEditingAgent(): Promise<void> {
 .agents-error,
 .agent-modal-error {
   margin: var(--space-2) var(--space-3);
-  color: var(--accent-rose);
+  color: var(--error);
   font-size: 0.72rem;
 }
 
 .agents-empty {
   padding: var(--space-4);
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   font-size: 0.76rem;
 }
 
@@ -339,7 +345,7 @@ async function deleteEditingAgent(): Promise<void> {
   background: var(--bg-elevated);
   color: var(--text-secondary);
   text-align: left;
-  transition: border-color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
+  transition: border-color var(--transition-fast), background var(--transition-fast);
 }
 
 .agent-card-main {
@@ -352,14 +358,13 @@ async function deleteEditingAgent(): Promise<void> {
   text-align: left;
 }
 
-.agent-card:hover,
+.agent-card:hover {
+  border-color: var(--border-strong);
+}
+
 .agent-card.active {
   border-color: var(--accent-border);
   background: var(--accent-glow);
-}
-
-.agent-card:hover {
-  transform: translateY(-1px);
 }
 
 .agent-card-icon {
@@ -391,7 +396,7 @@ async function deleteEditingAgent(): Promise<void> {
 .agent-card-purpose,
 .agent-card-scope {
   overflow: hidden;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   font-size: 0.68rem;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -416,7 +421,7 @@ async function deleteEditingAgent(): Promise<void> {
   padding: var(--space-4);
   border: 0.5px solid var(--border-strong);
   border-radius: var(--radius-xl);
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   box-shadow: var(--shadow-strong);
 }
 
@@ -445,7 +450,7 @@ async function deleteEditingAgent(): Promise<void> {
 .agent-modal input,
 .agent-modal textarea {
   width: 100%;
-  border: 0.5px solid var(--border-default);
+  border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   color: var(--text-primary);
@@ -501,14 +506,14 @@ async function deleteEditingAgent(): Promise<void> {
 }
 
 .agent-secondary-btn {
-  border: 0.5px solid var(--border-default);
+  border: 0.5px solid var(--border-subtle);
   color: var(--text-secondary);
 }
 
 .agent-delete-btn {
   border: 0.5px solid var(--error-border);
   background: var(--error-bg);
-  color: var(--accent-rose);
+  color: var(--error);
 }
 
 .agent-primary-btn:disabled,
