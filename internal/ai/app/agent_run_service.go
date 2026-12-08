@@ -101,8 +101,10 @@ type agentRunService struct {
 	rootCancel context.CancelFunc
 	wg         sync.WaitGroup
 
-	mu      sync.Mutex
-	cancels map[int64]context.CancelFunc
+	mu sync.Mutex
+	// active holds each run this process is running, so it can be stopped,
+	// and the run that started it, so the end of that run stops it too.
+	active map[int64]activeRun
 	// budgets holds the budget of each active run that has one, for the
 	// child runs it starts.
 	budgets map[int64]*domain.Budget
@@ -129,7 +131,7 @@ func NewAgentRunService(ctx context.Context, repo AgentRunRepository, chat ChatS
 		broker:        newMemoryAgentEventBroker(),
 		rootCtx:       rootCtx,
 		rootCancel:    cancel,
-		cancels:       make(map[int64]context.CancelFunc),
+		active:        make(map[int64]activeRun),
 		budgets:       make(map[int64]*domain.Budget),
 	}
 	service.reconcileInterruptedRuns()
@@ -318,6 +320,11 @@ func (s *agentRunService) StartChildRun(ctx context.Context, parentRunID int64, 
 	if parent.WorkspaceID != req.WorkspaceID {
 		return nil, fmt.Errorf("parent run workspace mismatch: %w", domain.ErrAgentRunNotFound)
 	}
+	// Refused here before a run is made; launching checks again, under the
+	// lock the parent's end takes.
+	if !s.isActive(parentRunID) {
+		return nil, fmt.Errorf("run #%d, which started this sub-agent, has ended: %w", parentRunID, domain.ErrAgentRunNotActive)
+	}
 	if err := s.checkChildModel(parent.Model, req); err != nil {
 		return nil, err
 	}
@@ -372,19 +379,24 @@ func (s *agentRunService) checkChildModel(parentModel string, req StartChildAgen
 // launchRun starts a stored run in the background. A nil recorder means the
 // run's output is not saved to a conversation.
 func (s *agentRunService) launchRun(ctx context.Context, run *domain.AgentRun, agent *domain.Agent, recorder *conversationRecorder, budget *domain.Budget) (*domain.AgentRun, error) {
-	runCtx, cancel := context.WithCancel(s.rootCtx)
-	s.registerCancel(run.ID, cancel, budget)
+	runCtx, cancel := context.WithCancelCause(s.rootCtx)
+	if err := s.register(run, cancel, budget); err != nil {
+		s.abortLaunch(run.ID, cancel, err.Error())
+		return nil, err
+	}
 
+	runID := run.ID
 	stream, err := s.chat.StreamAgent(runCtx, AgentChatRequest{
-		UserID:         run.UserID,
-		WorkspaceID:    run.WorkspaceID,
-		CurrentRunID:   run.ID,
-		ConversationID: run.ConversationID,
-		Model:          run.Model,
-		Turns:          cloneTurns(run.InputTurns),
-		Thinking:       cloneThinking(run.Thinking),
-		AgentPrompt:    agent.Instructions,
-		Budget:         budget,
+		UserID:           run.UserID,
+		WorkspaceID:      run.WorkspaceID,
+		CurrentRunID:     run.ID,
+		ConversationID:   run.ConversationID,
+		Model:            run.Model,
+		Turns:            cloneTurns(run.InputTurns),
+		Thinking:         cloneThinking(run.Thinking),
+		AgentPrompt:      agent.Instructions,
+		Budget:           budget,
+		RunningSubAgents: func() []int64 { return s.runningChildren(runID) },
 	})
 	if err != nil {
 		s.abortLaunch(run.ID, cancel, err.Error())
@@ -408,9 +420,9 @@ func (s *agentRunService) launchRun(ctx context.Context, run *domain.AgentRun, a
 }
 
 // abortLaunch stops a run that could not be started and marks it failed.
-func (s *agentRunService) abortLaunch(runID int64, cancel context.CancelFunc, message string) {
-	s.unregisterCancel(runID)
-	cancel()
+func (s *agentRunService) abortLaunch(runID int64, cancel context.CancelCauseFunc, message string) {
+	s.release(runID)
+	cancel(nil)
 	if err := s.failRun(runID, message); err != nil {
 		log.Printf("failed to mark agent run %d failed: %v", runID, err)
 	}
@@ -648,7 +660,9 @@ func (s *agentRunService) Shutdown(ctx context.Context) error {
 
 func (s *agentRunService) consumeRun(ctx context.Context, runID int64, recorder *conversationRecorder, stream <-chan domain.ClientEvent) {
 	defer s.wg.Done()
-	defer s.unregisterCancel(runID)
+	// However the run ends, its sub-agents stop: nothing would read what
+	// they came to, and they would go on spending its budget.
+	defer s.release(runID)
 
 	if err := s.repo.UpdateStatus(context.Background(), runID, domain.AgentRunRunning, ""); err != nil {
 		// A run left queued keeps its conversation busy until the server
@@ -674,7 +688,7 @@ func (s *agentRunService) consumeRun(ctx context.Context, runID int64, recorder 
 				// cancelled, so a closed stream is not proof of completion.
 				if ctx.Err() != nil {
 					s.finishRecording(runID, recorder)
-					s.endCancelledRun(runID, ctx.Err())
+					s.endCancelledRun(runID, context.Cause(ctx))
 					return
 				}
 				if err := recorder.finish(); err != nil {
@@ -763,19 +777,25 @@ func (s *agentRunService) consumeRun(ctx context.Context, runID int64, recorder 
 			}
 		case <-ctx.Done():
 			s.finishRecording(runID, recorder)
-			s.endCancelledRun(runID, ctx.Err())
+			s.endCancelledRun(runID, context.Cause(ctx))
 			return
 		}
 	}
 }
 
 // endCancelledRun records why a run's context ended: a cancel from the
-// user, the server shutting down, or a deadline.
+// user, the end of the run that started it, the server shutting down, or a
+// deadline.
 func (s *agentRunService) endCancelledRun(runID int64, cause error) {
+	var parentEnded *parentEndedError
 	switch {
 	case s.rootCtx.Err() != nil:
 		if err := s.interruptRun(runID); err != nil {
 			log.Printf("failed to mark agent run %d interrupted: %v", runID, err)
+		}
+	case errors.As(cause, &parentEnded):
+		if err := s.cancelRun(runID, parentEnded.Error()); err != nil {
+			log.Printf("failed to mark agent run %d cancelled: %v", runID, err)
 		}
 	case errors.Is(cause, context.Canceled):
 		if err := s.cancelRun(runID, "agent run cancelled"); err != nil {
@@ -926,20 +946,81 @@ func (s *agentRunService) getOwnedRun(ctx context.Context, userID, runID int64) 
 	return run, nil
 }
 
-func (s *agentRunService) registerCancel(runID int64, cancel context.CancelFunc, budget *domain.Budget) {
+// activeRun is a run this process is running.
+type activeRun struct {
+	cancel      context.CancelCauseFunc
+	parentRunID int64
+}
+
+// parentEndedError is why a sub-agent stopped: the run that started it
+// ended, and nothing would read what it came to.
+type parentEndedError struct {
+	parentRunID int64
+}
+
+func (e *parentEndedError) Error() string {
+	return fmt.Sprintf("stopped because run #%d, which started this sub-agent, ended", e.parentRunID)
+}
+
+// register records a run as active. A sub-agent is refused once the run
+// that started it has ended. Both happen under one lock, so a sub-agent is
+// either registered before its parent ends, and stopped by that end, or
+// refused.
+func (s *agentRunService) register(run *domain.AgentRun, cancel context.CancelCauseFunc, budget *domain.Budget) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cancels[runID] = cancel
+	if run.ParentRunID != 0 {
+		if _, ok := s.active[run.ParentRunID]; !ok {
+			return fmt.Errorf("run #%d, which started this sub-agent, has ended: %w", run.ParentRunID, domain.ErrAgentRunNotActive)
+		}
+	}
+	s.active[run.ID] = activeRun{cancel: cancel, parentRunID: run.ParentRunID}
 	if budget != nil {
-		s.budgets[runID] = budget
+		s.budgets[run.ID] = budget
+	}
+	return nil
+}
+
+// release forgets a run that has ended and stops its sub-agents still
+// running, which in turn stop theirs.
+func (s *agentRunService) release(runID int64) {
+	s.mu.Lock()
+	delete(s.active, runID)
+	delete(s.budgets, runID)
+	var children []context.CancelCauseFunc
+	for _, run := range s.active {
+		if run.parentRunID == runID {
+			children = append(children, run.cancel)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, cancel := range children {
+		cancel(&parentEndedError{parentRunID: runID})
 	}
 }
 
-func (s *agentRunService) unregisterCancel(runID int64) {
+// isActive reports whether this process is running the run.
+func (s *agentRunService) isActive(runID int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.cancels, runID)
-	delete(s.budgets, runID)
+	_, ok := s.active[runID]
+	return ok
+}
+
+// runningChildren lists, in order, the sub-agents of a run that are still
+// running.
+func (s *agentRunService) runningChildren(runID int64) []int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var children []int64
+	for id, run := range s.active {
+		if run.parentRunID == runID {
+			children = append(children, id)
+		}
+	}
+	slices.Sort(children)
+	return children
 }
 
 // BudgetForRun returns an active run's budget, or nil when it has none or
@@ -958,8 +1039,11 @@ func (s *agentRunService) budgetForRun(runID int64) *domain.Budget {
 func (s *agentRunService) cancelForRun(runID int64) (context.CancelFunc, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cancel, ok := s.cancels[runID]
-	return cancel, ok
+	run, ok := s.active[runID]
+	if !ok {
+		return nil, false
+	}
+	return func() { run.cancel(nil) }, true
 }
 
 func validateStartAgentRunRequest(req StartAgentRunRequest) error {
@@ -1087,7 +1171,7 @@ func cloneTurns(turns []domain.Turn) []domain.Turn {
 	}
 	cloned := make([]domain.Turn, 0, len(turns))
 	for _, turn := range turns {
-		clonedTurn := domain.Turn{Role: turn.Role, DisplayText: turn.DisplayText}
+		clonedTurn := domain.Turn{Role: turn.Role, DisplayText: turn.DisplayText, Notice: turn.Notice}
 		for _, part := range turn.Parts {
 			clonedTurn.Parts = append(clonedTurn.Parts, clonePart(part))
 		}

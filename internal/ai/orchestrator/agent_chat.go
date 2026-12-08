@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 
@@ -103,6 +104,13 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 		}},
 	})
 	turns = append(turns, req.Turns...)
+	// reminded is set when the model was last told that ending its turn
+	// stops its sub-agents: if it ends its turn again straight away, it
+	// means to.
+	reminded := false
+	// nudged is set when the model's last response was empty and it was told
+	// so: a second empty response in a row stops the run.
+	nudged := false
 	for i := 0; ; i++ {
 		if ctx.Err() != nil {
 			return
@@ -144,6 +152,7 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 		var reasoningAccum strings.Builder
 		var thinkingState json.RawMessage
 		var contentAccum strings.Builder
+		var outputTokens int64
 
 		streamDone := false
 		for !streamDone {
@@ -162,6 +171,7 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 					return
 				}
 				if event.Usage != nil {
+					outputTokens += event.Usage.OutputTokens
 					if !emitEvent(ctx, out, domain.ClientEvent{Usage: meter.meter(*event.Usage)}) {
 						return
 					}
@@ -201,9 +211,32 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 			}
 		}
 
-		if len(toolCalls) == 0 {
-			break
+		if len(toolCalls) == 0 && strings.TrimSpace(contentAccum.String()) == "" {
+			// A response with neither words nor a tool call answers nothing,
+			// and ending the run as done would pass unfinished work off as
+			// finished. The model is told once, as a call it meant to make
+			// may have been lost; a second empty response in a row fails the
+			// run. The empty response itself is left out of what the model is
+			// sent next, as providers refuse an assistant message with
+			// nothing to say, and so the transcript leaves it out too.
+			outcome := "told it so"
+			if nudged {
+				outcome = "the second in a row, so the run stops"
+			}
+			log.Printf("agent run %d: %s ended a response with no text and no tool call, after %d output tokens and %d characters of reasoning (%s)",
+				req.CurrentRunID, model.ID, outputTokens, reasoningAccum.Len(), outcome)
+			if nudged {
+				emitStop(ctx, out, emptyResponseMessage(model))
+				return
+			}
+			turns = append(turns, domain.NewNoticeTurn(emptyResponseNotice))
+			if !emitEvent(ctx, out, domain.ClientEvent{Notice: emptyResponseNotice}) {
+				return
+			}
+			nudged = true
+			continue
 		}
+		nudged = false
 
 		assistantTurn := domain.Turn{Role: domain.RoleAssistant}
 		if reasoningAccum.Len() > 0 || len(thinkingState) > 0 {
@@ -218,6 +251,25 @@ func (o *agentChatOrchestrator) run(ctx context.Context, req AgentChatRequest, m
 		if contentAccum.Len() > 0 {
 			assistantTurn.Parts = append(assistantTurn.Parts, domain.Part{Kind: domain.PartText, Text: contentAccum.String()})
 		}
+
+		if len(toolCalls) == 0 {
+			// The model ended its turn. Sub-agents still running would be
+			// stopped by the run's end, so it is told once, and goes on; if
+			// it ends its turn again straight away, it means to stop them.
+			running := req.runningSubAgents()
+			if len(running) == 0 || reminded {
+				break
+			}
+			notice := subAgentsRunningNotice(running)
+			turns = append(turns, assistantTurn, domain.NewNoticeTurn(notice))
+			if !emitEvent(ctx, out, domain.ClientEvent{Notice: notice}) {
+				return
+			}
+			reminded = true
+			continue
+		}
+		reminded = false
+
 		for _, toolCall := range toolCalls {
 			toolCall := toolCall
 			assistantTurn.Parts = append(assistantTurn.Parts, domain.Part{Kind: domain.PartToolCall, ToolCall: &toolCall})
@@ -588,6 +640,42 @@ func (m usageMeter) drain(stream <-chan domain.ProviderEvent) {
 			}
 		}
 	}()
+}
+
+// emptyResponseNotice tells a model that its response had nothing in it,
+// once. A tool call it meant to make may never have reached devpad, so it
+// is told that nothing ran.
+const emptyResponseNotice = "Your last response had no text and no tool call, so nothing ran. " +
+	"If you meant to call a tool, call it again; if your work is done, say what you did. " +
+	"Another empty response stops the run."
+
+// emptyResponseMessage says why a run stopped at a second response in a row
+// with nothing in it.
+func emptyResponseMessage(model domain.Model) string {
+	name := model.Name
+	if name == "" {
+		name = model.ID
+	}
+	return fmt.Sprintf("%s ended two responses in a row without any text or tool call, so the run stopped", name)
+}
+
+// subAgentsRunningNotice tells a model that ended its turn what that does to
+// its sub-agents still running. The user reads it too.
+func subAgentsRunningNotice(runIDs []int64) string {
+	names := make([]string, len(runIDs))
+	for i, id := range runIDs {
+		names[i] = fmt.Sprintf("#%d", id)
+	}
+	list := names[0]
+	if len(names) > 1 {
+		list = strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+	}
+	if len(runIDs) == 1 {
+		return fmt.Sprintf("Your sub-agent %s is still running. Wait for it with wait_for_sub_agents before you end your turn: "+
+			"ending your turn stops it, and its result never reaches you. If you do mean to stop it, end your turn again.", list)
+	}
+	return fmt.Sprintf("Your sub-agents %s are still running. Wait for them with wait_for_sub_agents before you end your turn: "+
+		"ending your turn stops them, and their results never reach you. If you do mean to stop them, end your turn again.", list)
 }
 
 // emitStop ends a run that hit a limit. It fails, so whoever started it does

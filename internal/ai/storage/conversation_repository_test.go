@@ -42,6 +42,7 @@ func TestConversationRepository_AppendAndReplaceTurns(t *testing.T) {
 			{Kind: domain.PartToolCall, ToolCall: &call},
 		}},
 		domain.NewToolResultTurn("call-1", "read_file", "package a", false),
+		domain.NewNoticeTurn("Your sub-agent #7 is still running."),
 	}); err != nil {
 		t.Fatalf("append step: %v", err)
 	}
@@ -50,8 +51,11 @@ func TestConversationRepository_AppendAndReplaceTurns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get turns: %v", err)
 	}
-	if len(turns) != 3 {
-		t.Fatalf("expected 3 turns, got %d", len(turns))
+	if len(turns) != 4 {
+		t.Fatalf("expected 4 turns, got %d", len(turns))
+	}
+	if turns[0].Notice || !turns[3].Notice || turns[3].Text() != "Your sub-agent #7 is still running." {
+		t.Fatalf("expected only devpad's notice to be marked as one, got %+v", turns)
 	}
 	if turns[0].Text() != "read a.go" || turns[1].Text() != "Reading it." {
 		t.Fatalf("turns out of order: %+v", turns)

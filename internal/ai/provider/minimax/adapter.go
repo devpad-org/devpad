@@ -287,14 +287,17 @@ func readSSEStream(body io.ReadCloser, ch chan<- domain.ProviderEvent) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 
-	var toolCalls shared.ToolCallAccumulator
+	toolCalls := shared.ToolCallAccumulator{Provider: providerName}
 	var reasoningBuffer string
 	var contentBuffer string
 	var usage *chatUsage
 	finished := false
+	finishReason := ""
 	// A finish reason that means the response is unusable. Reading goes on,
 	// since the usage it was billed for arrives after it.
 	var failure error
+	sawText := false
+	var tail shared.StreamTail
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -306,14 +309,14 @@ func readSSEStream(body io.ReadCloser, ch chan<- domain.ProviderEvent) {
 		if data == "" {
 			continue
 		}
+		tail.Add(data)
 		if data == "[DONE]" {
 			emitUsage(ch, usage)
 			if failure != nil {
 				ch <- domain.ProviderEvent{Err: failure}
 				return
 			}
-			toolCalls.Emit(ch)
-			ch <- domain.ProviderEvent{Done: true}
+			shared.EndResponse(ch, providerName, &toolCalls, finishReason, sawText, &tail)
 			return
 		}
 
@@ -376,6 +379,9 @@ func readSSEStream(body io.ReadCloser, ch chan<- domain.ProviderEvent) {
 			contentBuffer = choice.Delta.Content
 			if newContent != "" {
 				ch <- domain.ProviderEvent{TextDelta: newContent}
+				if strings.TrimSpace(newContent) != "" {
+					sawText = true
+				}
 			}
 		}
 
@@ -384,6 +390,7 @@ func readSSEStream(body io.ReadCloser, ch chan<- domain.ProviderEvent) {
 		}
 
 		if choice.FinishReason != "" {
+			finishReason = choice.FinishReason
 			if err := shared.FinishReasonError(providerName, choice.FinishReason); err != nil {
 				failure = err
 			} else {
@@ -406,8 +413,7 @@ func readSSEStream(body io.ReadCloser, ch chan<- domain.ProviderEvent) {
 		return
 	}
 
-	toolCalls.Emit(ch)
-	ch <- domain.ProviderEvent{Done: true}
+	shared.EndResponse(ch, providerName, &toolCalls, finishReason, sawText, &tail)
 }
 
 // reasoningDetailsFromTurn returns the turn's reasoning details. The turn may

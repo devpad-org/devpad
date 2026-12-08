@@ -200,6 +200,8 @@ export interface ChatMessage {
   is_error?: boolean
   // Images the user attached, or a tool returned.
   images?: ChatImage[]
+  // A user message devpad wrote to the model mid-run, not one the user sent.
+  notice?: boolean
 }
 
 // A stored image a message refers to. The server keeps the image itself.
@@ -346,6 +348,8 @@ export interface StreamEvent {
   plan?: PlanStep[]
   contextSize?: ContextSize
   usage?: Usage
+  // What devpad told the model mid-run.
+  notice?: string
   done?: boolean
   error?: string
 }
@@ -365,6 +369,8 @@ interface TurnDTO {
   parts: PartDTO[]
   // What the user typed, when the model was sent something else.
   displayText?: string
+  // A turn devpad wrote to the model mid-run, not one the user sent.
+  notice?: boolean
 }
 
 interface AgentRunDTO {
@@ -429,7 +435,7 @@ function messagesToTurns(messages: ChatMessage[]): TurnDTO[] {
       // Images go first: models read a picture best before the question about it.
       const parts: PartDTO[] = (msg.images ?? []).map(image => ({ kind: 'image', image }))
       if (msg.content) parts.push({ kind: 'text', text: msg.content })
-      turns.push({ role: msg.role, parts })
+      turns.push(msg.notice ? { role: msg.role, parts, notice: true } : { role: msg.role, parts })
     }
   }
   return turns
@@ -483,6 +489,7 @@ function turnsToMessages(turns: TurnDTO[]): ChatMessage[] {
       if (turn.displayText) userContent = turn.displayText
       if (userContent || images.length > 0) {
         const msg: ChatMessage = { role: 'user', content: userContent }
+        if (turn.notice) msg.notice = true
         if (images.length > 0) msg.images = images
         messages.push(msg)
       }

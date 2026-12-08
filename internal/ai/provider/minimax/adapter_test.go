@@ -443,3 +443,58 @@ func TestReadSSEStream_ReportsUsageOfATruncatedResponse(t *testing.T) {
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+// A tool call MiniMax sends without an id still reaches the run, under an id
+// of devpad's, rather than vanish and end the run as if the model were done.
+func TestReadSSEStream_ToolCallWithoutAnIDIsKept(t *testing.T) {
+	sse := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"write_file","arguments":"{\"path\":\"a.js\"}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+
+	ch := make(chan domain.ProviderEvent, 8)
+	go readSSEStream(io.NopCloser(strings.NewReader(sse)), ch)
+
+	var calls []domain.ToolCall
+	done := false
+	for event := range ch {
+		if event.Err != nil {
+			t.Fatalf("unexpected error: %v", event.Err)
+		}
+		calls = append(calls, event.ToolCalls...)
+		done = done || event.Done
+	}
+	if len(calls) != 1 || calls[0].Function.Name != "write_file" || calls[0].Function.Arguments != `{"path":"a.js"}` {
+		t.Fatalf("expected the write_file call, got %+v", calls)
+	}
+	if !strings.HasPrefix(calls[0].ID, "call_devpad_") {
+		t.Fatalf("expected the call to get an id of devpad's, got %q", calls[0].ID)
+	}
+	if !done {
+		t.Fatal("expected the response to finish")
+	}
+}
+
+// A response that finished to call a tool but holds none devpad can read
+// fails, rather than end the run as if the model were done.
+func TestReadSSEStream_ToolCallsFinishWithoutACallFails(t *testing.T) {
+	sse := `data: {"choices":[{"delta":{"reasoning_content":"Let me write weapons.js."}}]}` + "\n\n" +
+		`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+
+	ch := make(chan domain.ProviderEvent, 8)
+	go readSSEStream(io.NopCloser(strings.NewReader(sse)), ch)
+
+	var events []domain.ProviderEvent
+	for event := range ch {
+		events = append(events, event)
+	}
+	last := events[len(events)-1]
+	want := "MiniMax ended its response to call a tool but sent no tool call devpad could read"
+	if last.Err == nil || last.Err.Error() != want {
+		t.Fatalf("expected final error %q, got %+v", want, last)
+	}
+	for _, event := range events {
+		if event.Done {
+			t.Fatalf("a failed response must not report Done, got %+v", event)
+		}
+	}
+}

@@ -253,7 +253,7 @@ func (e *WorkspaceExecutor) spawnSubAgent(ctx context.Context, req ExecutionRequ
 			if errors.Is(waitErr, context.DeadlineExceeded) {
 				response["timedOut"] = true
 				response["stillRunning"] = true
-				response["message"] = fmt.Sprintf("Sub-agent run #%d is still running after %d seconds. Call wait_for_sub_agents with this run ID to collect its result.", child.ID, timeoutSeconds)
+				response["message"] = fmt.Sprintf("Sub-agent run #%d is still running after %d seconds. Call wait_for_sub_agents with this run ID to collect its result; it stops if you end your turn first.", child.ID, timeoutSeconds)
 				return marshalToolResponse("spawn_sub_agent", response)
 			}
 			return toolFailure("spawn_sub_agent", "Error waiting for sub-agent result: %v", waitErr)
@@ -399,7 +399,7 @@ func subAgentWaitMessage(results []subAgentWaitResult, completed, failed, timedO
 		}
 	}
 	return fmt.Sprintf(
-		"%s Still working: %s. Call wait_for_sub_agents again with those run IDs to collect their results.",
+		"%s Still working: %s. Call wait_for_sub_agents again with those run IDs to collect their results; they stop if you end your turn first.",
 		message,
 		strings.Join(running, ", "),
 	)

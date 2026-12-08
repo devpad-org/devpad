@@ -171,6 +171,27 @@ func TestFromDomainTurns(t *testing.T) {
 	}
 }
 
+func TestFromDomainTurnsMarksNotices(t *testing.T) {
+	dtos := FromDomainTurns([]domain.Turn{
+		domain.NewTextTurn(domain.RoleUser, "go"),
+		domain.NewNoticeTurn("Your sub-agent #7 is still running."),
+	})
+	if dtos[0].Notice || !dtos[1].Notice {
+		t.Fatalf("expected only the notice to be marked, got %+v", dtos)
+	}
+	if got := FromClientEvent(domain.ClientEvent{Notice: "wait"}); got.Notice != "wait" {
+		t.Fatalf("expected the notice event to carry its text, got %+v", got)
+	}
+	preview := AgentRunPromptPreview([]domain.Turn{
+		domain.NewTextTurn(domain.RoleUser, "build the game"),
+		domain.NewTextTurn(domain.RoleAssistant, "done"),
+		domain.NewNoticeTurn("Your sub-agent #7 is still running."),
+	})
+	if preview != "build the game" {
+		t.Fatalf("expected the preview to be what the user wrote, got %q", preview)
+	}
+}
+
 func TestFromDomainTurnsIncludesDisplayText(t *testing.T) {
 	typed := domain.NewTextTurn(domain.RoleUser, "Initialize this repository.")
 	typed.DisplayText = "/init"

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 )
 
 // Stream decoders return these errors rather than passing a damaged, cut-off,
@@ -42,6 +43,49 @@ func ProviderStreamError(provider, message string) error {
 		return fmt.Errorf("%s returned an error while streaming the response", provider)
 	}
 	return fmt.Errorf("%s returned an error: %s", provider, message)
+}
+
+// MissingToolCallsError reports a response that finished to call tools but
+// held no tool call that could be read.
+func MissingToolCallsError(provider string) error {
+	return fmt.Errorf("%s ended its response to call a tool but sent no tool call devpad could read", provider)
+}
+
+// IsToolCallsFinish reports whether an OpenAI-compatible finish_reason says
+// the response ended to call tools.
+func IsToolCallsFinish(reason string) bool {
+	return reason == "tool_calls" || reason == "function_call"
+}
+
+// maxTailEvents is how many of a response's last raw events StreamTail keeps.
+const maxTailEvents = 8
+
+// StreamTail keeps a response's last raw events. A response that comes to
+// nothing is logged with them, so the log tells a provider that sent nothing
+// from one whose tool call devpad could not read.
+type StreamTail struct {
+	events []string
+}
+
+// Add keeps one raw event, cut to a length fit for the log. What is kept is
+// a copy, so a long event, such as MiniMax's reasoning so far, is not held.
+func (t *StreamTail) Add(data string) {
+	if len(data) > maxLoggedEventBytes {
+		data = data[:maxLoggedEventBytes] + "…"
+	} else {
+		data = strings.Clone(data)
+	}
+	if len(t.events) == maxTailEvents {
+		t.events = append(t.events[:0], t.events[1:]...)
+	}
+	t.events = append(t.events, data)
+}
+
+// Log writes what happened to the response, its finish reason and the
+// events kept.
+func (t *StreamTail) Log(provider, finishReason, what string) {
+	log.Printf("%s %s (finish_reason %q); its last %d events:\n  %s",
+		provider, what, finishReason, len(t.events), strings.Join(t.events, "\n  "))
 }
 
 // FinishReasonError returns the error for an OpenAI-compatible finish_reason

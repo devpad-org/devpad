@@ -57,6 +57,16 @@ type AgentChatRequest struct {
 	// RecordUsage, which may be nil, is told what each provider request was
 	// billed for, priced when the model's prices are known.
 	RecordUsage func(domain.Usage)
+	// RunningSubAgents, which may be nil, lists the run's sub-agents that are
+	// still running. The run's end stops them.
+	RunningSubAgents func() []int64
+}
+
+func (r AgentChatRequest) runningSubAgents() []int64 {
+	if r.RunningSubAgents == nil {
+		return nil
+	}
+	return r.RunningSubAgents()
 }
 
 // AgentChatOrchestrator owns the agent runtime state machine outside HTTP transport.
