@@ -420,13 +420,20 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
     return ''
   }
 
-  // Why an action started for branch can't run now, or '' when it can:
-  // status shows another checked out. The agent refuses it too, for what
-  // status hasn't caught up with.
-  function whyNotOn(branch: string | undefined): string {
+  // Why an action started for a branch (onBranch), or for HEAD at a commit
+  // (expectedHead), can't run now, or '' when it can: status shows another
+  // branch checked out, or HEAD at another commit. The agent refuses it
+  // too, for what status hasn't caught up with, and knows the branch where
+  // status names none, before the first commit.
+  function whyNotOn(opts: GitActionOptions): string {
     const s = status.value
-    if (!branch || !s || error.value || s.operation || s.branch === branch) return ''
-    return GIT_REASON_TEXT.other_branch({})
+    if (!s || error.value) return ''
+    // A rebase stopped part-way detaches HEAD, and the agent gives its own
+    // reason.
+    if (opts.onBranch && !s.operation && s.branch && s.branch !== opts.onBranch) return GIT_REASON_TEXT.other_branch({})
+    // Status from an agent older than expected heads gives none.
+    if (opts.expectedHead !== undefined && s.head !== undefined && s.head !== opts.expectedHead) return GIT_REASON_TEXT.head_moved({})
+    return ''
   }
 
   // Why none of the workspace's branches can be published now, or '' when
@@ -483,7 +490,7 @@ export const useWorkspaceGitStore = defineStore('workspaceGit', () => {
   async function runSince(since: number, action: GitAction, opts: GitActionOptions, words: GitWords, ro: GitRunOptions): Promise<GitRunResult> {
     const id = workspaceId.value
     const gen = generation
-    const why = id ? whyNot(action, ro.path) || whyNotOn(opts.onBranch) : "The workspace isn't running."
+    const why = id ? whyNot(action, ro.path) || whyNotOn(opts) : "The workspace isn't running."
     if (why) {
       const refused = gitRefusedNotice(words, why)
       if (!ro.quiet) notify(refused)

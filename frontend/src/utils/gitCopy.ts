@@ -122,6 +122,7 @@ export const GIT_REASON_TEXT: Record<GitReason, (c: GitReasonContext) => string>
       ? 'You have uncommitted changes. Discard what git had changed for this step, since Continue starts it again, and commit any changes of your own.'
       : 'You have uncommitted changes. Commit them first.',
   other_branch: () => 'Another branch is checked out now.',
+  head_moved: () => 'The branch has changed since. Look it over, then try again.',
   published_commits: () => 'It would rewrite commits the project already has.',
   not_fully_merged: () => "It has commits that aren't merged.",
   ssh_host_key: () => "The server's SSH host key isn't trusted yet.",

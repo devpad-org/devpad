@@ -1164,6 +1164,45 @@ func assertSamePaths(t *testing.T, what string, sent, passed []byte) {
 	}
 }
 
+// The host passes an action's request on by decoding it into its own type,
+// so a field that lacks never reaches the agent. An expected HEAD of no
+// commit yet is one the host must keep, as it is not the same as none.
+func TestHostPassesEveryActionField(t *testing.T) {
+	var req gitActionRequest
+	v := reflect.ValueOf(&req).Elem()
+	for i := range v.NumField() {
+		field, f := v.Type().Field(i), v.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		switch f.Kind() {
+		case reflect.String:
+			f.SetString("x")
+		case reflect.Bool:
+			f.SetBool(true)
+		case reflect.Slice:
+			f.Set(reflect.ValueOf([]string{"x"}))
+		case reflect.Pointer:
+			f.Set(reflect.New(f.Type().Elem()))
+		default:
+			t.Fatalf("the test can't fill %s", field.Name)
+		}
+	}
+	encoded, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	passed := roundTrip[agent.GitActionRequest](t, encoded)
+	assertSamePaths(t, "action request", encoded, passed)
+	var got gitActionRequest
+	if err := json.Unmarshal(passed, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ExpectedHead == nil || *got.ExpectedHead != "" {
+		t.Fatalf("the host passes an expected HEAD of none yet as %v", got.ExpectedHead)
+	}
+}
+
 // The host passes git status and action results on by decoding them into
 // its own types, so a field those lack never reaches the IDE.
 // The IDE holds back what an action it is running would make the agent
@@ -1204,7 +1243,7 @@ func TestHostTypesKeepEveryGitField(t *testing.T) {
 	unlock()
 	stopping := stopGitJob(t, id)
 	status := rec.Body.Bytes()
-	for _, p := range []string{"operation.step", "busy.since", "busy.job", "blocked.commit", "files[].statusCode", "jobs[].id", "jobs[].startedAt"} {
+	for _, p := range []string{"head", "operation.step", "busy.since", "busy.job", "blocked.commit", "files[].statusCode", "jobs[].id", "jobs[].startedAt"} {
 		if !jsonPaths(t, status)[p] {
 			t.Fatalf("status lacks %s, so the test can't check it: %s", p, status)
 		}
