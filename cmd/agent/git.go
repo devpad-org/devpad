@@ -105,6 +105,29 @@ func statusBranch(ctx context.Context) string {
 	return strings.TrimSpace(out)
 }
 
+// checkedOutBranch is the branch an action started for one (onBranch) is
+// compared with: as status names it, and before the first commit, where
+// status names none, the branch HEAD is to make it on.
+func checkedOutBranch(ctx context.Context) string {
+	if branch := statusBranch(ctx); branch != "" {
+		return branch
+	}
+	out, err := gitOutput(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// headCommit is HEAD's commit, empty before the first commit.
+func headCommit(ctx context.Context) string {
+	out, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
 func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), gitTimeout)
 	defer cancel()
@@ -156,8 +179,11 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 	op := gitOperationInProgress(ctx)
 	busy := currentGitBusy()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"isRepo":    true,
-		"branch":    branch,
+		"isRepo": true,
+		"branch": branch,
+		// HEAD's commit, which an action the user agreed to for HEAD as it
+		// was names (expectedHead).
+		"head":      headCommit(ctx),
 		"files":     files,
 		"ahead":     ahead,
 		"behind":    behind,
@@ -1346,6 +1372,12 @@ type gitActionRequest struct {
 	// it: the action is refused once another is checked out. One without it
 	// acts on whatever is checked out.
 	OnBranch string `json:"onBranch"`
+	// ExpectedHead, when set, is the commit HEAD must be at, as status
+	// gives it, empty for none yet: the action is refused (head_moved) once
+	// HEAD has moved. It is for what the user agreed to for HEAD as it was,
+	// such as a rebase confirmed to rewrite published commits, or a hand
+	// off's steps; most actions act on the branch as it is.
+	ExpectedHead *string `json:"expectedHead"`
 	// KeepPublished refuses a rebase that would rewrite commits the
 	// project's copy of the branch, devpad/<branch>, already has, until the
 	// user has confirmed it.

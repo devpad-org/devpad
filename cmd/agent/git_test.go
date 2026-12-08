@@ -842,6 +842,7 @@ func postGitAction(t *testing.T, body string) map[string]any {
 
 type testGitStatus struct {
 	Branch    string            `json:"branch"`
+	Head      *string           `json:"head"`
 	Files     []gitStatusEntry  `json:"files"`
 	Operation *gitOperation     `json:"operation"`
 	Blocked   map[string]string `json:"blocked"`
@@ -1839,6 +1840,111 @@ func TestGitActionRefusedOnAnotherBranch(t *testing.T) {
 	})
 }
 
+// An action the user agreed to for HEAD as it was names that commit, which
+// a terminal can move on from before the action reaches the agent: a
+// commit, a reset or an amend on the same branch.
+func TestGitActionRefusedOnceHeadMoved(t *testing.T) {
+	for _, action := range []string{
+		`"action":"checkout-new","branch":"handoff/x"`,
+		`"action":"stage"`,
+		`"action":"commit","message":"m"`,
+		`"action":"rebase","branch":"main"`,
+	} {
+		t.Run(action, func(t *testing.T) {
+			repo := branchedRepo(t)
+			runGit(t, repo, "checkout", "-q", "main")
+			commitFile(t, repo, "m.txt", "m\n")
+			runGit(t, repo, "checkout", "-q", "feature")
+			seen := runGit(t, repo, "rev-parse", "HEAD")
+			commitFile(t, repo, "c.txt", "c\n")
+			// A change for stage and commit to act on, which would keep a
+			// rebase from starting.
+			if !strings.Contains(action, "rebase") {
+				writeWorkspaceFile(t, "a.txt", "changed\n")
+			}
+			if strings.Contains(action, "commit") {
+				runGit(t, repo, "add", "a.txt")
+			}
+			head := runGit(t, repo, "rev-parse", "HEAD")
+			index := runGit(t, repo, "write-tree")
+
+			for _, expected := range []string{seen, ""} {
+				body := `{` + action + `,"onBranch":"feature","expectedHead":"` + expected + `"}`
+				res := doGitAction(t, body)
+				if res.Outcome != outcomeRefused || res.Reason != reasonHeadMoved || res.Error == "" {
+					t.Fatalf("%s: %+v", body, res)
+				}
+				if got := runGit(t, repo, "rev-parse", "HEAD"); got != head {
+					t.Fatalf("%s: HEAD moved to %s", body, got)
+				}
+				if got := runGit(t, repo, "write-tree"); got != index {
+					t.Fatalf("%s: the index moved to %s", body, got)
+				}
+				if got := runGit(t, repo, "branch", "--list", "handoff/x"); got != "" {
+					t.Fatalf("%s: made %s", body, got)
+				}
+			}
+
+			if res := doGitAction(t, `{`+action+`,"onBranch":"feature","expectedHead":"`+head+`"}`); res.Outcome != outcomeDone {
+				t.Fatalf("at the HEAD it expects: %+v", res)
+			}
+		})
+	}
+
+	t.Run("status gives the HEAD to expect", func(t *testing.T) {
+		repo := branchedRepo(t)
+		if st := readGitStatus(t); st.Head == nil || *st.Head != runGit(t, repo, "rev-parse", "HEAD") {
+			t.Fatalf("status: %+v", st)
+		}
+	})
+
+	t.Run("a stopped rebase is the reason", func(t *testing.T) {
+		repo := conflictingRepo(t)
+		seen := runGit(t, repo, "rev-parse", "HEAD")
+		postGitAction(t, `{"action":"rebase","branch":"main"}`)
+		res := doGitAction(t, `{"action":"rebase","branch":"main","onBranch":"feature","expectedHead":"`+seen+`"}`)
+		if res.Reason != reasonOperationInProgress {
+			t.Fatalf("%+v", res)
+		}
+	})
+}
+
+// A hand off can start from a branch with no commits yet: it makes the
+// branch for the work, which has none either, then stages and commits on
+// it. Status names no branch there, but the agent knows the one HEAD is on,
+// and that HEAD has no commit.
+func TestHandOffStepsBeforeTheFirstCommit(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	runGit(t, repo, "config", "user.name", "test")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	withWorkspaceRoot(t, repo)
+	writeWorkspaceFile(t, "a.txt", "a\n")
+
+	st := readGitStatus(t)
+	if st.Branch != "" || st.Head == nil || *st.Head != "" {
+		t.Fatalf("status before the first commit: %+v", st)
+	}
+	if res := doGitAction(t, `{"action":"stage","onBranch":"other"}`); res.Reason != reasonOtherBranch {
+		t.Fatalf("on another branch: %+v", res)
+	}
+	for _, step := range []string{
+		`{"action":"checkout-new","branch":"handoff/x","expectedHead":""}`,
+		`{"action":"stage","onBranch":"handoff/x","expectedHead":""}`,
+		`{"action":"commit","message":"m","onBranch":"handoff/x","expectedHead":""}`,
+	} {
+		if res := doGitAction(t, step); res.Outcome != outcomeDone {
+			t.Fatalf("%s: %+v", step, res)
+		}
+	}
+	if got := runGit(t, repo, "rev-parse", "--abbrev-ref", "HEAD"); got != "handoff/x" {
+		t.Fatalf("committed on %s", got)
+	}
+	if res := doGitAction(t, `{"action":"stage","onBranch":"handoff/x","expectedHead":""}`); res.Reason != reasonHeadMoved {
+		t.Fatalf("once committed: %+v", res)
+	}
+}
+
 // A rebase that would rewrite what the project has of the branch is refused
 // until the user confirms it, and one that wouldn't isn't. Each case also
 // runs the rebase, to hold the refusal to what git does.
@@ -1931,8 +2037,12 @@ func TestRebaseKeepsPublishedCommits(t *testing.T) {
 				if got := runGit(t, repo, "rev-parse", "feature"); got != before {
 					t.Fatalf("a refused rebase moved feature to %s", got)
 				}
-				// Once confirmed, it runs.
-				res = doGitAction(t, `{"action":"rebase","branch":"main","remote":"devpad","onBranch":"feature"}`)
+				if res.HeadBefore != before || res.HeadAfter != before {
+					t.Fatalf("the refusal gives HEAD as %q and %q, not %s", res.HeadBefore, res.HeadAfter, before)
+				}
+				// Once confirmed, it runs, at the HEAD the user was asked
+				// about.
+				res = doGitAction(t, `{"action":"rebase","branch":"main","remote":"devpad","onBranch":"feature","expectedHead":"`+before+`"}`)
 			}
 			if res.Outcome != outcomeDone && res.Outcome != outcomeUnchanged {
 				t.Fatalf("rebase: %+v", res)
@@ -1943,6 +2053,28 @@ func TestRebaseKeepsPublishedCommits(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("the go-ahead is for the HEAD it was asked about", func(t *testing.T) {
+		repo := branchedRepo(t)
+		publish(t, repo, "feature", "feature")
+		commitOn(t, repo, "main", "m.txt")
+		runGit(t, repo, "checkout", "-q", "feature")
+		publish(t, repo, "main", "main")
+		res := doGitAction(t, `{"action":"rebase","branch":"main","remote":"devpad","onBranch":"feature","keepPublished":true}`)
+		if res.Reason != reasonPublishedCommits {
+			t.Fatalf("%+v", res)
+		}
+		// Committed to, and published, as the user reads the warning.
+		moved := commitFile(t, repo, "c.txt", "c\n")
+		publish(t, repo, "feature", "feature")
+		res = doGitAction(t, `{"action":"rebase","branch":"main","remote":"devpad","onBranch":"feature","expectedHead":"`+res.HeadBefore+`"}`)
+		if res.Reason != reasonHeadMoved {
+			t.Fatalf("confirmed for the HEAD before: %+v", res)
+		}
+		if got := runGit(t, repo, "rev-parse", "feature"); got != moved {
+			t.Fatalf("feature moved to %s", got)
+		}
+	})
 
 	t.Run("the project's copy can't be read", func(t *testing.T) {
 		repo := branchedRepo(t)

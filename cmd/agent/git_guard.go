@@ -48,6 +48,7 @@ const (
 	reasonNothingToCommit     = "nothing_to_commit"
 	reasonDirtyWorktree       = "dirty_worktree"
 	reasonOtherBranch         = "other_branch"
+	reasonHeadMoved           = "head_moved"
 	reasonPublishedCommits    = "published_commits"
 	reasonNotFullyMerged      = "not_fully_merged"
 	reasonSSHHostKey          = "ssh_host_key"
@@ -429,6 +430,8 @@ func refusalText(reason string, st gitRepoState, busy *gitBusy) string {
 		return "You have uncommitted changes. Commit or stash them first."
 	case reasonOtherBranch:
 		return "Another branch is checked out now."
+	case reasonHeadMoved:
+		return "The branch has changed since. Look it over, then try again."
 	case reasonPublishedCommits:
 		return "It would rewrite commits the project already has."
 	case reasonCancelled:

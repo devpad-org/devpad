@@ -2,6 +2,7 @@
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { projectApi, type WorkspaceBranchStatus } from '@/api/projects'
 import { mergeRequestApi } from '@/api/mergeRequests'
+import type { GitActionOptions } from '@/api/git'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import DocLink from '@/components/DocLink.vue'
 import SelectMenu from '@/components/SelectMenu.vue'
@@ -43,6 +44,9 @@ const busy = ref<'' | 'publish' | 'pull' | 'update' | 'rebase' | 'mr'>('')
 // Rebasing a published branch waits for the user to confirm it, with what
 // the project says about the branch's other uses.
 const rebaseWarning = ref('')
+// What confirming it rebases: where it was refused, onto what, and the HEAD
+// it would rewrite, undefined from an agent older than expected heads.
+let pendingRewrite: { start: Start; base: string; head: string | undefined } | null = null
 const showMrForm = ref(false)
 const mrTitle = ref('')
 const mrTarget = ref('')
@@ -278,22 +282,30 @@ async function updateFromBase(how: Update, keepPublished = false) {
         unchanged: `${branch} already has the latest ${base}`,
       })
     } else {
-      const { read, notice } = await git.run('rebase', { branch: base, remote: DEVPAD_REMOTE, onBranch: branch, keepPublished }, {
-        done: `Rebased ${branch} onto the latest ${base}`,
-        unchanged: `${branch} already has the latest ${base}`,
-        failed: failedWords('rebase', base),
-      }, { key: 'project-rebase', quiet: true })
-      if (read.reason === 'published_commits') {
-        await askToRewrite(start, base)
-      } else if (notice) {
-        git.notify(notice)
-      }
+      await rebaseFromProject(start, base, { keepPublished })
     }
   } catch (e) {
     if (git.workspaceId === start.workspaceId) git.notify({ tone: 'error', text: branchActionError(e, `Failed to update from ${base}`) })
   } finally {
     busy.value = ''
     void load()
+  }
+}
+
+// Replays the branch's commits on top of devpad/<base>, as fetched. Where
+// the agent refuses it for rewriting commits the project already has, which
+// only keepPublished asks of it, the user is asked.
+async function rebaseFromProject(start: Start, base: string, opts: Pick<GitActionOptions, 'keepPublished' | 'expectedHead'>) {
+  const { branch } = start
+  const { read, result, notice } = await git.run('rebase', { branch: base, remote: DEVPAD_REMOTE, onBranch: branch, ...opts }, {
+    done: `Rebased ${branch} onto the latest ${base}`,
+    unchanged: `${branch} already has the latest ${base}`,
+    failed: failedWords('rebase', base),
+  }, { key: 'project-rebase', quiet: true })
+  if (read.reason === 'published_commits') {
+    await askToRewrite(start, base, result?.headBefore)
+  } else if (notice) {
+    git.notify(notice)
   }
 }
 
@@ -320,15 +332,18 @@ async function rebaseOntoBase() {
 }
 
 // Asks before a rebase that rewrites published commits, naming what else
-// uses the branch from the project as it is now.
-async function askToRewrite(start: Start, base: string) {
+// uses the branch from the project as it is now. The go-ahead is for head,
+// the HEAD the agent refused the rebase at.
+async function askToRewrite(start: Start, base: string, head: string | undefined) {
   busy.value = 'rebase'
   try {
     await store.refresh()
   } finally {
     busy.value = ''
   }
-  if (stillOn(start, 'rebase', base)) rebaseWarning.value = rebasePublishedText(start.branch, store.loadError !== '')
+  if (!stillOn(start, 'rebase', base)) return
+  pendingRewrite = { start, base, head }
+  rebaseWarning.value = rebasePublishedText(start.branch, store.loadError !== '')
 }
 
 function rebasePublishedText(branch: string, unsure: boolean): string {
@@ -349,9 +364,31 @@ function joined(list: string[]): string {
   return list.length < 2 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
 }
 
-function confirmRebase() {
+// Rebases as the user agreed: onto what was fetched, without fetching or
+// asking about unsaved files again, which they have answered, and only at
+// the HEAD they were asked about. One that has moved since, as a commit in
+// a terminal moves it, the agent refuses (head_moved), and the notice says
+// to look again.
+async function confirmRebase() {
+  const confirmed = pendingRewrite
+  cancelRebase()
+  if (!confirmed) return
+  const { start, base, head } = confirmed
+  if (!stillOn(start, 'rebase', base)) return
+  begin('rebase')
+  try {
+    await rebaseFromProject(start, base, { expectedHead: head })
+  } catch (e) {
+    if (git.workspaceId === start.workspaceId) git.notify({ tone: 'error', text: branchActionError(e, `Failed to update from ${base}`) })
+  } finally {
+    busy.value = ''
+    void load()
+  }
+}
+
+function cancelRebase() {
+  pendingRewrite = null
   rebaseWarning.value = ''
-  void updateFromBase('rebase')
 }
 
 function runPrimary() {
@@ -576,7 +613,7 @@ onUnmounted(stopTimer)
       :message="rebaseWarning"
       confirm-label="Rebase anyway"
       @confirm="confirmRebase"
-      @cancel="rebaseWarning = ''"
+      @cancel="cancelRebase"
     />
   </section>
 </template>

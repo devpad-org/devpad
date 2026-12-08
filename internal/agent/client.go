@@ -710,8 +710,11 @@ func (c *Client) StopCommand(ctx context.Context, commandID string) (*ManagedCom
 
 // GitStatus represents the status of a git repository.
 type GitStatus struct {
-	IsRepo    bool            `json:"isRepo"`
-	Branch    string          `json:"branch"`
+	IsRepo bool   `json:"isRepo"`
+	Branch string `json:"branch"`
+	// Head is HEAD's commit, empty before the first commit, and nil from
+	// an agent older than expected heads (GitActionRequest.ExpectedHead).
+	Head      *string         `json:"head,omitempty"`
 	Files     []GitFileStatus `json:"files"`
 	Ahead     int             `json:"ahead"`
 	Behind    int             `json:"behind"`
@@ -886,6 +889,10 @@ type GitActionRequest struct {
 	// OnBranch is the branch the action was started for: the agent refuses
 	// it once another is checked out.
 	OnBranch string `json:"onBranch,omitempty"`
+	// ExpectedHead, when set, is the commit HEAD must be at, empty for none
+	// yet: the agent refuses the action (head_moved) once HEAD has moved.
+	// An agent older than it ignores it.
+	ExpectedHead *string `json:"expectedHead,omitempty"`
 	// KeepPublished refuses a rebase that would rewrite commits the
 	// project's copy of the branch already has.
 	KeepPublished bool `json:"keepPublished,omitempty"`

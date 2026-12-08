@@ -320,14 +320,19 @@ async function handoff() {
     const commit = needsCommit.value
     const publish = needsPublish.value
     const message = commitMessage.value.trim()
+    // Each git step runs only at HEAD as the plan was read: a new branch
+    // starts there, and only the plan's own commit moves it. The agent
+    // refuses one once HEAD has moved, as a commit in a terminal moves it,
+    // and the dialog reads the workspace again.
+    const head = startStatus.value?.head
     if (create) {
       step.value = `Creating ${branch}…`
-      await gitStep('checkout-new', { branch, onBranch: startStatus.value?.branch }, { done: `Created ${branch}`, failed: "Couldn't create the branch" })
+      await gitStep('checkout-new', { branch, onBranch: startStatus.value?.branch, expectedHead: head }, { done: `Created ${branch}`, failed: "Couldn't create the branch" })
     }
     if (commit) {
       step.value = 'Committing your changes…'
-      await gitStep('stage', { onBranch: branch }, { failed: "Couldn't stage your changes" })
-      await gitStep('commit', { message, onBranch: branch }, { failed: "Couldn't commit your changes" })
+      await gitStep('stage', { onBranch: branch, expectedHead: head }, { failed: "Couldn't stage your changes" })
+      await gitStep('commit', { message, onBranch: branch, expectedHead: head }, { failed: "Couldn't commit your changes" })
     }
     if (publish) {
       step.value = `Publishing ${branch}…`

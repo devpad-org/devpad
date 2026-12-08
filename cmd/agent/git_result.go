@@ -40,7 +40,9 @@ type gitActionResult struct {
 	Output string `json:"output"`
 	Error  string `json:"error,omitempty"`
 	// HeadBefore and HeadAfter are HEAD's commit around an action that
-	// writes the repo, empty on an unborn branch.
+	// writes the repo, empty on an unborn branch. A published_commits
+	// refusal gives the HEAD it was refused at as both, which the user's
+	// go-ahead is for.
 	HeadBefore string `json:"headBefore,omitempty"`
 	HeadAfter  string `json:"headAfter,omitempty"`
 	// ReloadFiles is set when the action rewrote files on disk, or may have:
@@ -130,9 +132,7 @@ func readRepoSnapshot(ctx context.Context, op *gitOperation) repoSnapshot {
 	if out, err := gitOutput(ctx, "symbolic-ref", "--quiet", "HEAD"); err == nil {
 		s.ref = strings.TrimSpace(out)
 	}
-	if out, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
-		s.head = strings.TrimSpace(out)
-	}
+	s.head = headCommit(ctx)
 	if out, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{tree}"); err == nil {
 		s.tree = strings.TrimSpace(out)
 	}
@@ -201,11 +201,15 @@ func runGitAction(ctx context.Context, req gitActionRequest, fn gitActionFunc) *
 	op := gitOperationInProgress(ctx)
 	st := repoStateOf(op, parseGitStatus(ctx))
 	// A rebase stopped part-way detaches HEAD and has its own reason below.
-	if op == nil && req.OnBranch != "" && statusBranch(ctx) != req.OnBranch {
+	if op == nil && req.OnBranch != "" && checkedOutBranch(ctx) != req.OnBranch {
 		return refusal(reasonOtherBranch, st, nil)
 	}
 	if reason := blockedActions(st)[req.Action]; reason != "" {
 		return refusal(reason, st, nil)
+	}
+	// What the user agreed to for HEAD as it was isn't done to another.
+	if req.ExpectedHead != nil && headCommit(ctx) != *req.ExpectedHead {
+		return refusal(reasonHeadMoved, st, nil)
 	}
 	if res := checkPreconditions(ctx, req, st); res != nil {
 		return res
@@ -399,7 +403,10 @@ func checkPreconditions(ctx context.Context, req gitActionRequest, st gitRepoSta
 	switch req.Action {
 	case "rebase":
 		if req.KeepPublished && rebaseRewritesPublished(ctx, rebaseOnto(req)) {
-			return refusal(reasonPublishedCommits, st, nil)
+			res := refusal(reasonPublishedCommits, st, nil)
+			res.HeadBefore = headCommit(ctx)
+			res.HeadAfter = res.HeadBefore
+			return res
 		}
 	case "unstage":
 		// A conflicted file isn't staged: resetting it to HEAD would throw

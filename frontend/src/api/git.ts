@@ -10,6 +10,10 @@ export interface GitFileStatus {
 export interface GitStatus {
   isRepo: boolean
   branch: string
+  // HEAD's commit, '' before the first commit, which an action the user
+  // agreed to for HEAD as it was names (expectedHead). Absent from an agent
+  // older than expected heads, which checks none.
+  head?: string
   files: GitFileStatus[]
   ahead: number
   behind: number
@@ -121,6 +125,11 @@ export interface GitActionOptions {
   // The branch the action was started for, which the agent refuses it once
   // another is checked out.
   onBranch?: string
+  // The commit HEAD must be at, as status gives it ('' for none yet): the
+  // agent refuses the action (head_moved) once HEAD has moved. Only for
+  // what the user agreed to for HEAD as it was, such as a rebase confirmed
+  // to rewrite published commits; most actions act on the branch as it is.
+  expectedHead?: string
   // Refuse a rebase that would rewrite commits the project's copy of the
   // branch already has, until the user has confirmed it.
   keepPublished?: boolean
@@ -139,6 +148,8 @@ export type GitReason =
   | 'nothing_to_commit'
   | 'dirty_worktree'
   | 'other_branch'
+  // HEAD isn't at the commit the action expected (expectedHead).
+  | 'head_moved'
   | 'published_commits'
   | 'not_fully_merged'
   | 'ssh_host_key'
@@ -383,6 +394,8 @@ export const gitApi = {
         fingerprint: opts.fingerprint ?? '',
         force: opts.force ?? false,
         onBranch: opts.onBranch ?? '',
+        // Left out when undefined, as '' expects HEAD to have no commit.
+        expectedHead: opts.expectedHead,
         keepPublished: opts.keepPublished ?? false,
       }
     )
