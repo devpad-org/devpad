@@ -3,16 +3,20 @@ import DocLink from '@/components/DocLink.vue'
 import { ref, onMounted } from 'vue'
 import { aiApi, type AIProvider } from '@/api/ai'
 import { useAiModelStore } from '@/stores/aiModels'
+import { useToastStore } from '@/stores/toasts'
 
 // A key saved or removed changes which models the user's runs can use, which
 // pickers elsewhere read from the models store.
 const aiModelStore = useAiModelStore()
+const toasts = useToastStore()
 
 const providers = ref<AIProvider[]>([])
 const keys = ref<Record<string, string>>({})
 const loading = ref(true)
-const error = ref('')
-const success = ref('')
+const loadError = ref('')
+// Why a provider's key couldn't be saved, by provider, beside its Save. What
+// saving or removing a key did otherwise is said in a toast.
+const saveErrors = ref<Record<string, string>>({})
 const submitting = ref<string | null>(null)
 
 onMounted(load)
@@ -22,24 +26,39 @@ async function load() {
     providers.value = (await aiApi.listProviders()).providers
     for (const p of providers.value) keys.value[p.id] = ''
   } catch {
-    error.value = 'Failed to load AI providers'
+    loadError.value = 'Failed to load AI providers'
   } finally {
     loading.value = false
   }
 }
 
-async function run(provider: AIProvider, action: () => Promise<void>, done: string, failed: string) {
-  error.value = ''
-  success.value = ''
+// The key of the toast that says what was done to a provider's key, so
+// each provider shows only its latest.
+function toastKey(provider: AIProvider): string {
+  return `settings-ai-key-${provider.id}`
+}
+
+// Runs a change to a provider's key, saying it was done in a toast and
+// handing why it couldn't be to failed.
+async function run(provider: AIProvider, action: () => Promise<void>, done: string, failed: (message: string) => void) {
+  saveErrors.value[provider.id] = ''
+  toasts.dismissKey(toastKey(provider))
   submitting.value = provider.id
   try {
     await action()
-    success.value = done
-    providers.value = (await aiApi.listProviders()).providers
-    keys.value[provider.id] = ''
-    void aiModelStore.fetchModels()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : failed
+    failed(e instanceof Error ? e.message : '')
+    submitting.value = null
+    return
+  }
+  toasts.show({ tone: 'success', text: done, key: toastKey(provider) })
+  keys.value[provider.id] = ''
+  void aiModelStore.fetchModels()
+  try {
+    providers.value = (await aiApi.listProviders()).providers
+  } catch {
+    // The key changed all the same; its badge catches up when the page next
+    // loads.
   } finally {
     submitting.value = null
   }
@@ -48,15 +67,19 @@ async function run(provider: AIProvider, action: () => Promise<void>, done: stri
 function save(provider: AIProvider) {
   const key = keys.value[provider.id]?.trim()
   if (!key) {
-    error.value = `Enter a key for ${provider.name}`
-    success.value = ''
+    saveErrors.value[provider.id] = `Enter a key for ${provider.name}`
     return
   }
-  void run(provider, () => aiApi.setProviderKey(provider.id, key), `${provider.name} key saved`, 'Failed to save the key')
+  void run(provider, () => aiApi.setProviderKey(provider.id, key), `${provider.name} key saved`, (message) => {
+    saveErrors.value[provider.id] = message || 'Failed to save the key'
+  })
 }
 
 function remove(provider: AIProvider) {
-  void run(provider, () => aiApi.removeProviderKey(provider.id), `${provider.name} key removed`, 'Failed to remove the key')
+  void run(provider, () => aiApi.removeProviderKey(provider.id), `${provider.name} key removed`, (message) => {
+    const reason = message || 'the server did not answer'
+    toasts.show({ tone: 'error', text: `Couldn't remove the ${provider.name} key: ${reason}`, key: toastKey(provider) })
+  })
 }
 </script>
 
@@ -70,8 +93,7 @@ function remove(provider: AIProvider) {
       </p>
     </header>
 
-    <div v-if="error" class="alert alert-error">{{ error }}</div>
-    <div v-if="success" class="alert alert-success">{{ success }}</div>
+    <div v-if="loadError" class="alert alert-error">{{ loadError }}</div>
 
     <div v-if="loading" class="loading-state">Loading providers...</div>
 
@@ -122,6 +144,7 @@ function remove(provider: AIProvider) {
           The saved key can no longer be read, as happens when the server's encryption key changes. Enter it again to
           use {{ provider.name }}.
         </p>
+        <p v-if="saveErrors[provider.id]" class="key-hint form-error" role="alert">{{ saveErrors[provider.id] }}</p>
       </form>
     </div>
   </div>

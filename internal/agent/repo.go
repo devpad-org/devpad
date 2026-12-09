@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -95,11 +96,11 @@ func (c *Client) RepoBundle(ctx context.Context, branch string) (io.ReadCloser, 
 // RepoBundleBranches streams one bundle of several branches. The caller must
 // close it.
 func (c *Client) RepoBundleBranches(ctx context.Context, branches []string) (io.ReadCloser, error) {
-	return c.repoBundle(ctx, url.Values{"branch": branches})
+	return c.repoBundle(ctx, "/api/repo/bundle", url.Values{"branch": branches})
 }
 
-func (c *Client) repoBundle(ctx context.Context, q url.Values) (io.ReadCloser, error) {
-	u := c.baseURL + "/api/repo/bundle?" + q.Encode()
+func (c *Client) repoBundle(ctx context.Context, path string, q url.Values) (io.ReadCloser, error) {
+	u := c.baseURL + path + "?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -168,16 +169,28 @@ type RepoDiffFile struct {
 	Binary    bool   `json:"binary"`
 }
 
-// RepoDiff lists the files head changed since its merge base with base.
+// RepoDiff lists the files merging head into base changes: those head
+// changed since its merge base with base, or, when the two have more than
+// one merge base and head merges cleanly, those the trial merge changes on
+// base, since no diff from one merge base is sure to show what the merge
+// does.
 type RepoDiff struct {
-	BaseSHA   string         `json:"baseSha"`
-	HeadSHA   string         `json:"headSha"`
-	MergeBase string         `json:"mergeBase"`
-	Files     []RepoDiffFile `json:"files"`
+	BaseSHA string `json:"baseSha"`
+	HeadSHA string `json:"headSha"`
+	// MergeBase is head's merge base with base, the first of them when
+	// there are more.
+	MergeBase string `json:"mergeBase"`
+	// MergeBases counts head's merge bases with base.
+	MergeBases int `json:"mergeBases"`
+	// From and To are the commits Files compare: MergeBase and HeadSHA, or
+	// BaseSHA and the trial merge of head onto it.
+	From  string         `json:"from"`
+	To    string         `json:"to"`
+	Files []RepoDiffFile `json:"files"`
 }
 
-// RepoDiff lists the files head changed since it diverged from base. Both
-// are branch names or full commit hashes.
+// RepoDiff lists the files merging head into base changes. Both are branch
+// names or full commit hashes.
 func (c *Client) RepoDiff(ctx context.Context, base, head string) (*RepoDiff, error) {
 	q := url.Values{"base": {base}, "head": {head}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/repo/diff?"+q.Encode(), nil)
@@ -330,16 +343,22 @@ func (c *Client) RepoRead(ctx context.Context, in RepoReadRequest) (*RepoRead, e
 	return &result, nil
 }
 
-// RepoMergeRequest merges Source into Target. ExpectedSourceSHA, when set,
-// refuses the merge if Source has moved.
+// RepoMergeRequest merges Source into Target. ExpectedSourceSHA and
+// ExpectedTargetSHA, when set, refuse the merge if Source or Target has
+// moved, and ExpectedTree if it would land another tree.
 type RepoMergeRequest struct {
 	Source            string `json:"source"`
 	Target            string `json:"target"`
 	Strategy          string `json:"strategy"`
 	Message           string `json:"message"`
 	ExpectedSourceSHA string `json:"expectedSourceSha"`
-	Name              string `json:"name"`
-	Email             string `json:"email"`
+	ExpectedTargetSHA string `json:"expectedTargetSha"`
+	ExpectedTree      string `json:"expectedTree,omitempty"`
+	// UnchangedPaths, when set, refuses the merge if it would land any of
+	// these paths otherwise than Target has them.
+	UnchangedPaths []string `json:"unchangedPaths,omitempty"`
+	Name           string   `json:"name"`
+	Email          string   `json:"email"`
 }
 
 // RepoMergeResult is where the target branch moved to.
@@ -450,34 +469,26 @@ func (c *Client) repoFetchBases(ctx context.Context, q url.Values, bundle io.Rea
 	return result.Branches, nil
 }
 
-// RepoCheckout is the result of checking out a canonical branch in a
-// project workspace.
-type RepoCheckout struct {
-	Branch string `json:"branch"`
-	// SHA is the local branch's commit, which differs from UpstreamSHA when
-	// the local branch already existed and has diverged.
-	SHA string `json:"sha"`
-	// Upstream is the local ref holding devpad's copy, devpad/<branch>.
-	Upstream    string `json:"upstream"`
-	UpstreamSHA string `json:"upstreamSha"`
-	Created     bool   `json:"created"`
-}
-
-// RepoCheckout updates devpad/<branch> in a working repo from a bundle of the
-// canonical branch, creates the local branch from it if it does not exist,
-// and switches to it. Switching never discards local changes.
-func (c *Client) RepoCheckout(ctx context.Context, branch string, bundle io.Reader) (*RepoCheckout, error) {
-	u := fmt.Sprintf("%s/api/repo/checkout?branch=%s", c.baseURL, url.QueryEscape(branch))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bundle)
+// RepoCheckout starts a switch to a canonical branch in a project
+// workspace, as the job id: the agent updates devpad/<branch> from a bundle
+// of the branch, creates the local branch from it if it does not exist, and
+// switches to it, never discarding local changes. It returns once the bundle
+// is there and the job has started, or ended if that is within wait, and the
+// job is then read as any git job is: its result's Checkout says what the
+// switch brought in. A ctx that ends before the bundle has arrived starts
+// nothing. An agent from before jobs is refused with ErrAgentOutdated,
+// having switched nothing.
+func (c *Client) RepoCheckout(ctx context.Context, id, branch string, bundle io.Reader, wait time.Duration) (*GitJob, error) {
+	query := url.Values{"branch": {branch}, "job": {id}}
+	if wait > 0 {
+		query.Set("wait_ms", strconv.FormatInt(min(wait, MaxGitJobWait).Milliseconds(), 10))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/git/jobs/checkout?"+query.Encode(), bundle)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
-	var result RepoCheckout
-	if err := c.doRepoJSON(req, "repo checkout", &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return c.doGitJob(req, "repo checkout", true)
 }
 
 // RepoBranchStatus compares a project workspace's local branch with its

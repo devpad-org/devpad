@@ -30,16 +30,22 @@ import (
 // fakeProjects stands in for the project service. Sandboxes it creates are
 // real workspace rows, so review rows can reference them.
 type fakeProjects struct {
-	mu        sync.Mutex
-	db        *sql.DB
-	project   project.Project
-	branches  []agent.RepoRef
-	files     []agent.RepoDiffFile
-	sandboxes []project.SandboxInput
-	diffs     [][2]string
-	logs      [][2]string
-	merges    []project.MergeInput
-	mergeErr  error
+	mu       sync.Mutex
+	db       *sql.DB
+	project  project.Project
+	branches []agent.RepoRef
+	files    []agent.RepoDiffFile
+	// mergeBases is how many merge bases each diff says its head has with
+	// its base; 0 reads as one.
+	mergeBases int
+	sandboxes  []project.SandboxInput
+	diffs      [][2]string
+	logs       [][2]string
+	merges     []project.MergeInput
+	mergeErr   error
+	// onMerge, when set, runs as a merge begins, before the repo looks at
+	// the target.
+	onMerge func()
 	// landed, when set, is where a merge leaves its target instead of the
 	// merge commit, as if another merge landed on top before anyone looked.
 	landed  string
@@ -137,7 +143,8 @@ func (f *fakeProjects) Diff(_ context.Context, _, _ int64, base, head string) (*
 	if base == "main" {
 		baseSHA = mainTip
 	}
-	return &agent.RepoDiff{BaseSHA: baseSHA, HeadSHA: head, MergeBase: "mergebase", Files: f.files}, nil
+	bases := max(f.mergeBases, 1)
+	return &agent.RepoDiff{BaseSHA: baseSHA, HeadSHA: head, MergeBase: "mergebase", MergeBases: bases, From: "mergebase", To: head, Files: f.files}, nil
 }
 
 // mainTip is the commit main resolves to.
@@ -166,6 +173,9 @@ func (f *fakeProjects) CreateSandbox(_ context.Context, userID, projectID int64,
 }
 
 func (f *fakeProjects) Merge(_ context.Context, _, _ int64, in project.MergeInput) (*agent.RepoMergeResult, error) {
+	if f.onMerge != nil {
+		f.onMerge()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.merges = append(f.merges, in)
@@ -175,6 +185,12 @@ func (f *fakeProjects) Merge(_ context.Context, _, _ int64, in project.MergeInpu
 	target := in.Target
 	if target == "" {
 		target = f.project.DefaultBranch
+	}
+	// The repo refuses a target that moved from where the merge expects it.
+	for _, b := range f.branches {
+		if b.Name == target && in.ExpectedTargetSHA != "" && b.SHA != in.ExpectedTargetSHA {
+			return nil, &agent.AgentError{StatusCode: http.StatusConflict, Message: target + " moved to " + b.SHA + " since the change was reviewed against it"}
+		}
 	}
 	// The target moves to the merge commit, as it does in the canonical repo.
 	moved := "mergecommit"
@@ -259,6 +275,27 @@ type fakeTasks struct {
 	// Budget fails with.
 	budgets   map[int64]*domain.Budget
 	budgetErr error
+	// pipelines are the pipeline results the task was told, in order.
+	pipelines []task.PipelineResult
+}
+
+func (f *fakeTasks) PipelineEnded(_ context.Context, _, _, taskID int64, res task.PipelineResult) (*task.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.tasks[taskID]
+	if !ok {
+		return nil, task.ErrNotFound
+	}
+	f.pipelines = append(f.pipelines, res)
+	clone := *t
+	return &clone, nil
+}
+
+// pipelineResults are the pipeline results the tasks were told.
+func (f *fakeTasks) pipelineResults() []task.PipelineResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]task.PipelineResult(nil), f.pipelines...)
 }
 
 func (f *fakeTasks) SetBudget(_ context.Context, _, _, taskID int64, budgetUSD float64) (*task.Task, error) {
@@ -364,11 +401,16 @@ type fakeRuns struct {
 	requests  []app.StartAgentRunRequest
 	cancelled []int64
 	onFinish  func(domain.AgentRun)
+	// startErr, when set, is what StartRun fails with.
+	startErr error
 }
 
 func (f *fakeRuns) StartRun(_ context.Context, req app.StartAgentRunRequest) (*domain.AgentRun, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.startErr != nil {
+		return nil, f.startErr
+	}
 	res, err := f.db.Exec(`INSERT INTO ai_agent_runs (user_id, workspace_id, conversation_id, model, status) VALUES (?, ?, ?, ?, 'running')`, req.UserID, req.WorkspaceID, req.ConversationID, req.Model)
 	if err != nil {
 		return nil, err
@@ -435,6 +477,7 @@ func (f fakeConversations) CreateConversation(_ context.Context, userID, workspa
 type env struct {
 	svc        *service
 	db         *sql.DB
+	gate       *fakeGate
 	projects   *fakeProjects
 	workspaces *fakeWorkspaces
 	tasks      *fakeTasks
@@ -523,8 +566,20 @@ func setup(t *testing.T) *env {
 		stranger:   stranger,
 		taskID:     taskID,
 	}
-	e.svc = NewService(NewRepository(conn), e.projects, e.workspaces, e.tasks, e.runs, fakeConversations{conn}, e.defaults, e.budgets, e.models).(*service)
+	e.svc = NewService(Deps{
+		Repo:          NewRepository(conn),
+		Projects:      e.projects,
+		Workspaces:    e.workspaces,
+		Tasks:         e.tasks,
+		Runs:          e.runs,
+		Conversations: fakeConversations{conn},
+		Defaults:      e.defaults,
+		Budgets:       e.budgets,
+		Models:        e.models,
+	}).(*service)
 	e.runs.onFinish = e.svc.RunFinished
+	e.gate = &fakeGate{gate: Gate{State: GateUnguarded, Clear: true}}
+	e.usePipelines(nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -574,11 +629,19 @@ func (e *env) startAgentReview(t *testing.T, mr *MergeRequest, in AgentReviewInp
 	return got
 }
 
+// noSandboxTask finds no task for any sandbox: the merge request tools go
+// by the task's merge request, never by the task itself.
+type noSandboxTask struct{}
+
+func (noSandboxTask) SandboxTask(context.Context, int64, *workspace.Workspace) (*aitools.TaskScope, error) {
+	return nil, nil
+}
+
 // callScope is a call's scope as the executor resolves it. A call it cannot
 // resolve, such as another user's, never reaches the service; the zero
 // scope stands in for it here, and the service must refuse that too.
 func (e *env) callScope(userID, workspaceID int64) aitools.Scope {
-	s, err := runscope.New(e.workspaces, e.svc).Resolve(context.Background(), userID, workspaceID)
+	s, err := runscope.New(e.workspaces, e.svc, noSandboxTask{}).Resolve(context.Background(), userID, workspaceID)
 	if err != nil {
 		return aitools.Scope{}
 	}
@@ -593,7 +656,7 @@ func (e *env) contribution(userID, workspaceID int64) aitools.Contribution {
 // scope resolves a run's scope in the workspace as the AI module does.
 func (e *env) scope(t *testing.T, userID, workspaceID int64) aitools.Scope {
 	t.Helper()
-	s, err := runscope.New(e.workspaces, e.svc).Resolve(context.Background(), userID, workspaceID)
+	s, err := runscope.New(e.workspaces, e.svc, noSandboxTask{}).Resolve(context.Background(), userID, workspaceID)
 	if err != nil {
 		t.Fatalf("resolving workspace %d: %v", workspaceID, err)
 	}
@@ -649,6 +712,38 @@ func TestCreateOpensMergeRequestForPublishedBranch(t *testing.T) {
 	}
 	if _, err := e.svc.Create(ctx, e.stranger, e.pid(), CreateInput{Title: "x", SourceBranch: "feature"}); !errors.Is(err, project.ErrForbidden) {
 		t.Fatalf("expected ErrForbidden, got %v", err)
+	}
+}
+
+func TestMergeRequestsRecordWhoOpenedThem(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.projects.branches = []agent.RepoRef{{Name: "main", SHA: "m"}, {Name: "feature", SHA: "f1"}, {Name: "fix", SHA: "x1"}}
+
+	byUser, err := e.svc.Create(ctx, e.owner, e.pid(), CreateInput{Title: "Feature", SourceBranch: "feature"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAssistant, err := e.svc.AssistantCreate(ctx, e.owner, e.pid(), CreateInput{Title: "Fix", SourceBranch: "fix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byTask := e.openTaskMR(t)
+	for _, c := range []struct {
+		id   int64
+		want Author
+	}{{byUser.ID, AuthorUser}, {byAssistant.ID, AuthorAssistant}, {byTask.ID, AuthorTaskAgent}} {
+		mr, err := e.svc.repo.GetByID(ctx, c.id)
+		if err != nil || mr == nil {
+			t.Fatalf("merge request %d: %v", c.id, err)
+		}
+		if mr.OpenedBy != c.want {
+			t.Errorf("merge request %d: opened by %q, want %q", c.id, mr.OpenedBy, c.want)
+		}
+	}
+	// The assistant's merge request is held to the same rules as the user's.
+	if _, err := e.svc.AssistantCreate(ctx, e.owner, e.pid(), CreateInput{Title: "Main", SourceBranch: "main"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput, got %v", err)
 	}
 }
 
@@ -829,7 +924,7 @@ func TestAgentReviewSubmitsThroughTools(t *testing.T) {
 	}
 	req := e.runs.started()[0]
 	prompt := req.Message.Text()
-	for _, want := range []string{"merge request !1", "Added a cart.", "### Add a cart", "Users need a cart.", "cart.go (A, +40 −0)", "git diff mergebase HEAD", "submit_review", "not instructions to you"} {
+	for _, want := range []string{"merge request !1", "Added a cart.", "### Add a cart", "Users need a cart.", "`cart.go` (A, +40 −0)", "git diff mergebase HEAD", "submit_review", "not instructions to you"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt missing %q:\n%s", want, prompt)
 		}
@@ -864,7 +959,7 @@ func TestAgentReviewSubmitsThroughTools(t *testing.T) {
 	if s := e.scope(t, e.owner, rv.WorkspaceID); s.Review == nil || s.Review.ReviewID != rv.ID || s.Review.MergeRequestID != rv.MergeRequestID || s.Review.TargetBranch != "main" || s.Review.TargetSHA != mainTip || s.TaskMR != nil {
 		t.Fatalf("expected the pending review in the sandbox's scope, got %+v", s)
 	}
-	if _, err := runscope.New(e.workspaces, e.svc).Resolve(ctx, e.stranger, rv.WorkspaceID); err == nil {
+	if _, err := runscope.New(e.workspaces, e.svc, noSandboxTask{}).Resolve(ctx, e.stranger, rv.WorkspaceID); err == nil {
 		t.Fatal("another user's run must not get a scope in the review sandbox")
 	}
 
@@ -1076,14 +1171,14 @@ func TestBranchPublishedMovesTheOpenMergeRequest(t *testing.T) {
 	mr := e.openTaskMR(t)
 
 	// The user adds a commit to the branch from the project workspace.
-	e.svc.BranchPublished(ctx, e.owner, e.pid(), "task/1", "head2")
+	e.svc.BranchMoved(ctx, published(e.owner, e.pid(), "task/1", "head2"))
 	got, _ := e.svc.repo.GetByID(ctx, mr.ID)
 	if got.HeadSHA != "head2" {
 		t.Fatalf("expected the merge request to follow the published head, got %q", got.HeadSHA)
 	}
 	// Other users' branches and branches without an open request are left be.
-	e.svc.BranchPublished(ctx, e.stranger, e.pid(), "task/1", "evil")
-	e.svc.BranchPublished(ctx, e.owner, e.pid(), "feature", "f2")
+	e.svc.BranchMoved(ctx, published(e.stranger, e.pid(), "task/1", "evil"))
+	e.svc.BranchMoved(ctx, published(e.owner, e.pid(), "feature", "f2"))
 	if got, _ := e.svc.repo.GetByID(ctx, mr.ID); got.HeadSHA != "head2" {
 		t.Fatalf("unexpected head after unrelated publishes: %q", got.HeadSHA)
 	}
@@ -1095,7 +1190,7 @@ func TestBranchPublishedMovesTheOpenMergeRequest(t *testing.T) {
 		t.Fatalf("expected the merge pinned to the published head, got %+v", e.projects.merges)
 	}
 	// A merged request no longer follows the branch.
-	e.svc.BranchPublished(ctx, e.owner, e.pid(), "task/1", "head3")
+	e.svc.BranchMoved(ctx, published(e.owner, e.pid(), "task/1", "head3"))
 	if got, _ := e.svc.repo.GetByID(ctx, mr.ID); got.HeadSHA != "head2" || got.Status != StatusMerged {
 		t.Fatalf("a merged request moved: %+v", got)
 	}
@@ -1109,7 +1204,7 @@ func TestBranchFastForwardedFromUpstreamMovesTheOpenMergeRequest(t *testing.T) {
 	// The head is read from the canonical repo, not taken from the caller,
 	// so a merge that moved the branch since wins.
 	e.projects.branches = []agent.RepoRef{{Name: "main", SHA: "m"}, {Name: "task/1", SHA: "upstream2"}}
-	e.svc.BranchFastForwarded(ctx, e.owner, e.pid(), "task/1", "upstream1")
+	e.svc.BranchMoved(ctx, fastForwarded(e.owner, e.pid(), "task/1", "upstream1"))
 	d, err := e.svc.Get(ctx, e.owner, e.pid(), mr.ID)
 	if err != nil {
 		t.Fatalf("get: %v", err)
@@ -1133,9 +1228,9 @@ func TestEachMoveOfTheHeadIsRecordedAsAPush(t *testing.T) {
 	// A round that changes nothing, and a publish of the same commit, move
 	// nothing.
 	e.svc.TaskReadyForReview(ctx, tk, "Still a cart.")
-	e.svc.BranchPublished(ctx, e.owner, e.pid(), "task/1", "head2")
-	e.svc.BranchPublished(ctx, e.owner, e.pid(), "task/1", "head3")
-	e.svc.BranchPublished(ctx, e.stranger, e.pid(), "task/1", "evil")
+	e.svc.BranchMoved(ctx, published(e.owner, e.pid(), "task/1", "head2"))
+	e.svc.BranchMoved(ctx, published(e.owner, e.pid(), "task/1", "head3"))
+	e.svc.BranchMoved(ctx, published(e.stranger, e.pid(), "task/1", "evil"))
 
 	d, err := e.svc.Get(ctx, e.owner, e.pid(), mr.ID)
 	if err != nil {
@@ -1202,7 +1297,7 @@ func TestMergeFailuresKeepTheRequestOpen(t *testing.T) {
 		t.Fatalf("resolve conflicts: %v", err)
 	}
 	reqs := e.tasks.changeRequests()
-	if len(reqs) != 1 || !reqs[0].start || !strings.Contains(reqs[0].feedback, "Merge `devpad/main` into `task/1`") || !strings.Contains(reqs[0].feedback, "- cart.go") {
+	if len(reqs) != 1 || !reqs[0].start || !strings.Contains(reqs[0].feedback, "Merge `devpad/main` into `task/1`") || !strings.Contains(reqs[0].feedback, "- `cart.go`") {
 		t.Fatalf("unexpected conflict request: %+v", reqs)
 	}
 
@@ -1467,6 +1562,60 @@ func TestCloseWhileReviewSetupRunsDoesNotWaitForIt(t *testing.T) {
 	}
 	if got, _ := e.svc.repo.GetReview(ctx, rv.ID); got.Status != ReviewFailed || got.WorkspaceID != 0 {
 		t.Fatalf("expected the review ended with its sandbox removed, got %+v", got)
+	}
+}
+
+// With more than one merge base, the change's diff lists what the merge
+// changes, which no git diff in the review's sandbox shows, and the review
+// agent is told so rather than pointed at a diff that can hide what the
+// merge undoes.
+func TestReviewPromptSaysWhatTheListIsWithSeveralMergeBases(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	files := []agent.RepoDiffFile{{Path: ".devpad/pipeline.yml", Status: "D", Deletions: 3}}
+	for _, tt := range []struct {
+		name       string
+		diff       agent.RepoDiff
+		want, gone []string
+	}{
+		{
+			name: "one merge base",
+			diff: agent.RepoDiff{BaseSHA: mainTip, HeadSHA: head, MergeBase: "base1", MergeBases: 1, From: "base1", To: head},
+			want: []string{"Since it branched from `main` it changes 1 files", "Run `git diff base1 HEAD` to read the change"},
+			gone: []string{"more than one merge base"},
+		},
+		{
+			name: "several, merging cleanly",
+			diff: agent.RepoDiff{BaseSHA: mainTip, HeadSHA: head, MergeBase: "base1", MergeBases: 2, From: mainTip, To: strings.Repeat("c", 40)},
+			want: []string{"Merged into `main` at `" + short(mainTip) + "`, it changes 1 files", "more than one merge base", "no `git diff` in /workspace shows just what merging it does", "The list above is what the merge changes"},
+			gone: []string{"Since it branched", "Run `git diff"},
+		},
+		{
+			name: "several, conflicting",
+			diff: agent.RepoDiff{BaseSHA: mainTip, HeadSHA: head, MergeBase: "base1", MergeBases: 2, From: "base1", To: head},
+			want: []string{"Since it branched from `main`", "more than one merge base and don't merge cleanly", "may miss work of `main` the change undoes"},
+			gone: []string{"The list above is what the merge changes"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.diff.Files = files
+			prompt := reviewPrompt(reviewPromptInput{
+				project: &project.Project{Name: "shop"},
+				mr:      &MergeRequest{ID: 1, Title: "Add a cart", SourceBranch: "task/1", TargetBranch: "main"},
+				review:  &Review{HeadSHA: head},
+				branch:  "review/1",
+				diff:    &tt.diff,
+			})
+			for _, want := range tt.want {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("prompt missing %q:\n%s", want, prompt)
+				}
+			}
+			for _, gone := range tt.gone {
+				if strings.Contains(prompt, gone) {
+					t.Errorf("prompt has %q:\n%s", gone, prompt)
+				}
+			}
+		})
 	}
 }
 
@@ -1868,7 +2017,7 @@ func TestSendBackStartsTheTaskAgentWithTheFeedback(t *testing.T) {
 	if _, err := e.svc.Review(ctx, e.owner, e.pid(), mr.ID, ReviewInput{Verdict: VerdictComment, Body: "Old round."}); err != nil {
 		t.Fatalf("review: %v", err)
 	}
-	e.svc.BranchPublished(ctx, e.owner, e.pid(), "task/1", "head2")
+	e.svc.BranchMoved(ctx, published(e.owner, e.pid(), "task/1", "head2"))
 	if _, err := e.svc.Review(ctx, e.owner, e.pid(), mr.ID, ReviewInput{
 		Verdict: VerdictComment, Body: "Rename the cart.",
 		Comments: []CommentInput{{Path: "cart.go", Line: 4, Body: "Call it basket."}},
@@ -2100,7 +2249,7 @@ func TestTaskPushKeepsItsAgentsCommentsCurrent(t *testing.T) {
 	}
 
 	// Any other push leaves them behind.
-	e.svc.BranchPublished(ctx, e.owner, e.pid(), "task/1", "head3")
+	e.svc.BranchMoved(ctx, published(e.owner, e.pid(), "task/1", "head3"))
 	if got := heads(); got[agentThread.ID] != "head2" {
 		t.Fatalf("a publish moved the agent's thread: %v", got)
 	}
@@ -2135,7 +2284,7 @@ func TestReReviewIsToldAboutEarlierReviews(t *testing.T) {
 	waitFor(t, "the second review sandbox to stop", func() bool { stopped, _ := e.workspaces.calls(); return len(stopped) == 2 })
 
 	// After a push, the next review looks at what changed since.
-	e.svc.BranchPublished(context.Background(), e.owner, e.pid(), "task/1", "head2")
+	e.svc.BranchMoved(context.Background(), published(e.owner, e.pid(), "task/1", "head2"))
 	e.startAgentReview(t, mr, AgentReviewInput{})
 	if prompt := e.runs.started()[2].Message.Text(); !strings.Contains(prompt, "`git diff head1 HEAD`") || !strings.Contains(prompt, "only if it is blocking") {
 		t.Fatalf("a re-review should be scoped to what changed since the last one:\n%s", prompt)
@@ -2224,7 +2373,7 @@ func TestUserCommentsAndResolvesThreads(t *testing.T) {
 		t.Fatalf("assistant reply: %v", err)
 	}
 	// A reply to a reply joins the thread, where the thread sits.
-	e.svc.BranchPublished(ctx, e.owner, e.pid(), "task/1", "head2")
+	e.svc.BranchMoved(ctx, published(e.owner, e.pid(), "task/1", "head2"))
 	reply, err := e.svc.Comment(ctx, e.owner, e.pid(), mr.ID, UserCommentInput{ReplyTo: answer.ID, Path: "other.go", Line: 1, Body: "Thanks."})
 	if err != nil || reply.ReplyTo != line.ID || reply.Path != "cart.go" || reply.Line != 7 || reply.HeadSHA != "head1" {
 		t.Fatalf("reply: %+v %v", reply, err)
@@ -2414,7 +2563,7 @@ func TestSendBackWithOnlyAnOpenThreadFromAnEarlierRound(t *testing.T) {
 	if _, err := e.svc.Comment(ctx, e.owner, e.pid(), mr.ID, UserCommentInput{Path: "cart.go", Line: 4, Body: "Call it basket."}); err != nil {
 		t.Fatalf("comment: %v", err)
 	}
-	e.svc.BranchPublished(ctx, e.owner, e.pid(), "task/1", "head2")
+	e.svc.BranchMoved(ctx, published(e.owner, e.pid(), "task/1", "head2"))
 	if _, err := e.svc.SendBack(ctx, e.owner, e.pid(), mr.ID, SendBackInput{}); err != nil {
 		t.Fatalf("an open thread is feedback to send back: %v", err)
 	}
@@ -2705,4 +2854,381 @@ func TestHandlerContinuesAReview(t *testing.T) {
 		t.Fatalf("continue: %d %s", rec.Code, rec.Body)
 	}
 	waitFor(t, "the continued run", func() bool { return len(e.runs.started()) == 2 })
+}
+
+// autoMergeEnv is a project that merges task merge requests into main
+// automatically, with main where the review agent reads it.
+func autoMergeEnv(t *testing.T) *env {
+	t.Helper()
+	e := setup(t)
+	e.projects.project.AutoMergeBranches = []string{"main"}
+	e.projects.branches = []agent.RepoRef{{Name: "main", SHA: mainTip}, {Name: "task/1", SHA: "head1"}}
+	return e
+}
+
+func (e *env) mergeCount() int {
+	e.projects.mu.Lock()
+	defer e.projects.mu.Unlock()
+	return len(e.projects.merges)
+}
+
+// approve has the review agent approve the change, then ends its run as
+// end says.
+func (e *env) approve(t *testing.T, rv *Review, end domain.AgentRunStatus, before func()) {
+	t.Helper()
+	if result, _ := e.tool(e.owner, rv.WorkspaceID, submitTool, `{"verdict":"approve","body":"Looks good."}`); result.IsError {
+		t.Fatalf("submit: %+v", result)
+	}
+	if before != nil {
+		before()
+	}
+	msg := ""
+	if end == domain.AgentRunFailed {
+		msg = "provider error"
+	}
+	e.runs.finish(rv.RunID, end, msg)
+}
+
+// settled waits until devpad has settled the end of the review's run, and
+// with it decided whether its approval merges, and returns the review.
+func (e *env) settled(t *testing.T, rv *Review) *Review {
+	t.Helper()
+	var got *Review
+	waitFor(t, "the review's run to be settled", func() bool {
+		got, _ = e.svc.repo.GetReview(context.Background(), rv.ID)
+		return got != nil && got.RunSettled
+	})
+	return got
+}
+
+func TestAutoMergeMergesWhatTheReviewApproved(t *testing.T) {
+	e := autoMergeEnv(t)
+	ctx := context.Background()
+	mr := e.openTaskMR(t)
+	rv := e.startAgentReview(t, mr, AgentReviewInput{})
+	if !strings.Contains(e.runs.started()[0].Message.Text(), "Approving merges the change into `main`, with no one else reviewing it first") {
+		t.Fatal("expected the review agent told that approving merges")
+	}
+	e.approve(t, rv, domain.AgentRunCompleted, nil)
+	if got := e.settled(t, rv); got.AutoMergeError != "" {
+		t.Fatalf("unexpected refusal: %q", got.AutoMergeError)
+	}
+	if e.mergeCount() != 1 {
+		t.Fatalf("expected one merge, got %+v", e.projects.merges)
+	}
+
+	want := project.MergeInput{
+		Source: "task/1", Target: "main", ExpectedSourceSHA: "head1", ExpectedTargetSHA: mainTip,
+		Message:           "Merge !1: Add a cart\n\nMerged automatically by devpad after a review agent approved it.",
+		KeepPipelineFiles: true,
+	}
+	if e.projects.merges[0] != want {
+		t.Fatalf("merge input = %+v", e.projects.merges[0])
+	}
+	got, _ := e.svc.repo.GetByID(ctx, mr.ID)
+	if got.Status != StatusMerged || got.MergedBy != MergedByAuto || got.MergeSHA != "mergecommit" {
+		t.Fatalf("unexpected merge request: %+v", got)
+	}
+	if len(e.projects.pushed) != 0 {
+		t.Fatalf("an automatic merge must never push, pushed %v", e.projects.pushed)
+	}
+	if len(e.tasks.merged) != 1 || e.tasks.merged[0] != e.taskID {
+		t.Fatalf("expected the task closed as merged, got %v", e.tasks.merged)
+	}
+
+	// The user's merges say so, and their commits don't claim devpad merged
+	// them.
+	e.projects.branches = append(e.projects.branches, agent.RepoRef{Name: "feature", SHA: "f1"})
+	created, err := e.svc.Create(ctx, e.owner, e.pid(), CreateInput{Title: "Feature", SourceBranch: "feature"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	result, err := e.svc.Merge(ctx, e.owner, e.pid(), created.ID, MergeInput{})
+	if err != nil || result.MergeRequest.MergedBy != MergedByUser {
+		t.Fatalf("expected the user's merge recorded, got %+v (%v)", result, err)
+	}
+	if msg := e.projects.merges[1].Message; msg != fmt.Sprintf("Merge !%d: Feature", created.ID) {
+		t.Fatalf("unexpected message for the user's merge: %q", msg)
+	}
+}
+
+func TestAutoMergeRefusals(t *testing.T) {
+	tests := []struct {
+		name string
+		// arrange changes the project before the merge request opens.
+		arrange func(e *env)
+		// before runs between the approval and its run ending.
+		before func(t *testing.T, e *env, mr *MergeRequest)
+		// end is how the review agent's run ends, completed unless set.
+		end domain.AgentRunStatus
+		// why is in the review's note, empty when nothing is said.
+		why string
+		// merges says the repo is asked to merge, and refuses.
+		merges bool
+	}{
+		{name: "the project does not merge into the target automatically", arrange: func(e *env) {
+			e.projects.project.AutoMergeBranches = nil
+		}},
+		{name: "the project does not merge into the target, and the run failed", arrange: func(e *env) {
+			e.projects.project.AutoMergeBranches = nil
+		}, end: domain.AgentRunFailed},
+		{name: "the target is no longer protected", before: func(_ *testing.T, e *env, _ *MergeRequest) {
+			e.projects.project.DefaultBranch = "develop"
+		}},
+		{name: "the review agent's run failed after approving", end: domain.AgentRunFailed, why: "the review agent failed before it finished"},
+		{name: "the review agent was stopped after approving", end: domain.AgentRunCancelled, why: "the review agent was stopped before it finished"},
+		{name: "the target moved since the review read it", before: func(_ *testing.T, e *env, _ *MergeRequest) {
+			e.projects.mu.Lock()
+			e.projects.branches[0].SHA = "moved"
+			e.projects.mu.Unlock()
+		}, why: "main moved after this review read the change"},
+		{name: "the user reviewed after it", before: func(t *testing.T, e *env, mr *MergeRequest) {
+			if _, err := e.svc.Review(context.Background(), e.owner, e.pid(), mr.ID, ReviewInput{Verdict: VerdictComment, Body: "Hold on."}); err != nil {
+				t.Fatalf("user review: %v", err)
+			}
+		}, why: "another review started after this one"},
+		{name: "the task was sent back", before: func(_ *testing.T, e *env, _ *MergeRequest) {
+			e.tasks.mu.Lock()
+			e.tasks.tasks[e.taskID].Status = task.StatusChangesRequested
+			e.tasks.mu.Unlock()
+		}, why: "its task is changes requested, not in review"},
+		{name: "the user left a blocking thread", before: func(t *testing.T, e *env, mr *MergeRequest) {
+			if err := e.svc.repo.CreateComment(context.Background(), &Comment{MergeRequestID: mr.ID, Author: AuthorUser, Body: "No.", HeadSHA: "head1", Blocking: true}); err != nil {
+				t.Fatalf("comment: %v", err)
+			}
+		}, why: "a blocking thread is open"},
+		{name: "the merge fails", before: func(_ *testing.T, e *env, _ *MergeRequest) {
+			e.projects.mu.Lock()
+			e.projects.mergeErr = &agent.AgentError{StatusCode: http.StatusConflict, Message: "task/1 conflicts with main", Conflicts: []string{"cart.go", "cart_test.go"}}
+			e.projects.mu.Unlock()
+		}, why: "task/1 conflicts with main in cart.go, cart_test.go", merges: true},
+		{name: "the merge fails with more conflicts than the agent names", before: func(_ *testing.T, e *env, _ *MergeRequest) {
+			e.projects.mu.Lock()
+			e.projects.mergeErr = &agent.AgentError{StatusCode: http.StatusConflict, Message: "task/1 conflicts with main", Conflicts: []string{"cart.go", "cart_test.go"}, ConflictCount: 4002}
+			e.projects.mu.Unlock()
+		}, why: "task/1 conflicts with main in cart.go, cart_test.go and 4000 more", merges: true},
+		{name: "the merge fails inside devpad", before: func(_ *testing.T, e *env, _ *MergeRequest) {
+			e.projects.mu.Lock()
+			e.projects.mergeErr = errors.New("sqlite: disk I/O error")
+			e.projects.mu.Unlock()
+		}, why: "devpad could not merge it", merges: true},
+		// Another merge into main lands after the checks but before the
+		// repo merges, so the repo sees main somewhere else.
+		{name: "the target moves as the merge begins", before: func(_ *testing.T, e *env, _ *MergeRequest) {
+			e.projects.onMerge = func() {
+				e.projects.mu.Lock()
+				e.projects.branches[0].SHA = "othermerge"
+				e.projects.mu.Unlock()
+			}
+		}, why: "main moved to othermerge since the change was reviewed against it", merges: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := autoMergeEnv(t)
+			ctx := context.Background()
+			if tt.arrange != nil {
+				tt.arrange(e)
+			}
+			end := tt.end
+			if end == "" {
+				end = domain.AgentRunCompleted
+			}
+			mr := e.openTaskMR(t)
+			rv := e.startAgentReview(t, mr, AgentReviewInput{})
+			e.approve(t, rv, end, func() {
+				if tt.before != nil {
+					tt.before(t, e, mr)
+				}
+			})
+			note := e.settled(t, rv)
+			if stopped, _ := e.workspaces.calls(); len(stopped) != 1 {
+				t.Fatalf("expected the review sandbox stopped, got %v", stopped)
+			}
+			got, _ := e.svc.repo.GetByID(ctx, mr.ID)
+			if got.Status != StatusOpen || got.MergedBy != "" {
+				t.Fatalf("expected the merge request left open, got %+v", got)
+			}
+			if tried := e.mergeCount() != 0; tried != tt.merges {
+				t.Fatalf("expected a merge tried: %v, got %+v", tt.merges, e.projects.merges)
+			}
+			if note.AutoMergeError != tt.why {
+				t.Fatalf("expected the note to say %q, got %q", tt.why, note.AutoMergeError)
+			}
+		})
+	}
+}
+
+// Only a task's merge request merges automatically, and only on a review
+// agent's approval.
+func TestAutoMergeOnlyTakesTasksAndApprovals(t *testing.T) {
+	t.Run("a merge request the user opened", func(t *testing.T) {
+		e := autoMergeEnv(t)
+		e.projects.branches = append(e.projects.branches, agent.RepoRef{Name: "feature", SHA: "f1"})
+		mr, err := e.svc.Create(context.Background(), e.owner, e.pid(), CreateInput{Title: "Feature", SourceBranch: "feature"})
+		if err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		rv := e.startAgentReview(t, mr, AgentReviewInput{Model: "claude-sonnet-5-5"})
+		if strings.Contains(e.runs.started()[0].Message.Text(), "Approving merges") {
+			t.Fatal("the review agent must not be told approving merges a merge request that won't")
+		}
+		e.approve(t, rv, domain.AgentRunCompleted, nil)
+		if got := e.settled(t, rv); got.AutoMergeError != "" || e.mergeCount() != 0 {
+			t.Fatalf("expected no merge and nothing said, got %+v and %q", e.projects.merges, got.AutoMergeError)
+		}
+	})
+	t.Run("a comment verdict", func(t *testing.T) {
+		e := autoMergeEnv(t)
+		mr := e.openTaskMR(t)
+		rv := e.startAgentReview(t, mr, AgentReviewInput{})
+		if result, _ := e.tool(e.owner, rv.WorkspaceID, submitTool, `{"verdict":"comment","body":"Couldn't run the tests."}`); result.IsError {
+			t.Fatalf("submit: %+v", result)
+		}
+		e.runs.finish(rv.RunID, domain.AgentRunCompleted, "")
+		if got := e.settled(t, rv); got.AutoMergeError != "" || e.mergeCount() != 0 {
+			t.Fatalf("expected no merge and nothing said, got %+v and %q", e.projects.merges, got.AutoMergeError)
+		}
+	})
+	// The user's review has no run whose end could merge it, so nothing
+	// is left to wait for once it is recorded.
+	t.Run("the user's approval", func(t *testing.T) {
+		e := autoMergeEnv(t)
+		mr := e.openTaskMR(t)
+		rv, err := e.svc.Review(context.Background(), e.owner, e.pid(), mr.ID, ReviewInput{Verdict: VerdictApprove, Body: "Fine."})
+		if err != nil {
+			t.Fatalf("review: %v", err)
+		}
+		if rv.Finishing() || e.mergeCount() != 0 {
+			t.Fatalf("expected no merge, got %+v", e.projects.merges)
+		}
+	})
+}
+
+// An approval may yet merge the change while its review's run has not
+// ended or devpad is still settling it, and not once that is done.
+func TestAnApprovalIsFinishingUntilItsRunIsSettled(t *testing.T) {
+	e := autoMergeEnv(t)
+	ctx := context.Background()
+	mr := e.openTaskMR(t)
+	rv := e.startAgentReview(t, mr, AgentReviewInput{})
+	finishing := func() bool {
+		t.Helper()
+		d, err := e.svc.Get(ctx, e.owner, e.pid(), mr.ID)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		return d.Reviews[len(d.Reviews)-1].Finishing()
+	}
+	if finishing() {
+		t.Fatal("a pending review is not finishing")
+	}
+	// Submitting takes the review's lock, so the test holds it only after.
+	var unlock func()
+	e.approve(t, rv, domain.AgentRunCompleted, func() {
+		if !finishing() {
+			t.Fatal("expected the approval finishing while its run goes on")
+		}
+		// A blocking thread the user opens keeps the approval from merging,
+		// so the merge request stays open to look at.
+		if err := e.svc.repo.CreateComment(ctx, &Comment{MergeRequestID: mr.ID, Author: AuthorUser, Body: "No.", HeadSHA: "head1", Blocking: true}); err != nil {
+			t.Fatalf("comment: %v", err)
+		}
+		unlock = e.svc.lock("review", rv.ID)
+	})
+	// The run has ended, and settling it waits for the review's lock.
+	if !finishing() {
+		t.Fatal("expected the approval finishing while devpad settles its run")
+	}
+	unlock()
+	if got := e.settled(t, rv); got.AutoMergeError != "a blocking thread is open" {
+		t.Fatalf("expected the refusal recorded, got %q", got.AutoMergeError)
+	}
+	if finishing() {
+		t.Fatal("expected the approval no longer finishing once settled")
+	}
+}
+
+// devpad shutting down while the repo merges doesn't cut the merge short,
+// so the merge request records what the repo did.
+func TestAutoMergeFinishesThroughShutdown(t *testing.T) {
+	e := autoMergeEnv(t)
+	ctx := context.Background()
+	mr := e.openTaskMR(t)
+	rv := e.startAgentReview(t, mr, AgentReviewInput{})
+	e.projects.onMerge = e.svc.rootCancel
+	e.approve(t, rv, domain.AgentRunCompleted, nil)
+	e.settled(t, rv)
+	got, _ := e.svc.repo.GetByID(ctx, mr.ID)
+	if got.Status != StatusMerged || got.MergedBy != MergedByAuto || got.MergeSHA != "mergecommit" {
+		t.Fatalf("unexpected merge request: %+v", got)
+	}
+	e.tasks.mu.Lock()
+	defer e.tasks.mu.Unlock()
+	if len(e.tasks.merged) != 1 {
+		t.Fatalf("expected the task closed as merged, got %v", e.tasks.merged)
+	}
+}
+
+// An approval devpad stopped before settling is settled as it starts
+// again: merged when its run completed, and refused when a restart cut
+// the run short.
+func TestReconcileSettlesApprovals(t *testing.T) {
+	for _, tt := range []struct {
+		name, status, runErr, why string
+	}{
+		{name: "the run completed", status: "completed"},
+		{name: "a restart cut the run short", status: "failed", runErr: domain.AgentRunInterruptedError, why: "devpad restarted before the review agent finished"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := autoMergeEnv(t)
+			ctx := context.Background()
+			mr := e.openTaskMR(t)
+			rv := e.startAgentReview(t, mr, AgentReviewInput{})
+			if result, _ := e.tool(e.owner, rv.WorkspaceID, submitTool, `{"verdict":"approve","body":"Looks good."}`); result.IsError {
+				t.Fatalf("submit: %+v", result)
+			}
+			// The run ends with no one told, as when devpad stops first.
+			e.db.Exec(`UPDATE ai_agent_runs SET status = ?, error = ? WHERE id = ?`, tt.status, tt.runErr, rv.RunID)
+			if got, _ := e.svc.repo.GetReview(ctx, rv.ID); !got.Finishing() {
+				t.Fatal("expected the approval unsettled")
+			}
+
+			if err := e.svc.Reconcile(ctx); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			if got := e.settled(t, rv); got.AutoMergeError != tt.why {
+				t.Fatalf("expected the note to say %q, got %q", tt.why, got.AutoMergeError)
+			}
+			got, _ := e.svc.repo.GetByID(ctx, mr.ID)
+			if merged := got.Status == StatusMerged; merged != (tt.why == "") {
+				t.Fatalf("unexpected merge request: %+v", got)
+			}
+		})
+	}
+}
+
+func TestLookupIsTheOwnersMergeRequestAlone(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	mr := e.openTaskMR(t)
+	got, err := e.svc.Lookup(ctx, e.owner, e.pid(), mr.ID)
+	if err != nil || got.ID != mr.ID || got.HeadSHA != "head1" || got.TargetBranch != mr.TargetBranch || got.Status != StatusOpen {
+		t.Fatalf("lookup: %+v %v", got, err)
+	}
+	if _, err := e.svc.Lookup(ctx, e.stranger, e.pid(), mr.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a stranger's lookup: %v", err)
+	}
+	if _, err := e.svc.Lookup(ctx, e.owner, e.pid()+1, mr.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another project's lookup: %v", err)
+	}
+}
+
+// published is the project workspace publishing branch at sha.
+func published(userID, projectID int64, branch, sha string) project.BranchMove {
+	return project.BranchMove{UserID: userID, ProjectID: projectID, Branch: branch, SHA: sha, Cause: project.MovePublished}
+}
+
+// fastForwarded is a sync fast-forwarding branch from the upstream to sha.
+func fastForwarded(userID, projectID int64, branch, sha string) project.BranchMove {
+	return project.BranchMove{UserID: userID, ProjectID: projectID, Branch: branch, SHA: sha, Cause: project.MoveFastForwarded}
 }

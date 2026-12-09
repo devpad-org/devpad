@@ -26,6 +26,11 @@
   --radius-lg: 8px;
   --radius-xl: 12px;
 
+  /* Floating panels: the corners of a panel on the desk, and the gap between
+     two of them (which is also the resize handle where one can be resized). */
+  --panel-radius: 10px;
+  --panel-gap: 6px;
+
   /* Transitions */
   --transition-fast: 150ms ease;
   --transition-normal: 200ms ease;
@@ -46,7 +51,7 @@ body {
   font-size: 14px;
   line-height: 1.5;
   color: var(--text-primary);
-  background-color: var(--bg-base);
+  background-color: var(--bg-desk);
   font-feature-settings: "ss01", "cv11";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;

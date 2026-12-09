@@ -1,13 +1,22 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { settingsApi, type TOTPSetup } from '@/api/settings'
+import { useToastStore } from '@/stores/toasts'
+
+// The key of the toast that says what setting up, enabling or disabling
+// two-factor authentication did.
+const TOAST_KEY = 'settings-two-factor'
+
+const toasts = useToastStore()
 
 const loading = ref(true)
+const loadError = ref('')
 const enabled = ref(false)
 const setup = ref<TOTPSetup | null>(null)
 const code = ref('')
+// Why the code or the password wasn't accepted, beside the button of the
+// form showing. What an action did otherwise is said in a toast.
 const error = ref('')
-const success = ref('')
 const submitting = ref(false)
 const showDisableConfirm = ref(false)
 const disablePassword = ref('')
@@ -16,7 +25,7 @@ onMounted(async () => {
   try {
     enabled.value = (await settingsApi.getMFAStatus()).totpEnabled
   } catch {
-    error.value = 'Failed to load two-factor authentication status'
+    loadError.value = 'Failed to load two-factor authentication status'
   } finally {
     loading.value = false
   }
@@ -24,7 +33,7 @@ onMounted(async () => {
 
 function clearMessages() {
   error.value = ''
-  success.value = ''
+  toasts.dismissKey(TOAST_KEY)
 }
 
 async function startSetup() {
@@ -33,7 +42,8 @@ async function startSetup() {
   try {
     setup.value = await settingsApi.setupTOTP()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to generate TOTP setup'
+    const reason = e instanceof Error && e.message ? e.message : 'the server did not answer'
+    toasts.show({ tone: 'error', text: `Couldn't start two-factor setup: ${reason}`, key: TOAST_KEY })
   } finally {
     submitting.value = false
   }
@@ -52,7 +62,7 @@ async function enable() {
     enabled.value = true
     setup.value = null
     code.value = ''
-    success.value = 'Two-factor authentication enabled'
+    toasts.show({ tone: 'success', text: 'Two-factor authentication enabled', key: TOAST_KEY })
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to enable TOTP'
   } finally {
@@ -63,6 +73,11 @@ async function enable() {
 function cancelSetup() {
   setup.value = null
   code.value = ''
+  error.value = ''
+}
+
+function closeDisableConfirm() {
+  showDisableConfirm.value = false
   error.value = ''
 }
 
@@ -85,7 +100,7 @@ async function disable() {
     enabled.value = false
     showDisableConfirm.value = false
     disablePassword.value = ''
-    success.value = 'Two-factor authentication disabled'
+    toasts.show({ tone: 'success', text: 'Two-factor authentication disabled', key: TOAST_KEY })
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to disable TOTP'
   } finally {
@@ -108,8 +123,7 @@ async function disable() {
       password when you sign in.
     </p>
 
-    <div v-if="error" class="alert alert-error">{{ error }}</div>
-    <div v-if="success" class="alert alert-success">{{ success }}</div>
+    <div v-if="loadError" class="alert alert-error">{{ loadError }}</div>
 
     <div v-if="loading" class="loading-state">Loading...</div>
 
@@ -132,11 +146,14 @@ async function disable() {
             @keydown.enter.prevent="disable"
           />
         </div>
-        <div class="card-buttons">
-          <button class="btn-secondary" @click="showDisableConfirm = false">Cancel</button>
-          <button class="btn-danger" :disabled="submitting" @click="disable">
-            {{ submitting ? 'Disabling...' : 'Disable 2FA' }}
-          </button>
+        <div class="card-actions">
+          <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+          <div class="card-buttons">
+            <button class="btn-secondary" @click="closeDisableConfirm">Cancel</button>
+            <button class="btn-danger" :disabled="submitting" @click="disable">
+              {{ submitting ? 'Disabling...' : 'Disable 2FA' }}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -154,7 +171,7 @@ async function disable() {
 
         <div class="qr-container">
           <img
-            :src="'https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=' + encodeURIComponent(setup.url)"
+            :src="setup.qrCode"
             alt="TOTP QR code"
             class="qr-code"
           />
@@ -184,11 +201,14 @@ async function disable() {
               maxlength="6"
             />
           </div>
-          <div class="card-buttons">
-            <button type="button" class="btn-secondary" @click="cancelSetup">Cancel</button>
-            <button type="submit" class="btn-primary" :disabled="submitting">
-              {{ submitting ? 'Verifying...' : 'Enable 2FA' }}
-            </button>
+          <div class="card-actions">
+            <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+            <div class="card-buttons">
+              <button type="button" class="btn-secondary" @click="cancelSetup">Cancel</button>
+              <button type="submit" class="btn-primary" :disabled="submitting">
+                {{ submitting ? 'Verifying...' : 'Enable 2FA' }}
+              </button>
+            </div>
           </div>
         </form>
       </div>

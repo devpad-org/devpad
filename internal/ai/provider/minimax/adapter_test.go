@@ -25,7 +25,7 @@ func TestAdapterContract(t *testing.T) {
 		ExpectedProviderID:   "minimax",
 		ExpectedProviderName: "MiniMax",
 		ExpectedProtocol:     aiprovider.ProtocolOpenAIChat,
-		ExpectedModelIDs:     []string{"MiniMax-M3.1-Flash", "MiniMax-M3"},
+		ExpectedModelIDs:     []string{"MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"},
 		Request: aiprovider.StreamRequest{
 			Model: "MiniMax-M3",
 			Turns: []domain.Turn{domain.NewTextTurn(domain.RoleUser, "hello")},
@@ -182,51 +182,55 @@ func TestBuildChatRequest_M3DisabledThinking(t *testing.T) {
 	}
 }
 
-func TestBuildChatRequest_M31FlashUsesReasoningContentAndEffort(t *testing.T) {
-	model, ok := domain.ModelByID(NewAdapter().Models(), "MiniMax-M3.1-Flash")
-	if !ok {
-		t.Fatal("expected MiniMax-M3.1-Flash model")
-	}
-	if model.Thinking.CanDisable {
-		t.Fatal("expected MiniMax M3.1 Flash thinking to be always on")
-	}
+func TestBuildChatRequest_AlwaysReasoningModelsUseReasoningContentAndEffort(t *testing.T) {
+	for _, modelID := range []string{"MiniMax-M4", "MiniMax-M3.1-Flash"} {
+		t.Run(modelID, func(t *testing.T) {
+			model, ok := domain.ModelByID(NewAdapter().Models(), modelID)
+			if !ok {
+				t.Fatalf("expected %s model", modelID)
+			}
+			if model.Thinking.CanDisable {
+				t.Fatalf("expected %s thinking to be always on", modelID)
+			}
 
-	req := aiprovider.StreamRequest{
-		Model: "MiniMax-M3.1-Flash",
-		Turns: []domain.Turn{
-			domain.NewTextTurn(domain.RoleUser, "Check the repo."),
-			{
-				Role: domain.RoleAssistant,
-				Parts: []domain.Part{
-					{Kind: domain.PartThinking, Thinking: &domain.ThinkingPart{Text: "Inspect files first."}},
-					{Kind: domain.PartText, Text: "Looking now."},
+			req := aiprovider.StreamRequest{
+				Model: modelID,
+				Turns: []domain.Turn{
+					domain.NewTextTurn(domain.RoleUser, "Check the repo."),
+					{
+						Role: domain.RoleAssistant,
+						Parts: []domain.Part{
+							{Kind: domain.PartThinking, Thinking: &domain.ThinkingPart{Text: "Inspect files first."}},
+							{Kind: domain.PartText, Text: "Looking now."},
+						},
+					},
+					domain.NewTextTurn(domain.RoleUser, "Thanks."),
 				},
-			},
-			domain.NewTextTurn(domain.RoleUser, "Thanks."),
-		},
-	}
+			}
 
-	body := buildChatRequest(req, model)
+			body := buildChatRequest(req, model)
 
-	if !body.ReasoningSplit {
-		t.Fatal("expected reasoning_split to be enabled for MiniMax M3.1 Flash")
-	}
-	if body.Thinking == nil || body.Thinking.Type != "adaptive" {
-		t.Fatalf("expected adaptive thinking, got %+v", body.Thinking)
-	}
-	if body.ReasoningEffort != "high" {
-		t.Fatalf("expected default reasoning_effort high, got %q", body.ReasoningEffort)
-	}
-	if body.Messages[1].ReasoningContent != "Inspect files first." {
-		t.Fatalf("expected assistant reasoning_content to be preserved, got %q", body.Messages[1].ReasoningContent)
-	}
-	if len(body.Messages[1].ReasoningDetails) != 0 {
-		t.Fatal("expected MiniMax M3.1 Flash to omit reasoning_details")
-	}
+			if !body.ReasoningSplit {
+				t.Fatalf("expected reasoning_split to be enabled for %s", modelID)
+			}
+			if body.Thinking == nil || body.Thinking.Type != "adaptive" {
+				t.Fatalf("expected adaptive thinking, got %+v", body.Thinking)
+			}
+			if body.ReasoningEffort != "high" {
+				t.Fatalf("expected default reasoning_effort high, got %q", body.ReasoningEffort)
+			}
+			if body.Messages[1].ReasoningContent != "Inspect files first." {
+				t.Fatalf("expected assistant reasoning_content to be preserved, got %q", body.Messages[1].ReasoningContent)
+			}
+			if len(body.Messages[1].ReasoningDetails) != 0 {
+				t.Fatalf("expected %s to omit reasoning_details", modelID)
+			}
 
-	req.Thinking = &domain.ThinkingConfig{Effort: "low"}
-	if effort := buildChatRequest(req, model).ReasoningEffort; effort != "low" {
-		t.Fatalf("expected requested reasoning_effort low, got %q", effort)
+			req.Thinking = &domain.ThinkingConfig{Effort: "low"}
+			if effort := buildChatRequest(req, model).ReasoningEffort; effort != "low" {
+				t.Fatalf("expected requested reasoning_effort low, got %q", effort)
+			}
+		})
 	}
 }
 
@@ -439,3 +443,58 @@ func TestReadSSEStream_ReportsUsageOfATruncatedResponse(t *testing.T) {
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+// A tool call MiniMax sends without an id still reaches the run, under an id
+// of devpad's, rather than vanish and end the run as if the model were done.
+func TestReadSSEStream_ToolCallWithoutAnIDIsKept(t *testing.T) {
+	sse := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"write_file","arguments":"{\"path\":\"a.js\"}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+
+	ch := make(chan domain.ProviderEvent, 8)
+	go readSSEStream(io.NopCloser(strings.NewReader(sse)), ch)
+
+	var calls []domain.ToolCall
+	done := false
+	for event := range ch {
+		if event.Err != nil {
+			t.Fatalf("unexpected error: %v", event.Err)
+		}
+		calls = append(calls, event.ToolCalls...)
+		done = done || event.Done
+	}
+	if len(calls) != 1 || calls[0].Function.Name != "write_file" || calls[0].Function.Arguments != `{"path":"a.js"}` {
+		t.Fatalf("expected the write_file call, got %+v", calls)
+	}
+	if !strings.HasPrefix(calls[0].ID, "call_devpad_") {
+		t.Fatalf("expected the call to get an id of devpad's, got %q", calls[0].ID)
+	}
+	if !done {
+		t.Fatal("expected the response to finish")
+	}
+}
+
+// A response that finished to call a tool but holds none devpad can read
+// fails, rather than end the run as if the model were done.
+func TestReadSSEStream_ToolCallsFinishWithoutACallFails(t *testing.T) {
+	sse := `data: {"choices":[{"delta":{"reasoning_content":"Let me write weapons.js."}}]}` + "\n\n" +
+		`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n" +
+		"data: [DONE]\n\n"
+
+	ch := make(chan domain.ProviderEvent, 8)
+	go readSSEStream(io.NopCloser(strings.NewReader(sse)), ch)
+
+	var events []domain.ProviderEvent
+	for event := range ch {
+		events = append(events, event)
+	}
+	last := events[len(events)-1]
+	want := "MiniMax ended its response to call a tool but sent no tool call devpad could read"
+	if last.Err == nil || last.Err.Error() != want {
+		t.Fatalf("expected final error %q, got %+v", want, last)
+	}
+	for _, event := range events {
+		if event.Done {
+			t.Fatalf("a failed response must not report Done, got %+v", event)
+		}
+	}
+}

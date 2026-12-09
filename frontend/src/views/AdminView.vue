@@ -3,6 +3,7 @@ import DocLink from '@/components/DocLink.vue'
 import { ref, onMounted, computed } from 'vue'
 import { useAdminStore } from '@/stores/admin'
 import { useAuthStore } from '@/stores/auth'
+import { useToastStore } from '@/stores/toasts'
 import type { AdminInvite, AdminUser, AdminWorkspace, CreatedInvite } from '@/api/admin'
 import { writeClipboardText } from '@/utils/clipboard'
 import { passwordProblem } from '@/utils/password'
@@ -11,6 +12,21 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 
 const admin = useAdminStore()
 const auth = useAuthStore()
+// What an action here did, or couldn't, is said in a toast; why a dialog's
+// form couldn't be saved stays beside its button, and what couldn't load
+// stays above its table.
+const toasts = useToastStore()
+
+// The keys of the toasts about a user, an invite and a workspace, so each
+// shows only its latest result.
+const userToast = (id: number) => `admin-user-${id}`
+const inviteToast = (id: number) => `admin-invite-${id}`
+const workspaceToast = (id: number) => `admin-workspace-${id}`
+
+// Why an action failed, for a toast that names the action.
+function reason(e: unknown): string {
+  return e instanceof Error && e.message ? e.message : 'the server did not answer'
+}
 
 // Modal state
 const showCreateModal = ref(false)
@@ -118,8 +134,9 @@ async function handleCreate() {
   }
   modalSubmitting.value = true
   try {
-    await admin.createUser(createForm.value)
+    const user = await admin.createUser(createForm.value)
     closeModals()
+    toasts.show({ tone: 'success', text: `Created ${user.username}`, key: userToast(user.id) })
   } catch (e) {
     modalError.value = e instanceof Error ? e.message : 'Failed to create user'
   } finally {
@@ -136,8 +153,9 @@ async function handleEdit() {
   }
   modalSubmitting.value = true
   try {
-    await admin.updateUser(selectedUser.value.id, editForm.value)
+    const user = await admin.updateUser(selectedUser.value.id, editForm.value)
     closeModals()
+    toasts.show({ tone: 'success', text: `Saved ${user.username}`, key: userToast(user.id) })
   } catch (e) {
     modalError.value = e instanceof Error ? e.message : 'Failed to update user'
   } finally {
@@ -157,10 +175,12 @@ async function handleResetPassword() {
     modalError.value = problem
     return
   }
+  const user = selectedUser.value
   modalSubmitting.value = true
   try {
-    await admin.resetPassword(selectedUser.value.id, resetForm.value.password)
+    await admin.resetPassword(user.id, resetForm.value.password)
     closeModals()
+    toasts.show({ tone: 'success', text: `Reset ${user.username}'s password`, key: userToast(user.id) })
   } catch (e) {
     modalError.value = e instanceof Error ? e.message : 'Failed to reset password'
   } finally {
@@ -170,13 +190,20 @@ async function handleResetPassword() {
 
 async function handleDelete() {
   if (!selectedUser.value) return
+  const user = selectedUser.value
   modalSubmitting.value = true
+  toasts.dismissKey(userToast(user.id))
   try {
-    await admin.deleteUser(selectedUser.value.id)
-    closeModals()
+    await admin.deleteUser(user.id)
+    toasts.show({ tone: 'success', text: `Deleted ${user.username}`, key: userToast(user.id) })
   } catch (e) {
-    modalError.value = e instanceof Error ? e.message : 'Failed to delete user'
+    toasts.show({
+      tone: 'error',
+      text: `Couldn't delete ${user.username}: ${reason(e)}`,
+      key: userToast(user.id),
+    })
   } finally {
+    closeModals()
     modalSubmitting.value = false
   }
 }
@@ -191,6 +218,7 @@ function openInvite() {
 
 function closeInviteModal() {
   showInviteModal.value = false
+  toasts.dismissKey('admin-invite-link')
   // Drop the token from memory once the dialog is closed.
   createdInvite.value = null
   inviteError.value = ''
@@ -213,7 +241,7 @@ async function copyInviteLink() {
     await writeClipboardText(inviteLink.value)
     inviteCopied.value = true
   } catch {
-    inviteError.value = 'Could not copy; select the link and copy it yourself'
+    toasts.show({ tone: 'error', text: 'Could not copy; select the link and copy it yourself', key: 'admin-invite-link' })
   }
 }
 
@@ -236,11 +264,20 @@ async function confirmRevoke() {
 
 async function revokeInvite(invite: AdminInvite) {
   revokingInviteId.value = invite.id
-  admin.invitesError = ''
+  toasts.dismissKey(inviteToast(invite.id))
   try {
     await admin.revokeInvite(invite.id)
+    toasts.show({
+      tone: 'success',
+      text: invite.expired ? 'Removed the expired invite' : 'Revoked the invite',
+      key: inviteToast(invite.id),
+    })
   } catch (e) {
-    admin.invitesError = e instanceof Error ? e.message : 'Failed to revoke invite'
+    toasts.show({
+      tone: 'error',
+      text: `Couldn't ${invite.expired ? 'remove' : 'revoke'} the invite: ${reason(e)}`,
+      key: inviteToast(invite.id),
+    })
   } finally {
     revokingInviteId.value = null
   }
@@ -279,13 +316,15 @@ async function handleUpdateLimits() {
     return
   }
 
+  const workspace = selectedWorkspace.value
   limitsSubmitting.value = true
   try {
-    await admin.updateWorkspaceLimits(selectedWorkspace.value.id, {
+    await admin.updateWorkspaceLimits(workspace.id, {
       memoryLimit: Math.round(limitsForm.value.memoryGB * 1024 * 1024 * 1024),
       nanoCpus: Math.round(limitsForm.value.cpuCores * 1_000_000_000),
     })
     closeLimitsModal()
+    toasts.show({ tone: 'success', text: `Saved ${workspace.name}'s limits`, key: workspaceToast(workspace.id) })
   } catch (e) {
     limitsError.value = e instanceof Error ? e.message : 'Failed to update limits'
   } finally {
@@ -433,7 +472,6 @@ function isSelf(user: AdminUser): boolean {
               Make a one-time link someone can use to create their own account, choosing their own username and
               email. Send it to them yourself.
             </p>
-            <div v-if="inviteError" class="alert alert-error">{{ inviteError }}</div>
             <form @submit.prevent="handleCreateInvite">
               <div class="form-field">
                 <label for="invite-valid">Link expires after</label>
@@ -452,6 +490,7 @@ function isSelf(user: AdminUser): boolean {
                 </label>
               </div>
               <div class="modal-actions">
+                <p v-if="inviteError" class="form-error" role="alert">{{ inviteError }}</p>
                 <button type="button" class="btn-secondary" @click="closeInviteModal">Cancel</button>
                 <button type="submit" class="btn-primary" :disabled="inviteSubmitting">
                   {{ inviteSubmitting ? 'Creating...' : 'Create Invite Link' }}
@@ -469,7 +508,6 @@ function isSelf(user: AdminUser): boolean {
               once, until {{ formatDateTime(createdInvite.expiresAt) }}.
               <strong>This is the only time it's shown.</strong>
             </p>
-            <div v-if="inviteError" class="alert alert-error">{{ inviteError }}</div>
             <div class="invite-link-row">
               <input
                 class="invite-link"
@@ -506,7 +544,6 @@ function isSelf(user: AdminUser): boolean {
       <div v-if="showCreateModal" class="modal-overlay" @click.self="closeModals">
         <div class="modal">
           <h2 class="modal-title">Create User</h2>
-          <div v-if="modalError" class="alert alert-error">{{ modalError }}</div>
           <form @submit.prevent="handleCreate">
             <div class="form-field">
               <label for="create-username">Username</label>
@@ -527,6 +564,7 @@ function isSelf(user: AdminUser): boolean {
               </label>
             </div>
             <div class="modal-actions">
+              <p v-if="modalError" class="form-error" role="alert">{{ modalError }}</p>
               <button type="button" class="btn-secondary" @click="closeModals">Cancel</button>
               <button type="submit" class="btn-primary" :disabled="modalSubmitting">
                 {{ modalSubmitting ? 'Creating...' : 'Create User' }}
@@ -542,7 +580,6 @@ function isSelf(user: AdminUser): boolean {
       <div v-if="showEditModal" class="modal-overlay" @click.self="closeModals">
         <div class="modal">
           <h2 class="modal-title">Edit User</h2>
-          <div v-if="modalError" class="alert alert-error">{{ modalError }}</div>
           <form @submit.prevent="handleEdit">
             <div class="form-field">
               <label for="edit-username">Username</label>
@@ -560,6 +597,7 @@ function isSelf(user: AdminUser): boolean {
               <p v-if="isSelf(selectedUser!)" class="field-hint">You cannot change your own admin status</p>
             </div>
             <div class="modal-actions">
+              <p v-if="modalError" class="form-error" role="alert">{{ modalError }}</p>
               <button type="button" class="btn-secondary" @click="closeModals">Cancel</button>
               <button type="submit" class="btn-primary" :disabled="modalSubmitting">
                 {{ modalSubmitting ? 'Saving...' : 'Save Changes' }}
@@ -576,7 +614,6 @@ function isSelf(user: AdminUser): boolean {
         <div class="modal">
           <h2 class="modal-title">Reset Password</h2>
           <p class="modal-subtitle">Set a new password for <strong>{{ selectedUser?.username }}</strong></p>
-          <div v-if="modalError" class="alert alert-error">{{ modalError }}</div>
           <form @submit.prevent="handleResetPassword">
             <div class="form-field">
               <label for="reset-password">New Password</label>
@@ -587,6 +624,7 @@ function isSelf(user: AdminUser): boolean {
               <input id="reset-confirm" v-model="resetForm.confirmPassword" type="password" required placeholder="Repeat password" />
             </div>
             <div class="modal-actions">
+              <p v-if="modalError" class="form-error" role="alert">{{ modalError }}</p>
               <button type="button" class="btn-secondary" @click="closeModals">Cancel</button>
               <button type="submit" class="btn-primary" :disabled="modalSubmitting">
                 {{ modalSubmitting ? 'Resetting...' : 'Reset Password' }}
@@ -606,7 +644,6 @@ function isSelf(user: AdminUser): boolean {
             Are you sure you want to delete <strong>{{ selectedUser?.username }}</strong>?
             This action cannot be undone. All of their workspaces will also be deleted.
           </p>
-          <div v-if="modalError" class="alert alert-error">{{ modalError }}</div>
           <div class="modal-actions">
             <button type="button" class="btn-secondary" @click="closeModals">Cancel</button>
             <button class="btn-delete" :disabled="modalSubmitting" @click="handleDelete">
@@ -669,7 +706,6 @@ function isSelf(user: AdminUser): boolean {
         <div class="modal">
           <h2 class="modal-title">Resource Limits</h2>
           <p class="modal-subtitle">Configure limits for <strong>{{ selectedWorkspace?.name }}</strong></p>
-          <div v-if="limitsError" class="alert alert-error">{{ limitsError }}</div>
           <form @submit.prevent="handleUpdateLimits">
             <div class="form-field">
               <label for="limit-memory">Memory (GB)</label>
@@ -697,6 +733,7 @@ function isSelf(user: AdminUser): boolean {
               Changes apply immediately to running containers.
             </p>
             <div class="modal-actions">
+              <p v-if="limitsError" class="form-error" role="alert">{{ limitsError }}</p>
               <button type="button" class="btn-secondary" @click="closeLimitsModal">Cancel</button>
               <button type="submit" class="btn-primary" :disabled="limitsSubmitting">
                 {{ limitsSubmitting ? 'Saving...' : 'Save Limits' }}
@@ -1040,9 +1077,22 @@ function isSelf(user: AdminUser): boolean {
 
 .modal-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-5);
+}
+
+/* Why a dialog's form couldn't be saved, left of its buttons, so they stay
+   where they were. */
+.form-error {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--error);
+  overflow-wrap: anywhere;
 }
 
 .btn-primary {

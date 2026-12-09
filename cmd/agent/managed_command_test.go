@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -101,7 +104,7 @@ func waitForCommandStatus(t *testing.T, manager *commandSessionManager, commandI
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		status, err := manager.Status(commandID)
+		status, err := manager.Wait(context.Background(), commandID, 0)
 		if err != nil {
 			t.Fatalf("command status: %v", err)
 		}
@@ -114,7 +117,7 @@ func waitForCommandStatus(t *testing.T, manager *commandSessionManager, commandI
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	status, err := manager.Status(commandID)
+	status, err := manager.Wait(context.Background(), commandID, 0)
 	if err != nil {
 		t.Fatalf("command status: %v", err)
 	}
@@ -159,5 +162,226 @@ func TestCommandSessionManagerRejectsTooManyRunningCommands(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), errTooManyCommandSessions.Error()) {
 		t.Fatalf("expected too many sessions error, got %v", err)
+	}
+}
+
+func TestCommandSessionManagerCountsForegroundCommandsApart(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 1, time.Minute)
+	manager.maxForeground = 1
+
+	background, err := manager.Start(`while true; do sleep 1; done`, t.TempDir())
+	if err != nil {
+		t.Fatalf("start background command: %v", err)
+	}
+	defer manager.Stop(context.Background(), background.CommandID)
+
+	// A full set of long-running commands leaves room for one waited on.
+	foreground, err := manager.StartForeground(`while true; do sleep 1; done`, t.TempDir(), time.Minute)
+	if err != nil {
+		t.Fatalf("start foreground command beside a background one: %v", err)
+	}
+	defer manager.Stop(context.Background(), foreground.CommandID)
+
+	if _, err := manager.StartForeground(`true`, t.TempDir(), time.Minute); !errors.Is(err, errTooManyCommandSessions) {
+		t.Fatalf("second foreground command: got %v, want %v", err, errTooManyCommandSessions)
+	}
+	if _, err := manager.Start(`true`, t.TempDir()); !errors.Is(err, errTooManyCommandSessions) {
+		t.Fatalf("second background command: got %v, want %v", err, errTooManyCommandSessions)
+	}
+}
+
+func TestCommandSessionManagerFinishesAForegroundCommandWhoseOutputStaysOpen(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+	manager.maxForeground = 1
+
+	// The sleep it leaves running holds its output open, as a daemon can.
+	session, err := manager.StartForeground(`printf "started"; sleep 30 &`, t.TempDir(), time.Minute)
+	if err != nil {
+		t.Fatalf("start command: %v", err)
+	}
+	running, err := manager.get(session.CommandID)
+	if err != nil {
+		t.Fatalf("get command: %v", err)
+	}
+	t.Cleanup(func() { _ = signalProcessGroup(running.pid, syscall.SIGKILL) })
+
+	status, err := manager.Wait(context.Background(), session.CommandID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("wait for command: %v", err)
+	}
+	if status.Status != "exited" || status.ExitCode == nil || *status.ExitCode != 0 || status.Error != "" {
+		t.Fatalf("expected the command to exit 0 once its shell did, got %+v", status)
+	}
+	output, err := manager.ReadOutput(context.Background(), session.CommandID, 0, 1024, 0)
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	if output.Output != "started" {
+		t.Fatalf("expected the output from before it exited, got %q", output.Output)
+	}
+	// Its place among the foreground commands is free again.
+	next, err := manager.StartForeground(`true`, t.TempDir(), time.Minute)
+	if err != nil {
+		t.Fatalf("start the next foreground command: %v", err)
+	}
+	waitForCommandStatus(t, manager, next.CommandID, "exited")
+}
+
+func TestCommandSessionManagerWaitReturnsOnceTheCommandFinishes(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+
+	session, err := manager.Start(`sleep 0.1; exit 3`, t.TempDir())
+	if err != nil {
+		t.Fatalf("start command: %v", err)
+	}
+
+	began := time.Now()
+	status, err := manager.Wait(context.Background(), session.CommandID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("wait for command: %v", err)
+	}
+	if status.Status != "exited" || status.ExitCode == nil || *status.ExitCode != 3 {
+		t.Fatalf("expected exit code 3, got %+v", status)
+	}
+	if waited := time.Since(began); waited > 5*time.Second {
+		t.Fatalf("wait went on for %s after the command finished", waited)
+	}
+}
+
+func TestCommandSessionManagerWaitReturnsAtItsDeadline(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+
+	session, err := manager.Start(`while true; do sleep 1; done`, t.TempDir())
+	if err != nil {
+		t.Fatalf("start command: %v", err)
+	}
+	defer manager.Stop(context.Background(), session.CommandID)
+
+	status, err := manager.Wait(context.Background(), session.CommandID, 50*time.Millisecond)
+	if err != nil {
+		t.Fatalf("wait for command: %v", err)
+	}
+	if status.Status != "running" {
+		t.Fatalf("expected the command still running, got %+v", status)
+	}
+}
+
+func TestCommandSessionManagerKeepsTheNewestFinishedCommands(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+
+	var ids []string
+	for range maxFinishedCommandSessions + 2 {
+		session, err := manager.Start(`true`, t.TempDir())
+		if err != nil {
+			t.Fatalf("start command: %v", err)
+		}
+		if _, err := manager.Wait(context.Background(), session.CommandID, 10*time.Second); err != nil {
+			t.Fatalf("wait for command: %v", err)
+		}
+		ids = append(ids, session.CommandID)
+	}
+	// The last start pruned the commands before it down to the most kept.
+	if _, err := manager.Start(`true`, t.TempDir()); err != nil {
+		t.Fatalf("start command: %v", err)
+	}
+
+	for i, id := range ids {
+		_, err := manager.Wait(context.Background(), id, 0)
+		if gone := errors.Is(err, errCommandSessionNotFound); gone != (i < 2) {
+			t.Fatalf("command %d: gone=%t (err %v), want gone only for the two oldest", i, gone, err)
+		}
+	}
+}
+
+func TestCommandSessionManagerKeepsFinishedCommandsOfEachKindApart(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+
+	server, err := manager.Start(`printf crashed; exit 1`, t.TempDir())
+	if err != nil {
+		t.Fatalf("start command: %v", err)
+	}
+	if _, err := manager.Wait(context.Background(), server.CommandID, 10*time.Second); err != nil {
+		t.Fatalf("wait for command: %v", err)
+	}
+	// Many more commands waited on finish after it, and each start prunes.
+	for range maxFinishedCommandSessions + 2 {
+		session, err := manager.StartForeground(`true`, t.TempDir(), time.Minute)
+		if err != nil {
+			t.Fatalf("start foreground command: %v", err)
+		}
+		if _, err := manager.Wait(context.Background(), session.CommandID, 10*time.Second); err != nil {
+			t.Fatalf("wait for command: %v", err)
+		}
+	}
+	if _, err := manager.StartForeground(`true`, t.TempDir(), time.Minute); err != nil {
+		t.Fatalf("start foreground command: %v", err)
+	}
+
+	output, err := manager.ReadOutput(context.Background(), server.CommandID, 0, 1024, 0)
+	if err != nil || output.Output != "crashed" {
+		t.Fatalf("expected the long-running command's output kept, got %+v %v", output, err)
+	}
+}
+
+func TestCommandSessionManagerStopsAForegroundCommandAtItsTimeout(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+
+	session, err := manager.StartForeground(`while true; do sleep 1; done`, t.TempDir(), 100*time.Millisecond)
+	if err != nil {
+		t.Fatalf("start command: %v", err)
+	}
+	if session.StopsAt == "" {
+		t.Fatal("expected the start to say when the command is stopped")
+	}
+	status, err := manager.Wait(context.Background(), session.CommandID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("wait for command: %v", err)
+	}
+	if status.Status != "stopped" {
+		t.Fatalf("expected the command stopped at its timeout, got %+v", status)
+	}
+}
+
+func TestCommandSessionManagerBoundsAForegroundCommandsTimeout(t *testing.T) {
+	requireCommandShell(t)
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+
+	for _, timeout := range []time.Duration{0, -time.Second, 2 * maxForegroundCommandRuntime} {
+		began := time.Now().UTC()
+		session, err := manager.StartForeground(`true`, t.TempDir(), timeout)
+		if err != nil {
+			t.Fatalf("start command: %v", err)
+		}
+		stopsAt, err := time.Parse(time.RFC3339Nano, session.StopsAt)
+		if err != nil {
+			t.Fatalf("timeout %s: stops_at %q: %v", timeout, session.StopsAt, err)
+		}
+		if got := stopsAt.Sub(began); got < maxForegroundCommandRuntime-time.Minute || got > maxForegroundCommandRuntime+time.Minute {
+			t.Fatalf("timeout %s: stops after %s, want %s", timeout, got, maxForegroundCommandRuntime)
+		}
+	}
+	// A long-running command has no timeout.
+	session, err := manager.Start(`true`, t.TempDir())
+	if err != nil {
+		t.Fatalf("start command: %v", err)
+	}
+	if session.StopsAt != "" {
+		t.Fatalf("expected no stop time for a long-running command, got %q", session.StopsAt)
+	}
+}
+
+func TestCommandSessionManagerRefusesAMissingWorkingDirectory(t *testing.T) {
+	manager := newCommandSessionManager(64*1024, 4, time.Minute)
+
+	_, err := manager.Start(`true`, filepath.Join(t.TempDir(), "missing"))
+	if !errors.Is(err, errNoWorkingDirectory) {
+		t.Fatalf("expected a missing working directory refused, got %v", err)
 	}
 }

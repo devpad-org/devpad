@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -15,35 +14,20 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
 
+// gitTimeout is how long git gets to read the repo for a request. A git
+// action gets as long as it takes (git_job.go).
 const gitTimeout = 30 * time.Second
-const gitNetworkTimeout = 5 * time.Minute
+
 const maxGitRequestBody = 1 << 20 // 1 MB
 const gitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o NumberOfPasswordPrompts=0 -o ConnectTimeout=15"
 
 var sshHostAuthenticityRE = regexp.MustCompile(`(?is)The authenticity of host '([^']+)' can't be established\.\s*([A-Za-z0-9_-]+) key fingerprint is ([^\s.]+)`)
 
-// gitActionTimeout returns the context timeout appropriate for a given action.
-// Network-heavy actions (clone, push, pull) get a longer timeout.
-var longRunningActions = map[string]bool{
-	"clone":         true,
-	"push":          true,
-	"pull":          true,
-	"fetch":         true,
-	"delete-branch": true,
-}
-
-func gitActionTimeout(action string) time.Duration {
-	if longRunningActions[action] {
-		return gitNetworkTimeout
-	}
-	return gitTimeout
-}
-
-// validateGitRef rejects branch/remote names that could be interpreted as flags.
 func validateGitRef(name, field string) error {
 	if strings.HasPrefix(name, "-") {
 		return fmt.Errorf("%s must not start with '-'", field)
@@ -106,6 +90,42 @@ type gitStatusEntry struct {
 	StatusCode string `json:"statusCode"`
 	Status     string `json:"status"`
 	Staged     bool   `json:"staged"`
+	// submodule is set for a change to a submodule that isn't staged, which
+	// git leaves out of account when asked to start or go on with a rebase.
+	submodule bool
+}
+
+// statusBranch is the checked-out branch as status names it: "HEAD" while
+// HEAD is detached, and empty before the first commit.
+func statusBranch(ctx context.Context) string {
+	out, err := gitOutput(ctx, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// checkedOutBranch is the branch an action started for one (onBranch) is
+// compared with: as status names it, and before the first commit, where
+// status names none, the branch HEAD is to make it on.
+func checkedOutBranch(ctx context.Context) string {
+	if branch := statusBranch(ctx); branch != "" {
+		return branch
+	}
+	out, err := gitOutput(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// headCommit is HEAD's commit, empty before the first commit.
+func headCommit(ctx context.Context) string {
+	out, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }
 
 func handleGitStatus(w http.ResponseWriter, r *http.Request) {
@@ -121,15 +141,15 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 			"ahead":   0,
 			"behind":  0,
 			"remotes": []string{},
+			// Listed here too, as below: a status with none is an agent
+			// from before jobs, on which devpad runs no action, and
+			// Initialize and Clone are actions.
+			"jobs": gitJobs.runningJobs(),
 		})
 		return
 	}
 
-	// Current branch
-	branch := ""
-	if out, err := gitOutput(ctx, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
-		branch = strings.TrimSpace(out)
-	}
+	branch := statusBranch(ctx)
 
 	// Ahead/behind
 	ahead, behind := 0, 0
@@ -156,16 +176,367 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 		userEmail = strings.TrimSpace(out)
 	}
 
+	op := gitOperationInProgress(ctx)
+	busy := currentGitBusy()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"isRepo":    true,
-		"branch":    branch,
+		"isRepo": true,
+		"branch": branch,
+		// HEAD's commit, which an action the user agreed to for HEAD as it
+		// was names (expectedHead).
+		"head":      headCommit(ctx),
 		"files":     files,
 		"ahead":     ahead,
 		"behind":    behind,
 		"remotes":   remotes,
 		"userName":  userName,
 		"userEmail": userEmail,
+		"operation": op,
+		"blocked":   statusBlocked(repoStateOf(op, files), busy),
+		"busy":      busy,
+		// The actions running as jobs, which an agent from before jobs
+		// doesn't list: devpad runs no action on one that doesn't.
+		"jobs": gitJobs.runningJobs(),
 	})
+}
+
+// gitOperation is a rebase, merge, cherry-pick or revert that has stopped
+// part-way, usually on a conflict, for the user to finish or abort.
+type gitOperation struct {
+	// Kind is "rebase", "merge", "cherry-pick" or "revert".
+	Kind string `json:"kind"`
+	// Branch is the branch being rebased, since HEAD is detached meanwhile.
+	Branch string `json:"branch,omitempty"`
+	// Step is the commit a rebase stopped at, counting from 1, of Total.
+	Step  int `json:"step,omitempty"`
+	Total int `json:"total,omitempty"`
+	// Paused is set when a rebase waits with no commit half-applied: at an
+	// edit or break step of an interactive one, after an exec that failed,
+	// before a commit it couldn't start on or was stopped part-way through,
+	// or once the one it stopped at has been committed by hand. Git's skip
+	// would leave no commit out.
+	Paused bool `json:"paused,omitempty"`
+	// CommitFirst is set when git won't commit what's staged as a rebase
+	// goes on, and refuses to go on until it has been committed: at a break
+	// or a failed exec, or where Continue would amend a commit that HEAD has
+	// moved on from, or in the middle of a merge or cherry-pick.
+	CommitFirst bool `json:"commitFirst,omitempty"`
+	// Replays is set when a rebase paused before a step it will begin again
+	// on Continue: one git couldn't start on, or one it was stopped part-way
+	// through (stoppedStep). Changes to tracked files may be what git had
+	// written for that step, which it writes again.
+	Replays bool `json:"replays,omitempty"`
+	// NotBegun is set when a rebase was stopped before its first step, part
+	// way through checking out the commit it rebases onto, with HEAD still
+	// where it was: what the checkout wrote shows as changes, and Continue
+	// would replay the branch's commits onto the branch itself. Only Abort
+	// puts the branch and its files back.
+	NotBegun bool `json:"notBegun,omitempty"`
+	// apply is set for a rebase on git's apply backend, which goes on only
+	// by committing what's staged.
+	apply bool
+}
+
+// gitOperationInProgress reads the state git keeps while a rebase, merge,
+// cherry-pick or revert is under way, or returns nil when there is none.
+// Devpad starts only rebases and merges, but any of them can be started in
+// a terminal, and a rebase counts interactive or not; git am, which shares
+// the apply backend's directory, does not. A rebase is read first: an
+// interactive one can leave CHERRY_PICK_HEAD behind as it picks.
+func gitOperationInProgress(ctx context.Context) *gitOperation {
+	out, err := gitOutput(ctx, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return nil
+	}
+	gitDir := strings.TrimSpace(out)
+	for _, backend := range []struct{ dir, step, total string }{
+		{"rebase-merge", "msgnum", "end"},
+		{"rebase-apply", "next", "last"},
+	} {
+		dir := filepath.Join(gitDir, backend.dir)
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, "applying")); err == nil {
+			continue
+		}
+		op := &gitOperation{
+			Kind:  "rebase",
+			Step:  readGitStateInt(filepath.Join(dir, backend.step)),
+			Total: readGitStateInt(filepath.Join(dir, backend.total)),
+		}
+		if backend.dir == "rebase-merge" {
+			rebaseStop(ctx, gitDir, dir, op)
+		} else {
+			op.apply = true
+			op.Paused = headMovedInApply(ctx, dir)
+		}
+		if head, err := os.ReadFile(filepath.Join(dir, "head-name")); err == nil {
+			op.Branch = strings.TrimPrefix(strings.TrimSpace(string(head)), "refs/heads/")
+			if op.Branch == "detached HEAD" {
+				op.Branch = ""
+			}
+		}
+		return op
+	}
+	for _, stopped := range []struct{ ref, kind string }{
+		{"MERGE_HEAD", "merge"},
+		{"CHERRY_PICK_HEAD", "cherry-pick"},
+		{"REVERT_HEAD", "revert"},
+	} {
+		if gitExec(ctx, "rev-parse", "--quiet", "--verify", stopped.ref) == nil {
+			return &gitOperation{Kind: stopped.kind}
+		}
+	}
+	if kind := sequencerKind(filepath.Join(gitDir, "sequencer", "todo")); kind != "" {
+		return &gitOperation{Kind: kind}
+	}
+	return nil
+}
+
+// rebaseStop reads how the rebase whose state dir holds has stopped into
+// op's Paused, CommitFirst, Replays and NotBegun.
+//
+// Git writes the todo list, then checks out the commit the rebase is onto,
+// moving HEAD there once the files and the index are written, then moves
+// each step to done as it begins it. Git stopped during that checkout, as by
+// a signal while a filter such as Git LFS's runs, leaves no done and HEAD
+// where it was: only abort puts that right (NotBegun). Once HEAD is at onto,
+// Continue begins the first step, as after a break.
+//
+// Git keeps the message of the step it stopped at in message, and needs it
+// to commit what's staged. A break, a failed exec, a step it couldn't start
+// on, such as one an untracked file is in the way of, and one it was stopped
+// part-way through (stoppedStep) have none, and Continue begins only the last
+// two again. From when a step starts to change the index until it is
+// committed, by git or by hand, its message is in MERGE_MSG too, whether or
+// not it conflicts: only what is half-applied has both. At an edit the commit
+// is already made, and amend names it, for Continue to add to while HEAD is
+// still there; a fixup that conflicts leaves amend too, with the fixups it is
+// one of.
+func rebaseStop(ctx context.Context, gitDir, dir string, op *gitOperation) {
+	exists := func(path ...string) bool {
+		_, err := os.Stat(filepath.Join(path...))
+		return err == nil
+	}
+	if !exists(dir, "message") {
+		op.Paused = true
+		if !exists(dir, "done") && !headAtOnto(ctx, dir) {
+			op.NotBegun = true
+			return
+		}
+		op.CommitFirst = true
+		step, _, err := stoppedStep(ctx, dir)
+		op.Replays = err == nil && step != ""
+		return
+	}
+	op.Paused = !exists(gitDir, "MERGE_MSG")
+	if amend, err := os.ReadFile(filepath.Join(dir, "amend")); err == nil {
+		if !exists(dir, "current-fixups") {
+			op.Paused = true
+		}
+		head, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
+		op.CommitFirst = err == nil && strings.TrimSpace(head) != strings.TrimSpace(string(amend)) ||
+			exists(gitDir, "MERGE_HEAD") ||
+			gitExec(ctx, "rev-parse", "--verify", "--quiet", "CHERRY_PICK_HEAD") == nil
+	}
+}
+
+// headAtOnto reports whether HEAD is at the commit that the rebase on the
+// merge backend whose state dir holds rebases onto, as it is once the
+// rebase's checkout of that commit has finished. Where either can't be read,
+// it reports false, which leaves the rebase only to abort.
+func headAtOnto(ctx context.Context, dir string) bool {
+	onto, err := os.ReadFile(filepath.Join(dir, "onto"))
+	if err != nil {
+		return false
+	}
+	head, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
+	return err == nil && strings.TrimSpace(head) == strings.TrimSpace(string(onto))
+}
+
+// headMovedInApply reports whether HEAD has moved since the rebase on the
+// apply backend whose state dir holds started on the commit it stopped at:
+// the user has committed it by hand. Git notes HEAD in abort-safety before
+// each commit. This backend runs no interactive steps to pause at, so until
+// HEAD moves, skipping leaves that commit out, whether or not git could
+// start on it.
+func headMovedInApply(ctx context.Context, dir string) bool {
+	before, err := os.ReadFile(filepath.Join(dir, "abort-safety"))
+	if err != nil {
+		return false
+	}
+	head, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
+	return err == nil && strings.TrimSpace(head) != strings.TrimSpace(string(before))
+}
+
+// rescheduledSteps are the steps of a rebase that git puts back at the head
+// of its todo list when it can't start one, as where an untracked file is in
+// a commit's way: those that replay a commit, or move HEAD or a ref. Git
+// doesn't run an exec that failed again unless told to, and a break has
+// nothing to do again.
+var rescheduledSteps = map[string]bool{
+	"pick": true, "p": true,
+	"reword": true, "r": true,
+	"edit": true, "e": true,
+	"fixup": true, "f": true,
+	"squash": true, "s": true,
+	"merge": true, "m": true,
+	"reset": true, "t": true,
+	"label": true, "l": true,
+	"update-ref": true, "u": true,
+}
+
+// stoppedStep reads the step that the rebase on the merge backend whose
+// state dir holds will begin again on Continue, having been stopped
+// part-way through it or been unable to start on it, or returns "" where
+// there's none. back reports that the step is at the head of the todo list
+// already, as git puts back a step it couldn't start on, and
+// rescheduleStoppedStep one it was stopped part-way through; otherwise
+// devpad's Continue puts it back first.
+//
+// Git moves each step to done as it begins it. Where it stops at one, it
+// leaves the step's message, as at a conflict or an edit, or puts it back,
+// and a break or an exec has nothing more to do. Git stopped by a signal, as
+// where the user stops the action's job or the workspace stops, or as ctrl-C
+// does in a terminal, leaves the step done with no message, and
+// git's own Continue goes on to the next one, leaving out the commit it was
+// replaying. Git removes REBASE_HEAD as it begins each step, and names in it
+// the commit of a step it stops at or puts back, as rescheduleStoppedStep
+// does too: where it names one, a step not at the head of the todo list has
+// been dropped from it since.
+func stoppedStep(ctx context.Context, dir string) (step string, back bool, err error) {
+	if _, err := os.Stat(filepath.Join(dir, "message")); err == nil {
+		return "", false, nil
+	}
+	done, err := os.ReadFile(filepath.Join(dir, "done"))
+	if err != nil {
+		// No rebase on the merge backend, or none that has begun a step.
+		return "", false, nil
+	}
+	lines := strings.Split(strings.TrimRight(string(done), "\n"), "\n")
+	step = lines[len(lines)-1]
+	if fields := strings.Fields(step); len(fields) == 0 || !rescheduledSteps[fields[0]] {
+		return "", false, nil
+	}
+	todo, err := os.ReadFile(filepath.Join(dir, "git-rebase-todo"))
+	if err != nil {
+		return "", false, fmt.Errorf("reading the rebase's todo list: %w", err)
+	}
+	if next, _, _ := strings.Cut(string(todo), "\n"); strings.TrimSpace(next) == strings.TrimSpace(step) {
+		return step, true, nil
+	}
+	var exitErr *exec.ExitError
+	switch err := gitExec(ctx, "rev-parse", "--verify", "--quiet", "REBASE_HEAD"); {
+	case err == nil:
+		return "", false, nil
+	case !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || ctx.Err() != nil:
+		return "", false, fmt.Errorf("reading REBASE_HEAD: %w", err)
+	}
+	return step, false, nil
+}
+
+// rescheduleStoppedStep puts the step that a rebase in the workspace repo
+// was stopped part-way through back at the head of its todo list, as git
+// does with a step it couldn't start on, and names its commit in
+// REBASE_HEAD, as git does too, so that Continue replays it, git's as well
+// as devpad's, and it is put back only once (stoppedStep). A commit git had
+// made before it was stopped, as in its post-commit hook, is replayed on
+// itself, which leaves nothing out: a rebase drops it as already applied, and
+// an interactive one stops at it as empty. Git mustn't be running in the repo.
+func rescheduleStoppedStep(ctx context.Context) error {
+	out, err := gitOutput(ctx, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		// No repo has no rebase.
+		return nil
+	}
+	dir := filepath.Join(strings.TrimSpace(out), "rebase-merge")
+	step, back, err := stoppedStep(ctx, dir)
+	if err != nil || step == "" || back {
+		return err
+	}
+
+	todoPath := filepath.Join(dir, "git-rebase-todo")
+	todo, err := os.ReadFile(todoPath)
+	if err != nil {
+		return fmt.Errorf("reading the rebase's todo list: %w", err)
+	}
+	info, err := os.Stat(todoPath)
+	if err != nil {
+		return fmt.Errorf("reading the rebase's todo list: %w", err)
+	}
+	// Written beside it and renamed over it, as git writes it, so that it is
+	// never read half written.
+	next := todoPath + ".devpad"
+	if err := os.WriteFile(next, append([]byte(step+"\n"), todo...), info.Mode().Perm()); err != nil {
+		return fmt.Errorf("putting %q back in the rebase's todo list: %w", step, err)
+	}
+	if err := os.Rename(next, todoPath); err != nil {
+		_ = os.Remove(next)
+		return fmt.Errorf("putting %q back in the rebase's todo list: %w", step, err)
+	}
+	// Named once the step is back, which is enough by itself to leave it be.
+	if commit := stepCommit(strings.Fields(step)); commit != "" {
+		if err := gitExec(ctx, "update-ref", "REBASE_HEAD", commit); err != nil {
+			return fmt.Errorf("naming %s in REBASE_HEAD: %w", commit, err)
+		}
+	}
+	return nil
+}
+
+// stepCommit is the commit that a step of a rebase's todo list, split into
+// fields, replays, or "" where it names none, or none as git writes one: a
+// commit ID in hex, which update-ref can't take for an option. A fixup may
+// have -C or -c before it, and a merge names one only after them.
+func stepCommit(fields []string) string {
+	args := fields[1:]
+	switch fields[0] {
+	case "fixup", "f", "merge", "m":
+		if len(args) > 0 && (args[0] == "-C" || args[0] == "-c") {
+			args = args[1:]
+		} else if fields[0] == "merge" || fields[0] == "m" {
+			// A merge commit made anew, from no other.
+			return ""
+		}
+	case "reset", "t", "label", "l", "update-ref", "u":
+		return ""
+	}
+	if len(args) == 0 || validateGitCommitHash(args[0]) != nil {
+		return ""
+	}
+	return args[0]
+}
+
+// sequencerKind reads what a cherry-pick or revert of several commits still
+// has to do, which outlasts CHERRY_PICK_HEAD or REVERT_HEAD: once the
+// commit it stopped at is committed, git cherry-pick --continue goes on to
+// the rest. It returns "" when there is no such list, as git status does
+// for one whose first line is neither a pick nor a revert.
+func sequencerKind(todo string) string {
+	b, err := os.ReadFile(todo)
+	if err != nil {
+		return ""
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	command, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+	switch command {
+	case "pick", "p":
+		return "cherry-pick"
+	case "revert":
+		return "revert"
+	}
+	return ""
+}
+
+func readGitStateInt(path string) int {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 func handleGitLog(w http.ResponseWriter, r *http.Request) {
@@ -343,6 +714,16 @@ func parseGitCommitFilesOutput(out string) []gitCommitFileEntry {
 }
 
 func gitWorkingFileDiff(ctx context.Context, path string, staged bool) (*gitFileDiffEntry, error) {
+	if !staged {
+		stages, err := gitConflictStages(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		if len(stages) > 0 {
+			return gitConflictedFileDiff(ctx, path, stages)
+		}
+	}
+
 	info, err := gitWorkingFileDiffInfo(ctx, path, staged)
 	if err != nil {
 		return nil, err
@@ -400,6 +781,68 @@ func gitWorkingFileDiff(ctx context.Context, path string, staged bool) (*gitFile
 		diff.NewContent = newContent
 	}
 
+	return diff, nil
+}
+
+// The versions of a conflicted file the index keeps until it is resolved:
+// the one both sides started from, HEAD's, and the one being merged in or
+// replayed. A side that lacks the file has none.
+const (
+	conflictStageBase = "1"
+	conflictStageOurs = "2"
+)
+
+// gitConflictStages returns the blob of each of path's conflict stages,
+// none when it isn't conflicted.
+func gitConflictStages(ctx context.Context, path string) (map[string]string, error) {
+	out, err := gitCommand(ctx, "--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", path).Output()
+	if err != nil {
+		return nil, fmt.Errorf("reading conflict stages: %w", err)
+	}
+	stages := map[string]string{}
+	for _, entry := range strings.Split(string(out), "\x00") {
+		// Each entry is "<mode> <blob> <stage>\t<path>".
+		meta, name, ok := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		// A directory's path lists the files beneath it too.
+		if !ok || name != path || len(fields) != 3 {
+			continue
+		}
+		stages[fields[2]] = fields[1]
+	}
+	return stages, nil
+}
+
+// gitConflictedFileDiff compares HEAD's version of a conflicted file with
+// the work tree's, markers and all. Either may be missing, when a side
+// deleted or renamed the file; with neither, the version both sides started
+// from shows what was removed.
+func gitConflictedFileDiff(ctx context.Context, path string, stages map[string]string) (*gitFileDiffEntry, error) {
+	diff := &gitFileDiffEntry{
+		Path:        path,
+		Status:      "conflicted",
+		OldFileName: path,
+		NewFileName: path,
+	}
+
+	newContent, err := readWorkspaceFile(path)
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		return nil, fmt.Errorf("reading working file content: %w", err)
+	}
+	diff.NewContent = newContent
+
+	old := stages[conflictStageOurs]
+	if old == "" && missing {
+		old = stages[conflictStageBase]
+	}
+	if old != "" {
+		content, err := gitCommand(ctx, "cat-file", "blob", old).Output()
+		if err != nil {
+			return nil, fmt.Errorf("reading conflicted file content: %w", err)
+		}
+		diff.OldContent = string(content)
+	}
 	return diff, nil
 }
 
@@ -922,6 +1365,34 @@ type gitActionRequest struct {
 	Host        string   `json:"host"`
 	KeyType     string   `json:"keyType"`
 	Fingerprint string   `json:"fingerprint"`
+	// Force stages conflicted files that still hold conflict markers,
+	// once the user has confirmed it.
+	Force bool `json:"force"`
+	// OnBranch is the branch the action was started for, as status names
+	// it: the action is refused once another is checked out. One without it
+	// acts on whatever is checked out.
+	OnBranch string `json:"onBranch"`
+	// ExpectedHead, when set, is the commit HEAD must be at, as status
+	// gives it, empty for none yet: the action is refused (head_moved) once
+	// HEAD has moved. It is for what the user agreed to for HEAD as it was,
+	// such as a rebase confirmed to rewrite published commits, or a hand
+	// off's steps; most actions act on the branch as it is.
+	ExpectedHead *string `json:"expectedHead"`
+	// KeepPublished refuses a rebase that would rewrite commits the
+	// project's copy of the branch, devpad/<branch>, already has, until the
+	// user has confirmed it.
+	KeepPublished bool `json:"keepPublished"`
+
+	// unmerged are the conflicted paths Stage all and Unstage all leave
+	// out, filled in from the repo's state, never from the request.
+	unmerged []string
+	// job is the job running the action.
+	job string
+	// bundle and checkout are a switch to a project branch's: the bundle of
+	// the branch devpad sent, and what the switch brought in, filled in as
+	// it goes.
+	bundle   string
+	checkout *projectCheckout
 }
 
 type sshHostKeyPrompt struct {
@@ -931,7 +1402,8 @@ type sshHostKeyPrompt struct {
 	RawOutput   string `json:"rawOutput,omitempty"`
 }
 
-// gitActionError is a validation error that should be returned as a 400 response.
+// gitActionError says an action's request names too little to run it, which
+// refuses the action in these words.
 type gitActionError struct {
 	msg string
 }
@@ -939,7 +1411,7 @@ type gitActionError struct {
 func (e *gitActionError) Error() string { return e.msg }
 
 // gitActionFunc executes a single git action and returns its output.
-// Returning a *gitActionError signals a 400 (bad request) to the handler.
+// Returning a *gitActionError refuses the action.
 type gitActionFunc func(ctx context.Context, req gitActionRequest) (string, error)
 
 // gitActions maps action names to their handler functions.
@@ -954,7 +1426,13 @@ var gitActions = map[string]gitActionFunc{
 	"checkout":            actionCheckout,
 	"checkout-new":        actionCheckoutNew,
 	"merge":               actionMerge,
+	"merge-abort":         actionMergeAbort,
+	"rebase":              actionRebase,
+	"rebase-continue":     actionRebaseContinue,
+	"rebase-skip":         actionRebaseSkip,
+	"rebase-abort":        actionRebaseAbort,
 	"delete-branch":       actionDeleteBranch,
+	"force-delete-branch": actionForceDeleteBranch,
 	"discard":             actionDiscard,
 	"init":                actionInit,
 	"clone":               actionClone,
@@ -963,54 +1441,6 @@ var gitActions = map[string]gitActionFunc{
 	"remote-remove":       actionRemoteRemove,
 	"remote-rename":       actionRemoteRename,
 	"remote-set-url":      actionRemoteSetURL,
-}
-
-func handleGitAction(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxGitRequestBody)
-
-	var req gitActionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	if err := validateGitActionInputs(req); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	fn, ok := gitActions[req.Action]
-	if !ok {
-		writeErr(w, http.StatusBadRequest, "unknown action: "+req.Action)
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), gitActionTimeout(req.Action))
-	defer cancel()
-
-	out, err := fn(ctx, req)
-	if err != nil {
-		var actionErr *gitActionError
-		if errors.As(err, &actionErr) {
-			writeErr(w, http.StatusBadRequest, actionErr.msg)
-			return
-		}
-		resp := map[string]any{
-			"success": false,
-			"output":  out,
-			"error":   err.Error(),
-		}
-		if prompt := sshHostKeyPromptFromGitFailure(ctx, out, req); prompt != nil {
-			resp["sshHostKey"] = prompt
-		}
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"success": true,
-		"output":  strings.TrimSpace(out),
-	})
 }
 
 // validateGitActionInputs performs shared input sanitization to prevent flag injection
@@ -1054,21 +1484,99 @@ func validateGitActionInputs(req gitActionRequest) error {
 	return nil
 }
 
+// actionStage stages the named files, or with none every change but the
+// conflicted files, which are staged one by one to mark each resolved:
+// staging one wholesale would commit its conflict markers.
 func actionStage(ctx context.Context, req gitActionRequest) (string, error) {
 	if len(req.Files) == 0 {
+		if len(req.unmerged) > 0 {
+			return stageAllBut(ctx, req.unmerged)
+		}
 		return gitOutput(ctx, "add", "-A")
 	}
 	args := append([]string{"add", "--"}, req.Files...)
 	return gitOutput(ctx, args...)
 }
 
+// stageAllBut stages every change but the conflicted files. Git add -A can't
+// leave them out: git 2.47, which workspaces run, stages a conflicted file
+// even when a pathspec excludes it. Nor can git add name all the rest, which
+// takes time quadratic in how many there are and fails for a path that has
+// gone or that is tracked in an ignored directory. So what git add -A would
+// stage is listed, and update-index given the list.
+func stageAllBut(ctx context.Context, unmerged []string) (string, error) {
+	changed, err := gitCommand(ctx, "diff-files", "-z", "--name-status", "--no-renames", "--ignore-submodules=dirty").Output()
+	if err != nil {
+		return "", fmt.Errorf("listing changes: %w", err)
+	}
+	untracked, err := gitCommand(ctx, "ls-files", "-z", "--others", "--exclude-standard").Output()
+	if err != nil {
+		return "", fmt.Errorf("listing untracked files: %w", err)
+	}
+
+	skip := map[string]bool{}
+	for _, p := range unmerged {
+		skip[p] = true
+	}
+	var gone, present []string
+	fields := strings.Split(string(changed), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		status, p := fields[i], fields[i+1]
+		switch {
+		case skip[p]:
+		case status == "D":
+			gone = append(gone, p)
+		default:
+			present = append(present, p)
+		}
+	}
+	for _, p := range strings.Split(string(untracked), "\x00") {
+		// A nested repo is listed with a slash after it, and staged by name.
+		if p = strings.TrimSuffix(p, "/"); p != "" {
+			present = append(present, p)
+		}
+	}
+
+	// What has gone goes first, since a directory or symlink may have taken
+	// its place, and by --force-remove, since update-index refuses to look
+	// for a path beyond a symlink.
+	out, err := updateIndex(ctx, gone, "--force-remove")
+	if err != nil {
+		return out, err
+	}
+	// --remove passes over a path that has gone since it was listed.
+	added, err := updateIndex(ctx, present, "--add", "--remove")
+	return out + added, err
+}
+
+// updateIndex runs git update-index with options on paths, if there are any.
+func updateIndex(ctx context.Context, paths []string, options ...string) (string, error) {
+	if len(paths) == 0 {
+		return "", nil
+	}
+	args := append([]string{"update-index"}, options...)
+	cmd := gitCommand(ctx, append(args, "-z", "--stdin")...)
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// actionUnstage resets the named files, or with none every staged change, to
+// HEAD. Unstage all names paths too, leaving out the conflicted ones: a
+// reset without paths would end a merge or cherry-pick in progress
+// (MERGE_HEAD goes) and throw every conflict away, leaving its markers as
+// an ordinary change for the next commit.
 func actionUnstage(ctx context.Context, req gitActionRequest) (string, error) {
 	// On an empty repo with no commits, HEAD doesn't exist so "git reset HEAD" fails.
 	// Use "git rm --cached" in that case.
 	hasHead := gitExec(ctx, "rev-parse", "HEAD") == nil
 	if hasHead {
 		if len(req.Files) == 0 {
-			return gitOutput(ctx, "reset", "HEAD")
+			args := []string{"reset", "HEAD", "--", "."}
+			for _, p := range req.unmerged {
+				args = append(args, ":(exclude,literal)"+p)
+			}
+			return gitOutput(ctx, args...)
 		}
 		args := append([]string{"reset", "HEAD", "--"}, req.Files...)
 		return gitOutput(ctx, args...)
@@ -1166,24 +1674,29 @@ func actionFetch(ctx context.Context, req gitActionRequest) (string, error) {
 	return gitOutput(ctx, args...)
 }
 
+// actionCheckout switches to a local branch, or to a remote's through a new
+// local branch tracking it. Checkouts run quiet, so that where the
+// post-checkout hook fails, what they printed is the hook's.
 func actionCheckout(ctx context.Context, req gitActionRequest) (string, error) {
 	if req.Branch == "" {
 		return "", &gitActionError{"branch is required"}
 	}
-	if req.Remote != "" {
-		if gitExec(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+req.Branch) == nil {
-			return gitOutput(ctx, "checkout", req.Branch)
-		}
-		return gitOutput(ctx, "checkout", "--track", req.Remote+"/"+req.Branch)
+	// On it already, there is nothing to switch. Git run anyway could fail
+	// for another reason, which HEAD couldn't tell from its hook's failure.
+	if headIsBranch(ctx, req.Branch) {
+		return "", nil
 	}
-	return gitOutput(ctx, "checkout", req.Branch)
+	if req.Remote != "" && gitExec(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+req.Branch) != nil {
+		return gitOutput(ctx, "checkout", "--quiet", "--track", req.Remote+"/"+req.Branch)
+	}
+	return gitOutput(ctx, "checkout", "--quiet", req.Branch)
 }
 
 func actionCheckoutNew(ctx context.Context, req gitActionRequest) (string, error) {
 	if req.Branch == "" {
 		return "", &gitActionError{"branch is required"}
 	}
-	return gitOutput(ctx, "checkout", "-b", req.Branch)
+	return gitOutput(ctx, "checkout", "--quiet", "-b", req.Branch)
 }
 
 func actionMerge(ctx context.Context, req gitActionRequest) (string, error) {
@@ -1197,6 +1710,116 @@ func actionMerge(ctx context.Context, req gitActionRequest) (string, error) {
 	return gitOutput(ctx, "merge", "--no-edit", target)
 }
 
+func actionMergeAbort(ctx context.Context, _ gitActionRequest) (string, error) {
+	return gitOutput(ctx, "merge", "--abort")
+}
+
+// actionRebase replays the current branch's commits on top of another, such
+// as the project's latest devpad/main. Only a plain rebase: picking,
+// squashing or rewording commits is left to the terminal. A conflict stops
+// it part-way, which status reports, until rebase-continue, rebase-skip or
+// rebase-abort.
+func actionRebase(ctx context.Context, req gitActionRequest) (string, error) {
+	if req.Branch == "" {
+		return "", &gitActionError{"branch is required"}
+	}
+	return gitOutput(ctx, "rebase", rebaseOnto(req))
+}
+
+// rebaseOnto is what a rebase replays the current branch's commits onto, as
+// git is given it.
+func rebaseOnto(req gitActionRequest) string {
+	if req.Remote != "" {
+		return req.Remote + "/" + req.Branch
+	}
+	return req.Branch
+}
+
+// rebaseRewritesPublished reports whether rebasing the checked-out branch
+// onto another would replace commits that devpad/<branch>, the project's
+// copy of it, has. It wouldn't when onto already has all of those, as after
+// a merge request merged them, so that git replays only what the project
+// doesn't have or fast-forwards, nor when the branch is already on top of
+// onto, which git leaves as it is unless it has merge commits to flatten.
+// Where it can't tell it says it would.
+func rebaseRewritesPublished(ctx context.Context, onto string) bool {
+	out, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", onto+"^{commit}")
+	if err != nil {
+		// Git says so itself.
+		return false
+	}
+	base := strings.TrimSpace(out)
+	out, err = gitOutput(ctx, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil {
+		// A detached HEAD is no branch the project has.
+		return false
+	}
+	branch := strings.TrimPrefix(strings.TrimSpace(out), "refs/heads/")
+	out, err = gitOutput(ctx, "rev-parse", "--verify", "--quiet", "refs/remotes/"+sandboxBaseRemote+"/"+branch+"^{commit}")
+	if err != nil {
+		return true
+	}
+	published := strings.TrimSpace(out)
+
+	count := func(args ...string) (int, bool) {
+		out, err := gitOutput(ctx, append([]string{"rev-list", "--count"}, args...)...)
+		if err != nil {
+			return 0, false
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(out))
+		return n, err == nil
+	}
+	replayed, ok := count("HEAD", "^"+base)
+	if !ok {
+		return true
+	}
+	ours, ok := count("HEAD", "^"+base, "^"+published)
+	if !ok {
+		return true
+	}
+	if replayed == ours {
+		return false
+	}
+	merges, ok := count("--merges", "HEAD", "^"+base)
+	onTop := gitExec(ctx, "merge-base", "--is-ancestor", base, "HEAD") == nil
+	return !ok || merges > 0 || !onTop
+}
+
+// actionRebaseContinue commits the stopped commit as the user resolved it,
+// with its own message (GIT_EDITOR is true), and replays the rest. The apply
+// backend won't go on from a commit made by hand with nothing more staged,
+// and skipping is git's only way past it, which then leaves nothing out. A
+// step git was stopped part-way through, as by ctrl-C in a terminal, is put
+// back first, or git would go on without it.
+func actionRebaseContinue(ctx context.Context, _ gitActionRequest) (string, error) {
+	if op := gitOperationInProgress(ctx); op != nil && op.apply && op.Paused && nothingToLose(ctx) {
+		return gitOutput(ctx, "rebase", "--skip")
+	}
+	if err := rescheduleStoppedStep(ctx); err != nil {
+		return "", err
+	}
+	return gitOutput(ctx, "rebase", "--continue")
+}
+
+// nothingToLose reports whether the reset a rebase's skip starts with has
+// nothing to drop: no change to a tracked file, staged or not, and no merge
+// still to be committed. It leaves submodules' work trees as they are. The
+// state was checked before the action ran, but git is asked again, since
+// files can have been saved since and a check that fails must not skip.
+func nothingToLose(ctx context.Context) bool {
+	return gitExec(ctx, "diff", "--no-ext-diff", "--quiet", "--cached", "--ignore-submodules=none") == nil &&
+		gitExec(ctx, "diff", "--no-ext-diff", "--quiet", "--ignore-submodules=all") == nil &&
+		gitExec(ctx, "rev-parse", "--quiet", "--verify", "MERGE_HEAD") != nil
+}
+
+func actionRebaseSkip(ctx context.Context, _ gitActionRequest) (string, error) {
+	return gitOutput(ctx, "rebase", "--skip")
+}
+
+func actionRebaseAbort(ctx context.Context, _ gitActionRequest) (string, error) {
+	return gitOutput(ctx, "rebase", "--abort")
+}
+
 func actionDeleteBranch(ctx context.Context, req gitActionRequest) (string, error) {
 	if req.Branch == "" {
 		return "", &gitActionError{"branch is required"}
@@ -1205,6 +1828,18 @@ func actionDeleteBranch(ctx context.Context, req gitActionRequest) (string, erro
 		return gitOutput(ctx, "push", req.Remote, "--delete", req.Branch)
 	}
 	return gitOutput(ctx, "branch", "-d", req.Branch)
+}
+
+// actionForceDeleteBranch deletes a local branch that git branch -d refuses
+// because it isn't merged, once the user has confirmed losing its commits.
+func actionForceDeleteBranch(ctx context.Context, req gitActionRequest) (string, error) {
+	if req.Branch == "" {
+		return "", &gitActionError{"branch is required"}
+	}
+	if req.Remote != "" {
+		return "", &gitActionError{"only a local branch can be force-deleted"}
+	}
+	return gitOutput(ctx, "branch", "-D", req.Branch)
 }
 
 func actionDiscard(ctx context.Context, req gitActionRequest) (string, error) {
@@ -1523,13 +2158,18 @@ func actionRemoteSetURL(ctx context.Context, req gitActionRequest) (string, erro
 	return gitOutput(ctx, "remote", "set-url", req.Remote, req.URL)
 }
 
-// parseGitStatus runs git status --porcelain=v1 and returns structured entries.
+// parseGitStatus runs git status and returns structured entries. Its
+// paths come NUL-terminated (-z), so a name with a space, a quote or a
+// character outside ASCII arrives as it is, not quoted. Status takes no
+// optional locks, so refreshing the index never holds .git/index.lock
+// while an action under the agent's lock needs it.
 func parseGitStatus(ctx context.Context) []gitStatusEntry {
-	out, err := gitOutput(ctx, "status", "--porcelain=v1")
+	cmd := gitCommand(ctx, "--no-optional-locks", "status", "--porcelain=v2", "-z")
+	out, err := cmd.Output()
 	if err != nil {
 		return []gitStatusEntry{}
 	}
-	return parseGitStatusOutput(out)
+	return parseGitStatusOutput(string(out))
 }
 
 // statusLabel maps a single porcelain status byte to a human-readable string.
@@ -1550,66 +2190,76 @@ func statusLabel(b byte) string {
 	}
 }
 
-// parseGitStatusOutput parses the output of `git status --porcelain=v1` into
-// structured entries. When a file has changes in both the index and the
+// submoduleMode is the mode git gives a submodule, which it keeps as the
+// commit checked out in it.
+const submoduleMode = "160000"
+
+// parseGitStatusOutput parses the output of `git status --porcelain=v2 -z`
+// into structured entries. When a file has changes in both the index and the
 // work-tree (e.g. "MM"), two entries are emitted: one staged and one unstaged.
+// StatusCode is the code as version 1 of the format and git status --short
+// write it, with a space for the side that has no change.
 func parseGitStatusOutput(out string) []gitStatusEntry {
 	entries := []gitStatusEntry{}
-	for _, line := range strings.Split(out, "\n") {
-		if len(line) < 4 {
+	records := strings.Split(out, "\x00")
+	for i := 0; i < len(records); i++ {
+		kind, rest, ok := strings.Cut(records[i], " ")
+		if !ok {
 			continue
 		}
-		xy := line[:2]
-		path := line[3:]
-
-		// Handle renames: "R  old -> new"
-		if idx := strings.Index(path, " -> "); idx != -1 {
-			path = path[idx+4:]
-		}
-
-		indexStatus := xy[0]
-		workTreeStatus := xy[1]
-
-		// Special cases: untracked and ignored
-		if xy == "??" {
-			entries = append(entries, gitStatusEntry{
-				Path:       path,
-				StatusCode: xy,
-				Status:     "untracked",
-				Staged:     false,
-			})
+		// What comes before the path, which may have spaces of its own:
+		// XY, submodule state, modes of HEAD, the index and the work tree,
+		// names of HEAD's and the index's blobs, and a rename's score. An
+		// unmerged path has the modes and blobs of three stages instead.
+		var before int
+		switch kind {
+		case "?":
+			entries = append(entries, gitStatusEntry{Path: rest, StatusCode: "??", Status: "untracked"})
+			continue
+		case "!":
+			entries = append(entries, gitStatusEntry{Path: rest, StatusCode: "!!", Status: "ignored"})
+			continue
+		case "1":
+			before = 7
+		case "2":
+			before = 8
+			// A rename or copy names the new path, then the one it came
+			// from as a record of its own.
+			i++
+		case "u":
+			before = 9
+		default:
 			continue
 		}
-		if xy == "!!" {
-			entries = append(entries, gitStatusEntry{
-				Path:       path,
-				StatusCode: xy,
-				Status:     "ignored",
-				Staged:     false,
-			})
+		fields := strings.SplitN(rest, " ", before+1)
+		if len(fields) != before+1 || len(fields[0]) != 2 {
 			continue
 		}
+		xy := strings.ReplaceAll(fields[0], ".", " ")
+		path := fields[before]
 
-		hasIndexChange := indexStatus != ' ' && indexStatus != '?'
-		hasWorkTreeChange := workTreeStatus != ' ' && workTreeStatus != '?'
-
+		// An unmerged path is one entry, unstaged until the user stages
+		// it to mark it resolved.
+		if kind == "u" {
+			entries = append(entries, gitStatusEntry{Path: path, StatusCode: xy, Status: "conflicted"})
+			continue
+		}
 		// Emit a staged entry for the index change
-		if hasIndexChange {
+		if xy[0] != ' ' {
 			entries = append(entries, gitStatusEntry{
 				Path:       path,
 				StatusCode: xy,
-				Status:     statusLabel(indexStatus),
+				Status:     statusLabel(xy[0]),
 				Staged:     true,
 			})
 		}
-
 		// Emit an unstaged entry for the work-tree change
-		if hasWorkTreeChange {
+		if xy[1] != ' ' {
 			entries = append(entries, gitStatusEntry{
 				Path:       path,
 				StatusCode: xy,
-				Status:     statusLabel(workTreeStatus),
-				Staged:     false,
+				Status:     statusLabel(xy[1]),
+				submodule:  fields[3] == submoduleMode,
 			})
 		}
 	}
@@ -1637,6 +2287,9 @@ func gitCommand(ctx context.Context, args ...string) *exec.Cmd {
 func gitCommandIn(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	// A group of its own, so that what git started stops with it.
+	cmd.SysProcAttr = commandSysProcAttr()
+	cmd.Cancel = func() error { return stopGit(cmd) }
 	cmd.Env = append(os.Environ(),
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_SSH_COMMAND="+gitSSHCommand,
@@ -1644,4 +2297,46 @@ func gitCommandIn(ctx context.Context, dir string, args ...string) *exec.Cmd {
 		"GIT_EDITOR=true",
 	)
 	return cmd
+}
+
+// gitStopGrace is how long git, and what it started, get to stop once asked
+// to, before they are killed.
+var gitStopGrace = 5 * time.Second
+
+// stopGit stops a git command whose context has ended, and what it started,
+// such as a fetch, a hook or a filter, which killing git alone would leave
+// running. They are asked to first, as ctrl-C does in a terminal: git then
+// removes its lock files, where one that is killed leaves them behind for
+// every later command to fail on.
+func stopGit(cmd *exec.Cmd) error {
+	// For what left the group with git's output open, which would keep the
+	// command from ending. Not set until now, as it also bounds how long a
+	// hook's background process may hold the output of a git that has ended.
+	cmd.WaitDelay = gitStopGrace + time.Second
+
+	pgid := cmd.Process.Pid
+	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	// A hook that reads from the container's terminal, where the agent's
+	// group is in the foreground, has its whole group stopped, and a stopped
+	// process acts on no signal but this and SIGKILL.
+	_ = signalProcessGroup(pgid, syscall.SIGCONT)
+	go killGroupAfter(pgid, gitStopGrace)
+	return nil
+}
+
+// killGroupAfter kills what is left of a process group after grace. It looks
+// throughout, so as to be done with the group as soon as it is gone and never
+// signal another that has been given its ID since.
+func killGroupAfter(pgid int, grace time.Duration) {
+	for deadline := time.Now().Add(grace); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+			return
+		}
+	}
+	_ = signalProcessGroup(pgid, syscall.SIGKILL)
 }

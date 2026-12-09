@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
 )
@@ -56,7 +57,7 @@ type FileTreeService interface {
 
 // FileSearchService defines workspace file search operations.
 type FileSearchService interface {
-	SearchFiles(ctx context.Context, userID, workspaceID int64, pattern, pathFilter string, maxResults int) ([]agent.SearchResult, error)
+	SearchFiles(ctx context.Context, userID, workspaceID int64, opts agent.SearchOptions) (*agent.SearchResponse, error)
 }
 
 // FileService defines all workspace file operations and search.
@@ -69,10 +70,27 @@ type FileService interface {
 
 // CommandService defines workspace command execution.
 type CommandService interface {
-	RunCommand(ctx context.Context, userID, workspaceID int64, command string) (*agent.CommandResult, error)
-	StartCommand(ctx context.Context, userID, workspaceID int64, command, cwd string) (*agent.ManagedCommand, error)
+	// StartCommand starts a long-running command, such as a dev server.
+	StartCommand(ctx context.Context, userID, workspaceID int64, source agent.CommandSource, command, cwd string) (*agent.ManagedCommand, error)
+	// StartForegroundCommand starts a command the caller waits for, which
+	// the agent stops once timeout has passed and counts apart from
+	// long-running ones.
+	StartForegroundCommand(ctx context.Context, userID, workspaceID int64, command, cwd string, timeout time.Duration) (*agent.ManagedCommand, error)
 	CommandStatus(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error)
-	ReadCommandOutput(ctx context.Context, userID, workspaceID int64, commandID string, cursor int64, maxBytes, waitMS int) (*agent.CommandOutput, error)
+	// WaitCommand returns a command's status once it has finished, or once
+	// wait has passed while it still runs.
+	WaitCommand(ctx context.Context, userID, workspaceID int64, commandID string, wait time.Duration) (*agent.ManagedCommand, error)
+	ReadCommandOutput(ctx context.Context, userID, workspaceID int64, commandID string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error)
+	StopCommand(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error)
+}
+
+// RunService defines run configurations, which the user starts from the
+// IDE, and the long-running commands that run them and others.
+type RunService interface {
+	RunConfigurations(ctx context.Context, userID, workspaceID int64) (*RunConfigurations, error)
+	StartRunConfiguration(ctx context.Context, userID, workspaceID int64, name string, start RunStart) (*agent.ManagedCommand, error)
+	ListCommands(ctx context.Context, userID, workspaceID int64) ([]agent.ManagedCommand, error)
+	ReadCommandOutput(ctx context.Context, userID, workspaceID int64, commandID string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error)
 	StopCommand(ctx context.Context, userID, workspaceID int64, commandID string) (*agent.ManagedCommand, error)
 }
 
@@ -92,7 +110,9 @@ type GitService interface {
 	GitBranches(ctx context.Context, userID, workspaceID int64) (*agent.GitBranches, error)
 	GitDiff(ctx context.Context, userID, workspaceID int64, path string, staged bool) (string, error)
 	GitRemotes(ctx context.Context, userID, workspaceID int64) ([]agent.GitRemote, error)
-	GitAction(ctx context.Context, userID, workspaceID int64, req GitActionRequest) (*agent.GitActionResult, error)
+	StartGitJob(ctx context.Context, userID, workspaceID int64, id string, req GitActionRequest, wait time.Duration) (*agent.GitJob, error)
+	GitJob(ctx context.Context, userID, workspaceID int64, id string, wait time.Duration) (*agent.GitJob, error)
+	StopGitJob(ctx context.Context, userID, workspaceID int64, id string) (*agent.GitJob, error)
 }
 
 // AgentResolver resolves a running workspace's in-container agent endpoint.
@@ -121,7 +141,13 @@ type SandboxService interface {
 // through SandboxService, which serves both.
 type ProjectWorkspaceService interface {
 	CreateProjectWorkspace(ctx context.Context, userID int64, spec ProjectWorkspaceSpec) (*Workspace, error)
-	CheckoutProjectBranch(ctx context.Context, userID, workspaceID int64, branch string, bundle io.Reader) (*agent.RepoCheckout, error)
+	// CheckoutProjectBranch starts a switch to a project branch as the git
+	// job id, which GitJobStarting covers until the workspace has it: what
+	// starts the job, the reading of its bundle included, runs on the
+	// context it returns, which ends once the job is asked to stop meanwhile
+	// (GitJobStartStopped).
+	CheckoutProjectBranch(ctx context.Context, userID, workspaceID int64, id, branch string, bundle io.Reader, wait time.Duration) (*agent.GitJob, error)
+	GitJobStarting(ctx context.Context, workspaceID int64, id string) (_ context.Context, done func())
 	BundleProjectBranch(ctx context.Context, userID, workspaceID int64, branch string) (io.ReadCloser, error)
 	ProjectBranchStatus(ctx context.Context, userID, workspaceID int64, branch string) (*agent.RepoBranchStatus, error)
 	FetchProjectBranches(ctx context.Context, userID, workspaceID int64, branches []string, bundle io.Reader) ([]agent.RepoBranch, error)
@@ -198,6 +224,7 @@ type Service interface {
 	AdminService
 	FileService
 	CommandService
+	RunService
 	ProcessService
 	GitService
 	AgentResolver
@@ -220,6 +247,7 @@ type HandlerService interface {
 	FileContentService
 	FileUploadService
 	FileTreeService
+	RunService
 	ProcessService
 	GitService
 	AgentResolver

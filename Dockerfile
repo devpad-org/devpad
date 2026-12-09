@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1
 
 # ---- Stage 1: build the Vue frontend into web/dist/ ----
-FROM node:22-trixie AS frontend
+# Pinned so that every build of a commit runs the same Node and npm, on the
+# major the frontend is developed with. Nothing from Node ships, only what
+# it builds.
+FROM node:24.23.0-trixie AS frontend
 WORKDIR /app/frontend
 
 # Install deps first for better layer caching.
@@ -16,7 +19,9 @@ RUN npm run build
 # ---- Stage 2: build the Go binaries ----
 # mattn/go-sqlite3 requires CGO, so we need a toolchain with a C compiler.
 # Using the trixie variant keeps glibc compatible with the runtime image.
-FROM golang:1.26-trixie AS backend
+# The image's Go ignores go.mod's toolchain line (GOTOOLCHAIN=local), so this
+# pins the same version, and the two move together.
+FROM golang:1.27.4-trixie AS backend
 WORKDIR /src
 
 ARG VERSION=dev

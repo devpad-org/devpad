@@ -31,18 +31,21 @@ type mockContainerManager struct {
 	renamed   []string
 	started   []string
 	removeErr error
-	// copied records each file copied in as "id path"; onRestart, if set,
-	// runs on each restart.
+	// copied records each file copied in as "id path"; onStart, onStop and
+	// onRestart, if set, run as each is under way, and the call then fails
+	// if its context has ended, as Docker's client gives up then.
 	copied    []string
+	onStart   func()
+	onStop    func()
 	onRestart func()
 	// envs records each container's environment, in the order made.
 	envs [][]string
 }
 
-func (m *mockContainerManager) Create(_ context.Context, name, image, volumeName, networkName string, env []string, memoryLimit, nanoCPUs int64) (string, error) {
-	m.lastCreatedID = "mock-container-" + name
-	m.created = append(m.created, name+" "+image)
-	m.envs = append(m.envs, env)
+func (m *mockContainerManager) Create(_ context.Context, opts container.CreateOptions) (string, error) {
+	m.lastCreatedID = "mock-container-" + opts.Name
+	m.created = append(m.created, opts.Name+" "+opts.Image)
+	m.envs = append(m.envs, opts.Env)
 	return m.lastCreatedID, nil
 }
 func (m *mockContainerManager) Rename(_ context.Context, id, name string) error {
@@ -57,17 +60,25 @@ func (m *mockContainerManager) ListImages(context.Context, string) ([]container.
 	return nil, nil
 }
 func (m *mockContainerManager) RemoveImage(context.Context, string) error { return nil }
-func (m *mockContainerManager) Start(_ context.Context, id string) error {
+func (m *mockContainerManager) Start(ctx context.Context, id string) error {
 	m.started = append(m.started, id)
-	return nil
+	if m.onStart != nil {
+		m.onStart()
+	}
+	return ctx.Err()
 }
-func (m *mockContainerManager) Stop(_ context.Context, _ string) error { return nil }
-func (m *mockContainerManager) Restart(_ context.Context, id string) error {
+func (m *mockContainerManager) Stop(ctx context.Context, _ string) error {
+	if m.onStop != nil {
+		m.onStop()
+	}
+	return ctx.Err()
+}
+func (m *mockContainerManager) Restart(ctx context.Context, id string) error {
 	m.restarted = append(m.restarted, id)
 	if m.onRestart != nil {
 		m.onRestart()
 	}
-	return nil
+	return ctx.Err()
 }
 func (m *mockContainerManager) Remove(_ context.Context, id string) error {
 	if m.removeErr != nil {

@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onUnmounted, ref, watch } from 'vue'
-import { gitApi, type GitActionResult, type GitBranch } from '@/api/git'
-import { projectApi } from '@/api/projects'
-import { useGitSshHostKey } from '@/composables/useGitSshHostKey'
+import { gitApi, type GitAction, type GitActionOptions, type GitBranch } from '@/api/git'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { mergeStoppedText } from '@/utils/gitCopy'
+import { projectCheckoutNotice } from '@/utils/gitResult'
 import { branchActionError } from '@/components/project/branchErrors'
 import ConfirmModal from '@/components/ConfirmModal.vue'
-import GitSshHostKeyModal from './GitSshHostKeyModal.vue'
-import { confirmDiscardKey, type BranchChange } from './ideShell'
-import type { GitNotice } from './gitNotice'
+import { confirmDiscardKey } from './ideShell'
 
 // The current branch, and a palette to switch to, create, merge or delete
 // branches. In a project workspace it also lists the project's branches,
-// which stand in for the raw refs of the devpad remote.
+// which stand in for the raw refs of the devpad remote. Its actions run
+// through the workspace git store, whose notice says how they went.
 const props = defineProps<{
   workspaceId: number
   // The checked-out branch; '' or 'HEAD' when detached.
@@ -20,11 +20,6 @@ const props = defineProps<{
   ahead: number
   behind: number
   projectMode: boolean
-}>()
-
-const emit = defineEmits<{
-  changed: [kind: BranchChange]
-  notify: [notice: GitNotice]
 }>()
 
 const DEVPAD_REMOTE = 'devpad'
@@ -36,16 +31,8 @@ type Item =
   | { kind: 'remote'; key: string; branch: GitBranch }
 
 const store = useActiveProjectStore()
+const git = useWorkspaceGitStore()
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
-const {
-  hostKey: sshHostKey,
-  accepting: acceptingSshHostKey,
-  error: sshHostKeyError,
-  promptFromActionResult,
-  promptFromError,
-  accept: acceptSshHostKey,
-  cancel: cancelSshHostKey,
-} = useGitSshHostKey(() => props.workspaceId)
 
 const root = ref<HTMLElement | null>(null)
 const input = ref<HTMLInputElement | null>(null)
@@ -56,9 +43,11 @@ const query = ref('')
 const activeIndex = ref(0)
 const branches = ref<GitBranch[]>([])
 const loading = ref(false)
-const busyKey = ref<string | null>(null)
 const deleteTarget = ref<GitBranch | null>(null)
 const deleting = ref(false)
+// Git refused to delete deleteTarget because it isn't merged, and the dialog
+// now asks whether to delete it anyway.
+const deleteUnmerged = ref(false)
 
 const detached = computed(() => props.current === '' || props.current === 'HEAD')
 const label = computed(() => (detached.value ? 'Detached HEAD' : props.current))
@@ -126,12 +115,29 @@ const items = computed<Item[]>(() => [
 ])
 const activeKey = computed(() => items.value[activeIndex.value]?.key ?? null)
 
+// Why switching branches, creating one or merging can't happen now, as the
+// agent's status says, such as during a stopped merge.
+const switchBlocked = computed(() => git.whyNot('checkout'))
+const createBlocked = computed(() => git.whyNot('checkout-new'))
+const mergeBlocked = computed(() => (detached.value ? 'Switch to a branch to merge into it' : git.whyNot('merge')))
+const deleteBlocked = computed(() => git.whyNot('delete-branch'))
+
 const deleteMessage = computed(() => {
   const b = deleteTarget.value
   if (!b) return ''
-  return b.remote
-    ? `Delete '${remoteBranchName(b)}' from the '${b.remoteName || 'remote'}' remote? This cannot be undone.`
-    : `Delete the local branch '${b.name}'? Git refuses if it has commits that aren't merged anywhere.`
+  if (b.remote) {
+    return `Delete '${remoteBranchName(b)}' from the '${b.remoteName || 'remote'}' remote? This cannot be undone.`
+  }
+  if (deleteUnmerged.value) {
+    // Git compares a branch with its upstream, or with HEAD when it has none.
+    const into = b.upstream || (detached.value ? 'the current commit' : props.current)
+    return `'${b.name}' has commits that aren't merged into ${into}. Delete it anyway? Those commits are lost unless another branch has them.`
+  }
+  return `Delete the local branch '${b.name}'? If it has commits that aren't merged, you'll be asked again before they're lost.`
+})
+
+watch(deleteTarget, () => {
+  deleteUnmerged.value = false
 })
 
 watch(query, () => {
@@ -153,7 +159,7 @@ async function load() {
     ])
     branches.value = res.branches
   } catch (e) {
-    emit('notify', { tone: 'error', text: e instanceof Error ? e.message : 'Failed to load branches' })
+    git.notify({ tone: 'error', text: e instanceof Error ? e.message : 'Failed to load branches' })
   } finally {
     loading.value = false
   }
@@ -185,7 +191,7 @@ function toggle() {
 
 function onPointerDown(e: PointerEvent) {
   // A confirmation dialog the picker opened sits outside it.
-  if (deleteTarget.value || sshHostKey.value) return
+  if (deleteTarget.value || git.hostKey) return
   if (root.value && !root.value.contains(e.target as Node)) close()
 }
 
@@ -230,26 +236,18 @@ function isCurrent(item: Item): boolean {
   return item.kind === 'local' && item.branch.current
 }
 
-function gitFailure(result: GitActionResult, text: string): GitNotice {
-  return { tone: 'error', text, detail: result.output || result.error || undefined }
-}
-
-// Runs one branch action at a time, keyed so its row shows a spinner.
-async function run(key: string, action: () => Promise<void>) {
-  if (busyKey.value) return
-  busyKey.value = key
-  try {
-    await action()
-  } finally {
-    busyKey.value = null
-  }
+// Whether the row's action is running.
+function busy(key: string): boolean {
+  return git.running(key)
 }
 
 async function choose(item: Item) {
-  if (busyKey.value || isCurrent(item)) {
-    if (isCurrent(item)) close()
+  if (isCurrent(item)) {
+    close()
     return
   }
+  // A second click on a row whose action is running does nothing.
+  if (git.running(item.key)) return
   if (item.kind === 'create') return createBranch(item.name)
   if (item.kind === 'project') return checkoutProjectBranch(item)
   return checkoutBranch(item.branch, item.key)
@@ -258,118 +256,80 @@ async function choose(item: Item) {
 const SWITCH_WARNING = 'Switching branches reloads your open files from the new branch, so their unsaved changes will be lost.'
 const MERGE_WARNING = 'Merging reloads your open files from disk, so their unsaved changes will be lost.'
 
-async function checkoutBranch(b: GitBranch, key: string) {
-  if (!(await confirmDiscard(SWITCH_WARNING))) return
-  await run(key, async () => {
-    try {
-      const result = await gitApi.action(props.workspaceId, 'checkout', actionPayload(b))
-      if (promptFromActionResult(result, () => checkoutBranch(b, key))) return
-      if (!result.success) {
-        emit('notify', gitFailure(result, `Couldn't switch to ${b.remote ? remoteBranchName(b) : b.name}`))
-        return
-      }
-      emit('notify', { tone: 'success', text: `Switched to ${b.remote ? remoteBranchName(b) : b.name}` })
-      close()
-      emit('changed', 'checkout')
-    } catch (e) {
-      if (promptFromError(e, () => checkoutBranch(b, key))) return
-      emit('notify', { tone: 'error', text: e instanceof Error ? e.message : 'Failed to switch branches' })
-    }
-  })
+// Runs a branch action and closes the picker once it has done its work. An
+// action the repo's state blocks is refused before anything is asked.
+async function runBranchAction(action: GitAction, payload: GitActionOptions, key: string, words: Parameters<typeof git.run>[2], warning?: string) {
+  if (warning && !git.whyNot(action) && !(await confirmDiscard(warning))) return
+  const { read } = await git.run(action, payload, words, { key })
+  if (read.outcome === 'done' || read.outcome === 'unchanged' || read.outcome === 'stopped') close()
+}
+
+function checkoutBranch(b: GitBranch, key: string) {
+  const name = b.remote ? remoteBranchName(b) : b.name
+  return runBranchAction('checkout', actionPayload(b), key, { done: `Switched to ${name}`, failed: `Couldn't switch to ${name}` }, SWITCH_WARNING)
 }
 
 async function checkoutProjectBranch(item: Extract<Item, { kind: 'project' }>) {
   if (store.projectId === null) return
   const projectId = store.projectId
-  if (!(await confirmDiscard(SWITCH_WARNING))) return
-  await run(item.key, async () => {
-    try {
-      const res = await projectApi.checkoutBranch(projectId, item.name)
-      emit('notify', { tone: 'success', text: `Switched to ${res.branch}` })
-      close()
-      emit('changed', 'checkout')
-    } catch (e) {
-      emit('notify', { tone: 'error', text: branchActionError(e, 'Failed to switch branches') })
-    }
-  })
-}
-
-async function createBranch(name: string) {
-  await run('create', async () => {
-    try {
-      const result = await gitApi.action(props.workspaceId, 'checkout-new', { branch: name })
-      if (!result.success) {
-        emit('notify', gitFailure(result, `Couldn't create ${name}`))
-        return
-      }
-      emit('notify', {
-        tone: 'success',
-        text: detached.value ? `Created ${name}` : `Created ${name} from ${props.current}`,
-      })
-      close()
-      emit('changed', 'head')
-    } catch (e) {
-      emit('notify', { tone: 'error', text: e instanceof Error ? e.message : 'Failed to create the branch' })
-    }
-  })
-}
-
-async function mergeBranch(b: GitBranch, key: string) {
-  if (detached.value) return
-  if (!(await confirmDiscard(MERGE_WARNING))) return
-  const source = b.name
-  await run(`merge:${key}`, async () => {
-    try {
-      const result = await gitApi.action(props.workspaceId, 'merge', actionPayload(b))
-      if (promptFromActionResult(result, () => mergeBranch(b, key))) return
-      if (!result.success) {
-        emit('notify', gitFailure(result, `Couldn't merge ${source} into ${props.current}`))
-        emit('changed', 'checkout')
-        return
-      }
-      emit('notify', /up to date/i.test(result.output)
-        ? { tone: 'info', text: `${props.current} already has everything in ${source}` }
-        : { tone: 'success', text: `Merged ${source} into ${props.current}` })
-      close()
-      emit('changed', 'checkout')
-    } catch (e) {
-      if (promptFromError(e, () => mergeBranch(b, key))) return
-      emit('notify', { tone: 'error', text: e instanceof Error ? e.message : 'Failed to merge' })
-    }
-  })
-}
-
-async function deleteBranch(b: GitBranch): Promise<boolean> {
-  try {
-    const result = await gitApi.action(props.workspaceId, 'delete-branch', actionPayload(b))
-    const retry = async () => {
-      if (await deleteBranch(b)) deleteTarget.value = null
-    }
-    if (promptFromActionResult(result, retry)) return false
-    if (!result.success) {
-      emit('notify', gitFailure(result, `Couldn't delete ${b.name}`))
-      return false
-    }
-    emit('notify', { tone: 'success', text: `Deleted ${b.name}` })
-    await load()
-    return true
-  } catch (e) {
-    if (promptFromError(e, async () => {
-      if (await deleteBranch(b)) deleteTarget.value = null
-    })) return false
-    emit('notify', { tone: 'error', text: e instanceof Error ? e.message : 'Failed to delete the branch' })
-    return false
+  if (switchBlocked.value) {
+    git.notify({ tone: 'error', text: `Couldn't switch to ${item.name}. ${switchBlocked.value}` })
+    return
   }
+  if (!(await confirmDiscard(SWITCH_WARNING))) return
+  // Nothing is said in another workspace the store is bound to meanwhile.
+  const workspace = git.workspaceId
+  try {
+    const res = await git.checkoutProjectBranch(projectId, item.name, item.key)
+    if (git.workspaceId !== workspace) return
+    git.notify(projectCheckoutNotice(res))
+    close()
+  } catch (e) {
+    if (git.workspaceId === workspace) git.notify({ tone: 'error', text: branchActionError(e, 'Failed to switch branches') })
+  }
+}
+
+function createBranch(name: string) {
+  return runBranchAction('checkout-new', { branch: name }, 'create', {
+    done: detached.value ? `Created ${name}` : `Created ${name} from ${props.current}`,
+    failed: `Couldn't create ${name}`,
+  })
+}
+
+function mergeBranch(b: GitBranch, key: string) {
+  if (detached.value) return
+  const source = b.name
+  const into = props.current
+  return runBranchAction('merge', { ...actionPayload(b), onBranch: into }, `merge:${key}`, {
+    done: `Merged ${source} into ${into}`,
+    unchanged: `${into} already has everything in ${source}`,
+    stopped: mergeStoppedText(`Merging ${source} into ${into}`),
+    failed: `Couldn't merge ${source} into ${into}`,
+  }, MERGE_WARNING)
 }
 
 async function confirmDelete() {
   const b = deleteTarget.value
   if (!b || deleting.value) return
   deleting.value = true
-  const ok = await deleteBranch(b)
-  deleting.value = false
-  // A failure is reported as a notice, so the dialog closes either way.
-  if (ok || !sshHostKey.value) deleteTarget.value = null
+  const force = deleteUnmerged.value
+  try {
+    const { read, notice } = await git.run(force ? 'force-delete-branch' : 'delete-branch', actionPayload(b), {
+      done: `Deleted ${b.name}`,
+      failed: `Couldn't delete ${b.name}`,
+    }, { quiet: true })
+    // Git won't delete a branch whose commits aren't merged: the dialog
+    // asks again before they're lost.
+    if (read.reason === 'not_fully_merged' && !force && !b.remote) {
+      deleteUnmerged.value = true
+      return
+    }
+    if (notice) git.notify(notice)
+    if (read.outcome === 'done') void load()
+    deleteTarget.value = null
+  } finally {
+    deleting.value = false
+  }
 }
 
 function cancelDelete() {
@@ -437,12 +397,13 @@ defineExpose({ show })
           class="branch-item branch-item--create"
           :data-active="activeKey === createItem.key"
           :aria-selected="activeKey === createItem.key"
-          :disabled="busyKey !== null"
+          :disabled="!!createBlocked"
+          :title="createBlocked || undefined"
           @mouseenter="activeIndex = 0"
           @click="choose(createItem)"
         >
           <span class="branch-item-icon">
-            <span v-if="busyKey === 'create'" class="spinner" />
+            <span v-if="busy('create')" class="spinner" />
             <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 5v14" /><path d="M5 12h14" />
             </svg>
@@ -468,12 +429,12 @@ defineExpose({ show })
             :data-active="activeKey === item.key"
             :aria-selected="activeKey === item.key"
             :aria-current="isCurrent(item) ? 'true' : undefined"
-            :title="isCurrent(item) ? 'The current branch' : `Switch to ${itemName(item)}`"
+            :title="isCurrent(item) ? 'The current branch' : switchBlocked || `Switch to ${itemName(item)}`"
             @mouseenter="activeIndex = items.indexOf(item)"
             @click="choose(item)"
           >
             <span class="branch-item-icon">
-              <span v-if="busyKey === item.key" class="spinner" />
+              <span v-if="busy(item.key)" class="spinner" />
               <svg v-else-if="isCurrent(item)" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M20 6 9 17l-5-5" />
               </svg>
@@ -498,12 +459,12 @@ defineExpose({ show })
               <button
                 type="button"
                 class="branch-action"
-                :disabled="busyKey !== null || detached"
-                :title="detached ? 'Switch to a branch to merge into it' : `Merge into ${current}`"
+                :disabled="!!mergeBlocked"
+                :title="mergeBlocked || `Merge into ${current}`"
                 :aria-label="`Merge ${item.branch.name} into ${current}`"
                 @click.stop="mergeBranch(item.branch, item.key)"
               >
-                <span v-if="busyKey === `merge:${item.key}`" class="spinner" />
+                <span v-if="busy(`merge:${item.key}`)" class="spinner" />
                 <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M6 21V9a9 9 0 0 0 9 9" />
                 </svg>
@@ -511,8 +472,8 @@ defineExpose({ show })
               <button
                 type="button"
                 class="branch-action branch-action--danger"
-                :disabled="busyKey !== null"
-                :title="item.kind === 'remote' ? `Delete from ${item.branch.remoteName || 'the remote'}` : 'Delete branch'"
+                :disabled="!!deleteBlocked"
+                :title="deleteBlocked || (item.kind === 'remote' ? `Delete from ${item.branch.remoteName || 'the remote'}` : 'Delete branch')"
                 :aria-label="`Delete ${item.branch.name}`"
                 @click.stop="deleteTarget = item.branch"
               >
@@ -538,21 +499,13 @@ defineExpose({ show })
 
     <ConfirmModal
       :show="deleteTarget !== null"
-      title="Delete branch"
+      :title="deleteUnmerged ? 'Delete unmerged branch' : 'Delete branch'"
       :message="deleteMessage"
-      confirm-label="Delete"
+      :confirm-label="deleteUnmerged ? 'Delete anyway' : 'Delete'"
       variant="danger"
       :loading="deleting"
       @confirm="confirmDelete"
       @cancel="cancelDelete"
-    />
-    <GitSshHostKeyModal
-      :show="sshHostKey !== null"
-      :host-key="sshHostKey"
-      :loading="acceptingSshHostKey"
-      :error="sshHostKeyError"
-      @accept="acceptSshHostKey"
-      @cancel="cancelSshHostKey"
     />
   </div>
 </template>

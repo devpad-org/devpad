@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1139,5 +1141,343 @@ func TestAgentChatOrchestrator_MetersARequestCutShort(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the request cut short was never spent from the budget")
+	}
+}
+
+// toolCallRun runs an orchestrator whose model makes calls in its first
+// response, with exec as the executor, and returns the turns its second
+// request was sent.
+func toolCallRun(t *testing.T, calls []domain.ToolCall, exec func(ctx context.Context, req aitools.ExecutionRequest) domain.ToolResultPart) []domain.Turn {
+	t.Helper()
+	var second []domain.Turn
+	requests := 0
+	orch := &agentChatOrchestrator{
+		service: &mockChatService{chatStreamFn: func(_ context.Context, req domain.ChatRequest) (<-chan domain.ProviderEvent, error) {
+			ch := make(chan domain.ProviderEvent, 2)
+			requests++
+			if requests == 1 {
+				ch <- domain.ProviderEvent{ToolCalls: calls}
+			} else {
+				second = req.Turns
+				ch <- domain.ProviderEvent{TextDelta: "done"}
+			}
+			ch <- domain.ProviderEvent{Done: true}
+			close(ch)
+			return ch, nil
+		}},
+		toolCatalog:       fakeToolCatalog{},
+		toolExecutor:      &mockToolExecutor{executeToolFn: exec},
+		approvals:         &mockApprovalBroker{},
+		questions:         &mockQuestionBroker{},
+		maxToolIterations: defaultMaxToolIterations,
+	}
+	stream, err := orch.Stream(context.Background(), AgentChatRequest{UserID: 1, WorkspaceID: 1, Model: "test-model", Turns: []domain.Turn{domain.NewTextTurn(domain.RoleUser, "go")}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	collectEvents(t, stream)
+	return second
+}
+
+func call(id, name string) domain.ToolCall {
+	return domain.ToolCall{ID: id, Type: "function", Function: domain.ToolCallFunction{Name: name, Arguments: `{"path":"` + id + `"}`}}
+}
+
+// toolResultIDs lists the calls the tool results in turns answer, in order.
+func toolResultIDs(turns []domain.Turn) []string {
+	var ids []string
+	for _, turn := range turns {
+		for _, part := range turn.Parts {
+			if part.Kind == domain.PartToolResult {
+				ids = append(ids, part.ToolResult.ToolCallID+"="+part.ToolResult.Content)
+			}
+		}
+	}
+	return ids
+}
+
+func TestAgentChatOrchestrator_RunsReadOnlyCallsTogether(t *testing.T) {
+	// Each read waits until all three have started, which only calls run
+	// at the same time can do.
+	var started sync.WaitGroup
+	started.Add(3)
+	allStarted := make(chan struct{})
+	go func() { started.Wait(); close(allStarted) }()
+	calls := []domain.ToolCall{call("a", "read_file"), call("b", "search_files"), call("c", "list_files")}
+	turns := toolCallRun(t, calls, func(_ context.Context, req aitools.ExecutionRequest) domain.ToolResultPart {
+		started.Done()
+		select {
+		case <-allStarted:
+		case <-time.After(5 * time.Second):
+			return domain.ToolResultPart{Content: "ran alone", IsError: true}
+		}
+		return domain.ToolResultPart{Name: req.ToolName, Content: req.ToolName}
+	})
+	got := toolResultIDs(turns)
+	want := []string{"a=read_file", "b=search_files", "c=list_files"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("results %q, want %q", got, want)
+	}
+}
+
+func TestAgentChatOrchestrator_RunsACallThatWritesOnItsOwn(t *testing.T) {
+	var mu sync.Mutex
+	var log []string
+	calls := []domain.ToolCall{call("a", "read_file"), call("b", "edit_file"), call("c", "read_file"), call("d", "read_file")}
+	turns := toolCallRun(t, calls, func(_ context.Context, req aitools.ExecutionRequest) domain.ToolResultPart {
+		mu.Lock()
+		log = append(log, "start "+req.ToolName)
+		mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+		mu.Lock()
+		log = append(log, "end "+req.ToolName)
+		mu.Unlock()
+		return domain.ToolResultPart{Name: req.ToolName, Content: req.ToolName}
+	})
+	// The edit starts only once the read before it ended, and ends before
+	// the reads after it start.
+	if len(log) != 8 || log[0] != "start read_file" || log[1] != "end read_file" || log[2] != "start edit_file" || log[3] != "end edit_file" {
+		t.Fatalf("ran %q", log)
+	}
+	if got := toolResultIDs(turns); !slices.Equal(got, []string{"a=read_file", "b=edit_file", "c=read_file", "d=read_file"}) {
+		t.Fatalf("results %q", got)
+	}
+}
+
+// scriptedChat answers each model request with the next response in turn
+// and keeps the requests it was sent.
+type scriptedChat struct {
+	mu        sync.Mutex
+	responses [][]domain.ProviderEvent
+	requests  []domain.ChatRequest
+}
+
+func (s *scriptedChat) orchestrator() *agentChatOrchestrator {
+	return &agentChatOrchestrator{
+		service: &mockChatService{
+			findModelFn: func(modelID string) (domain.Model, error) {
+				return domain.Model{ID: modelID, Name: "Test Model"}, nil
+			},
+			chatStreamFn: func(_ context.Context, req domain.ChatRequest) (<-chan domain.ProviderEvent, error) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if len(s.requests) >= len(s.responses) {
+					return nil, fmt.Errorf("unexpected request %d", len(s.requests)+1)
+				}
+				response := s.responses[len(s.requests)]
+				s.requests = append(s.requests, req)
+				ch := make(chan domain.ProviderEvent, len(response)+1)
+				for _, event := range response {
+					ch <- event
+				}
+				ch <- domain.ProviderEvent{Done: true}
+				close(ch)
+				return ch, nil
+			},
+		},
+		toolCatalog:       fakeToolCatalog{},
+		toolExecutor:      &mockToolExecutor{},
+		approvals:         &mockApprovalBroker{},
+		questions:         &mockQuestionBroker{},
+		maxToolIterations: defaultMaxToolIterations,
+	}
+}
+
+func (s *scriptedChat) requestCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.requests)
+}
+
+func runScripted(t *testing.T, chat *scriptedChat, running func() []int64) []domain.ClientEvent {
+	t.Helper()
+	stream, err := chat.orchestrator().Stream(context.Background(), AgentChatRequest{
+		UserID:           1,
+		WorkspaceID:      1,
+		CurrentRunID:     5,
+		Model:            "test-model",
+		Turns:            []domain.Turn{domain.NewTextTurn(domain.RoleUser, "go")},
+		RunningSubAgents: running,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return collectEvents(t, stream)
+}
+
+func eventsWith(events []domain.ClientEvent, has func(domain.ClientEvent) bool) []domain.ClientEvent {
+	var found []domain.ClientEvent
+	for _, event := range events {
+		if has(event) {
+			found = append(found, event)
+		}
+	}
+	return found
+}
+
+// A response with neither text nor a tool call, such as one that only
+// reasoned, is answered with a notice once; a second in a row fails the run
+// rather than end it as done.
+func TestAgentChatOrchestrator_TwoEmptyResponsesFailTheRun(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		response []domain.ProviderEvent
+	}{
+		{name: "only reasoning", response: []domain.ProviderEvent{
+			{ReasoningDelta: "Let me write weapons.js."},
+			{Usage: &domain.Usage{OutputTokens: 9079}},
+		}},
+		{name: "nothing", response: nil},
+		{name: "only whitespace", response: []domain.ProviderEvent{{TextDelta: "\n\n"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := &scriptedChat{responses: [][]domain.ProviderEvent{tc.response, tc.response}}
+			events := runScripted(t, chat, nil)
+
+			notices := eventsWith(events, func(e domain.ClientEvent) bool { return e.Notice != "" })
+			if len(notices) != 1 || notices[0].Notice != emptyResponseNotice {
+				t.Fatalf("expected the model to be told once that its response was empty, got %+v", notices)
+			}
+			failures := eventsWith(events, func(e domain.ClientEvent) bool { return e.ErrorMessage != "" })
+			want := "Test Model ended two responses in a row without any text or tool call, so the run stopped"
+			if len(failures) != 1 || failures[0].ErrorMessage != want {
+				t.Fatalf("expected the run to fail with %q, got %+v", want, events)
+			}
+			if last := events[len(events)-1]; !last.Done {
+				t.Fatalf("expected the run to end, got %+v", last)
+			}
+			if chat.requestCount() != 2 {
+				t.Fatalf("expected 2 model requests, got %d", chat.requestCount())
+			}
+		})
+	}
+}
+
+// A model told its response was empty that then does its work ends as usual,
+// and is never sent the empty response, which a provider would refuse.
+func TestAgentChatOrchestrator_EmptyResponseIsToldOnceAndLeftOut(t *testing.T) {
+	chat := &scriptedChat{responses: [][]domain.ProviderEvent{
+		{{ReasoningDelta: "Let me write weapons.js."}},
+		{{ToolCalls: []domain.ToolCall{call("write-1", "write_file")}}},
+		{{TextDelta: "Wrote weapons.js."}},
+	}}
+	events := runScripted(t, chat, nil)
+
+	if failures := eventsWith(events, func(e domain.ClientEvent) bool { return e.ErrorMessage != "" }); len(failures) != 0 {
+		t.Fatalf("expected the run to end as done, got %+v", failures)
+	}
+	if chat.requestCount() != 3 {
+		t.Fatalf("expected 3 model requests, got %d", chat.requestCount())
+	}
+
+	// The second request follows the user's message with the notice alone.
+	second := chat.requests[1].Turns
+	asked, notice := second[len(second)-2], second[len(second)-1]
+	if asked.Role != domain.RoleUser || asked.Notice || asked.Text() != "go" {
+		t.Fatalf("expected the user's message before the notice, with no empty response between, got %+v", asked)
+	}
+	if notice.Role != domain.RoleUser || !notice.Notice || notice.Text() != emptyResponseNotice {
+		t.Fatalf("expected the notice as a user turn marked as devpad's, got %+v", notice)
+	}
+}
+
+// Once the model has done something, an empty response is told again rather
+// than ending the run.
+func TestAgentChatOrchestrator_EmptyResponseNoticeIsEarnedAgain(t *testing.T) {
+	chat := &scriptedChat{responses: [][]domain.ProviderEvent{
+		nil,
+		{{ToolCalls: []domain.ToolCall{call("read-1", "read_file")}}},
+		nil,
+		{{TextDelta: "Done."}},
+	}}
+	events := runScripted(t, chat, nil)
+
+	notices := eventsWith(events, func(e domain.ClientEvent) bool { return e.Notice != "" })
+	if len(notices) != 2 {
+		t.Fatalf("expected a notice for each empty response after work, got %+v", notices)
+	}
+	if failures := eventsWith(events, func(e domain.ClientEvent) bool { return e.ErrorMessage != "" }); len(failures) != 0 {
+		t.Fatalf("expected the run to end as done, got %+v", failures)
+	}
+	if chat.requestCount() != 4 {
+		t.Fatalf("expected 4 model requests, got %d", chat.requestCount())
+	}
+}
+
+// A model that ends its turn while its sub-agents run is told what that
+// does, and goes on; once it has waited for them, it ends as usual.
+func TestAgentChatOrchestrator_RemindsAModelOfItsRunningSubAgents(t *testing.T) {
+	var mu sync.Mutex
+	running := []int64{7, 9}
+	chat := &scriptedChat{responses: [][]domain.ProviderEvent{
+		{{TextDelta: "All done."}},
+		{{ToolCalls: []domain.ToolCall{call("wait-1", "wait_for_sub_agents")}}},
+		{{TextDelta: "Done, with both results."}},
+	}}
+	orch := chat.orchestrator()
+	orch.toolExecutor = &mockToolExecutor{executeToolFn: func(_ context.Context, req aitools.ExecutionRequest) domain.ToolResultPart {
+		mu.Lock()
+		running = nil
+		mu.Unlock()
+		return domain.ToolResultPart{Name: req.ToolName, Content: "both finished"}
+	}}
+
+	stream, err := orch.Stream(context.Background(), AgentChatRequest{
+		UserID: 1, WorkspaceID: 1, CurrentRunID: 5, Model: "test-model",
+		Turns: []domain.Turn{domain.NewTextTurn(domain.RoleUser, "go")},
+		RunningSubAgents: func() []int64 {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(running)
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	events := collectEvents(t, stream)
+
+	notices := eventsWith(events, func(e domain.ClientEvent) bool { return e.Notice != "" })
+	if len(notices) != 1 || !strings.Contains(notices[0].Notice, "Your sub-agents #7 and #9 are still running") {
+		t.Fatalf("expected one notice naming both sub-agents, got %+v", notices)
+	}
+	if failures := eventsWith(events, func(e domain.ClientEvent) bool { return e.ErrorMessage != "" }); len(failures) != 0 {
+		t.Fatalf("expected the run to end as done, got %+v", failures)
+	}
+	if chat.requestCount() != 3 {
+		t.Fatalf("expected 3 model requests, got %d", chat.requestCount())
+	}
+
+	// The model is sent its own answer, then the notice as devpad's turn.
+	second := chat.requests[1].Turns
+	answer, notice := second[len(second)-2], second[len(second)-1]
+	if answer.Role != domain.RoleAssistant || answer.Text() != "All done." {
+		t.Fatalf("expected the model's answer before the notice, got %+v", answer)
+	}
+	if notice.Role != domain.RoleUser || !notice.Notice || notice.Text() != notices[0].Notice {
+		t.Fatalf("expected the notice as a user turn marked as devpad's, got %+v", notice)
+	}
+}
+
+// A model told that ending its turn stops its sub-agents that ends its turn
+// again straight away means to: the run ends. Once it has done something
+// else, ending its turn earns another notice.
+func TestAgentChatOrchestrator_EndingTheTurnAgainEndsTheRun(t *testing.T) {
+	chat := &scriptedChat{responses: [][]domain.ProviderEvent{
+		{{TextDelta: "Done."}},
+		{{ToolCalls: []domain.ToolCall{call("read-1", "read_file")}}},
+		{{TextDelta: "Done now."}},
+		{{TextDelta: "Stop them, I have what I need."}},
+	}}
+	events := runScripted(t, chat, func() []int64 { return []int64{7} })
+
+	notices := eventsWith(events, func(e domain.ClientEvent) bool { return e.Notice != "" })
+	if len(notices) != 2 || !strings.Contains(notices[0].Notice, "Your sub-agent #7 is still running") {
+		t.Fatalf("expected a notice for each end after work, got %+v", notices)
+	}
+	if failures := eventsWith(events, func(e domain.ClientEvent) bool { return e.ErrorMessage != "" }); len(failures) != 0 {
+		t.Fatalf("expected the run to end as done, got %+v", failures)
+	}
+	if chat.requestCount() != 4 {
+		t.Fatalf("expected the run to end at the fourth response, got %d requests", chat.requestCount())
 	}
 }

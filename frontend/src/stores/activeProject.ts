@@ -1,17 +1,40 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { projectApi, type ConversionNotice, type GitPushEvent, type Project, type RepoBranch, type Sandbox } from '@/api/projects'
-
-// A push notice, keyed by devpad's epoch and the push's sequence number.
-export type GitPushNotice = GitPushEvent & { key: string }
 import { taskApi, type Task } from '@/api/tasks'
 import { mergeRequestApi, type MergeRequest } from '@/api/mergeRequests'
+import { MAX_LATEST_SUBJECTS, pipelineApi, type BranchPipelineStanding, type Pipeline } from '@/api/pipelines'
+import { useToastStore, type ToastInput } from '@/stores/toasts'
 
 const POLL_INTERVAL_MS = 4000
+// How long the toast of a `git push devpad` shows. One that was refused goes
+// by itself too: whoever pushed, in a terminal or the assistant, was told
+// why there.
+const PUSH_SHOWN_MS = 8000
+const PUSH_REFUSED_SHOWN_MS = 15000
+
+// The toast for a `git push devpad`, so a push the IDE assistant made is as
+// visible as one made with the Publish button. Its key is devpad's epoch and
+// the push's sequence number, so a push told twice shows once.
+function pushToast(event: GitPushEvent, epoch: string): ToastInput {
+  const key = `git-push:${epoch}:${event.seq}`
+  if (event.ok) {
+    const sha = event.sha ? ` (${event.sha.slice(0, 7)})` : ''
+    return { tone: 'success', text: `Published ${event.branch} to the project with git push devpad${sha}`, key, duration: PUSH_SHOWN_MS }
+  }
+  const why = event.error ? `: ${event.error}` : ''
+  return { tone: 'error', text: `Refused git push of ${event.branch}${why}`, key, duration: PUSH_REFUSED_SHOWN_MS }
+}
+
+// What keeps a branch from being deleted, as devpad refuses it: a sandbox
+// owning it, an open merge request from it, or a task not yet merged or
+// cancelled that works on it or starts from it.
+export type BranchHolder = { kind: 'sandbox' } | { kind: 'mergeRequest'; id: number } | { kind: 'task'; id: number }
 
 // The project open in the IDE shell: its tasks, merge requests and agent
 // sandboxes, polled while the shell is mounted.
 export const useActiveProjectStore = defineStore('activeProject', () => {
+  const toasts = useToastStore()
   const projectId = ref<number | null>(null)
   const project = ref<Project | null>(null)
   const tasks = ref<Task[]>([])
@@ -20,6 +43,12 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
   // The canonical repo's branches, loaded on demand by the panels that need
   // them rather than on every poll.
   const branches = ref<RepoBranch[]>([])
+  // The newest pipeline of each open merge request, for the badges beside
+  // them.
+  const latestMergeRequestPipelines = ref<Pipeline[]>([])
+  // How each branch that runs pipelines stands for them, as the server
+  // says, for the badges beside them.
+  const pipelineBranchStandings = ref<Record<string, BranchPipelineStanding>>({})
   const loadError = ref('')
   const selectedTaskId = ref<number | null>(null)
   // The merge request open in its modal, which loads it by id.
@@ -27,9 +56,9 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
   // What converting a workspace into this project did, until dismissed.
   const conversion = ref<ConversionNotice | null>(null)
   let conversionLoaded = false
-  // Pushes made with `git push devpad` since the shell opened, until shown
-  // and dismissed. Each is keyed by devpad's epoch and its sequence number.
-  const gitPushes = ref<GitPushNotice[]>([])
+  // The toasts of pushes made with `git push devpad` since the shell opened,
+  // taken down when it moves to another project.
+  let pushToasts: number[] = []
   let gitActivitySeq: number | null = null
   let gitActivityEpoch: string | null = null
   // Many panels call refresh; only one activity request runs at a time, so
@@ -74,8 +103,22 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
     return tasks.value.find((t) => t.workspaceId === sandboxId)
   }
 
+  const mergeRequestPipelines = computed(() => new Map(latestMergeRequestPipelines.value.map((p) => [p.mergeRequestId, p])))
+
   function openMergeRequestFor(branch: string): MergeRequest | undefined {
     return openMergeRequests.value.find((mr) => mr.sourceBranch === branch)
+  }
+
+  function branchHolders(branch: string): BranchHolder[] {
+    const out: BranchHolder[] = []
+    if (sandboxes.value.some((s) => s.branch === branch)) out.push({ kind: 'sandbox' })
+    for (const mr of openMergeRequests.value) {
+      if (mr.sourceBranch === branch) out.push({ kind: 'mergeRequest', id: mr.id })
+    }
+    for (const t of tasks.value) {
+      if (t.status !== 'merged' && t.status !== 'cancelled' && (t.branch === branch || t.baseBranch === branch)) out.push({ kind: 'task', id: t.id })
+    }
+    return out
   }
 
   async function refresh() {
@@ -98,6 +141,7 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
         tasks.value = t.tasks ?? []
         mergeRequests.value = m.mergeRequests ?? []
         sandboxes.value = s.sandboxes ?? []
+        await refreshLatestPipelines()
       }
       if (project.value?.status === 'ready') await refreshGitActivity(id, gen)
       // Load the notice once, then follow it while devpad finishes it.
@@ -113,6 +157,30 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
     }
   }
 
+  // Reads how each branch that runs pipelines stands, and the newest
+  // pipeline of each open merge request. A badge is a convenience: the
+  // lists still load without them.
+  async function refreshLatestPipelines() {
+    const id = projectId.value
+    if (id === null || !ready.value) return
+    const gen = generation
+    const branches = project.value?.pipelineBranches ?? []
+    const mergeRequestIds = openMergeRequests.value.map((mr) => mr.id).slice(0, MAX_LATEST_SUBJECTS - branches.length)
+    if (branches.length === 0 && mergeRequestIds.length === 0) {
+      latestMergeRequestPipelines.value = []
+      pipelineBranchStandings.value = {}
+      return
+    }
+    try {
+      const res = await pipelineApi.latest(id, { branches, mergeRequestIds })
+      if (gen !== generation) return
+      latestMergeRequestPipelines.value = res.mergeRequests ?? []
+      pipelineBranchStandings.value = res.branches ?? {}
+    } catch {
+      // Keep the badges as they were.
+    }
+  }
+
   async function refreshGitActivity(id: number, gen: number) {
     if (gitActivityLoading) return
     gitActivityLoading = true
@@ -121,14 +189,8 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
       if (gen !== generation) return
       const restarted = gitActivityEpoch !== null && res.epoch !== gitActivityEpoch
       if (gitActivitySeq !== null && res.events.length > 0) {
-        const known = new Set(gitPushes.value.map((e) => e.key))
-        const fresh = res.events
-          .map((e) => ({ ...e, key: `${res.epoch}:${e.seq}` }))
-          .filter((e) => !known.has(e.key))
-        if (fresh.length > 0) {
-          gitPushes.value = [...gitPushes.value, ...fresh]
-          if (fresh.some((e) => e.ok) && branches.value.length > 0) void refreshBranches()
-        }
+        for (const event of res.events) pushToasts.push(toasts.show(pushToast(event, res.epoch)))
+        if (res.events.some((e) => e.ok) && branches.value.length > 0) void refreshBranches()
       }
       // The cursor only moves forward, except across a devpad restart,
       // where the sequence starts again.
@@ -139,10 +201,6 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
     } finally {
       gitActivityLoading = false
     }
-  }
-
-  function dismissGitPush(key: string) {
-    gitPushes.value = gitPushes.value.filter((e) => e.key !== key)
   }
 
   async function refreshBranches() {
@@ -174,12 +232,15 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
     mergeRequests.value = []
     sandboxes.value = []
     branches.value = []
+    latestMergeRequestPipelines.value = []
+    pipelineBranchStandings.value = {}
     loadError.value = ''
     selectedTaskId.value = null
     selectedMergeRequestId.value = null
     conversion.value = null
     conversionLoaded = false
-    gitPushes.value = []
+    for (const id of pushToasts) toasts.dismiss(id)
+    pushToasts = []
     gitActivitySeq = null
     gitActivityEpoch = null
   }
@@ -201,7 +262,9 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
   }
 
   function setProject(p: Project) {
+    const ticked = project.value?.pipelineBranches?.join('\n')
     project.value = p
+    if (p.pipelineBranches?.join('\n') !== ticked) void refreshLatestPipelines()
   }
 
   async function dismissConversion() {
@@ -229,11 +292,13 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
     mergeRequests,
     sandboxes,
     branches,
+    latestMergeRequestPipelines,
+    pipelineBranchStandings,
+    mergeRequestPipelines,
     loadError,
     selectedTaskId,
     selectedMergeRequestId,
     conversion,
-    gitPushes,
     ready,
     selectedTask,
     openMergeRequests,
@@ -244,13 +309,14 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
     mergeRequestByTask,
     sandboxTask,
     openMergeRequestFor,
+    branchHolders,
     refresh,
     refreshBranches,
+    refreshLatestPipelines,
     open,
     close,
     setProject,
     dismissConversion,
-    dismissGitPush,
     upsertTask,
     removeTask,
   }

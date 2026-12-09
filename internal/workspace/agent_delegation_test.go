@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
 	"github.com/devpad-org/devpad/internal/auth"
@@ -318,47 +321,316 @@ func multipartUploadBody(t *testing.T, targetPath, filename, content string) (*b
 	return body, writer.FormDataContentType()
 }
 
-func TestGitActionDelegatesAgentRequest(t *testing.T) {
+func TestGitJobsDelegateAgentRequests(t *testing.T) {
 	var wantToken string
+	var asked []string
 	svc, ws := setupAgentBackedWorkspace(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/git/action" {
-			t.Fatalf("unexpected agent path %q", r.URL.Path)
-		}
-		if r.Method != http.MethodPost {
-			t.Fatalf("expected POST, got %s", r.Method)
-		}
 		if got := r.Header.Get("X-Devpad-Agent-Token"); got != wantToken {
 			t.Fatalf("expected agent token %q, got %q", wantToken, got)
 		}
-
-		var req agent.GitActionRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("decoding git action request: %v", err)
-		}
-		if req.Action != "commit" || req.Message != "ship it" || len(req.Files) != 1 || req.Files[0] != "main.go" {
-			t.Fatalf("unexpected git action request: %+v", req)
-		}
-		if req.UserName != "Dev Pad" || req.UserEmail != "devpad@example.com" {
-			t.Fatalf("unexpected git user fields: %+v", req)
-		}
-
+		asked = append(asked, r.Method+" "+r.URL.RequestURI())
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(agent.GitActionResult{Success: true, Output: "committed"})
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/git/jobs":
+			var req struct {
+				ID string `json:"id"`
+				agent.GitActionRequest
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decoding git job request: %v", err)
+			}
+			if req.ID != "job-12345678" || req.Action != "commit" || req.Message != "ship it" || len(req.Files) != 1 || req.Files[0] != "main.go" {
+				t.Fatalf("unexpected git job request: %+v", req)
+			}
+			if req.UserName != "Dev Pad" || req.UserEmail != "devpad@example.com" {
+				t.Fatalf("unexpected git user fields: %+v", req)
+			}
+			if req.OnBranch != "feature" {
+				t.Fatalf("OnBranch = %q, want feature", req.OnBranch)
+			}
+			if !req.KeepPublished {
+				t.Fatal("KeepPublished not passed on")
+			}
+			json.NewEncoder(w).Encode(agent.GitJob{ID: req.ID, Action: req.Action, State: "running"})
+		case "GET /api/git/jobs/job-12345678":
+			json.NewEncoder(w).Encode(agent.GitJob{ID: "job-12345678", Action: "commit", State: agent.GitJobDone, Result: &agent.GitActionResult{Success: true, Output: "committed"}})
+		case "POST /api/git/jobs/job-12345678/stop":
+			json.NewEncoder(w).Encode(agent.GitJob{ID: "job-12345678", Action: "commit", State: "running", Stopping: true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{"error": "no such git job"})
+		}
 	})
 	wantToken = ws.AgentToken
+	ctx := context.Background()
 
-	result, err := svc.GitAction(context.Background(), 1, ws.ID, GitActionRequest{
+	job, err := svc.StartGitJob(ctx, 1, ws.ID, "job-12345678", GitActionRequest{
 		Action:    "commit",
 		Files:     []string{"main.go"},
 		Message:   "ship it",
 		UserName:  "Dev Pad",
 		UserEmail: "devpad@example.com",
-	})
-	if err != nil {
-		t.Fatalf("git action failed: %v", err)
+		OnBranch:  "feature",
+
+		KeepPublished: true,
+	}, 2*time.Second)
+	if err != nil || job.Done() || job.Action != "commit" {
+		t.Fatalf("starting: %+v %v", job, err)
 	}
-	if !result.Success || result.Output != "committed" {
-		t.Fatalf("unexpected result: %+v", result)
+	job, err = svc.GitJob(ctx, 1, ws.ID, "job-12345678", time.Hour)
+	if err != nil || !job.Done() || job.Result == nil || !job.Result.Success || job.Result.Output != "committed" {
+		t.Fatalf("reading: %+v %v", job, err)
+	}
+	job, err = svc.StopGitJob(ctx, 1, ws.ID, "job-12345678")
+	if err != nil || !job.Stopping {
+		t.Fatalf("stopping: %+v %v", job, err)
+	}
+	// A wait is passed on, no longer than one request may take.
+	want := []string{"POST /api/git/jobs?wait_ms=2000", "GET /api/git/jobs/job-12345678?wait_ms=300000", "POST /api/git/jobs/job-12345678/stop"}
+	if !slices.Equal(asked, want) {
+		t.Fatalf("asked the agent %v, want %v", asked, want)
+	}
+
+	// A job the agent doesn't have is its 404, which the IDE takes for one
+	// lost as the workspace started again.
+	var agentErr *agent.AgentError
+	if _, err := svc.GitJob(ctx, 1, ws.ID, "job-87654321", 0); !errors.As(err, &agentErr) || agentErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("reading a job there isn't: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/workspaces/1/git/jobs/job-87654321", nil)
+	req.SetPathValue("id", strconv.FormatInt(ws.ID, 10))
+	req.SetPathValue("job", "job-87654321")
+	NewHandler(svc, nil).HandleGitJob(rec, authedRequest(req, testUser(1)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("reading a job there isn't: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A workspace keeps its agent until it starts again. One from before git
+// actions ran as jobs has no route to start one, and devpad runs none on it:
+// it couldn't follow the action, nor stop it.
+func TestGitJobsAreRefusedOnAnOutdatedAgent(t *testing.T) {
+	asked := 0
+	svc, ws := setupAgentBackedWorkspace(t, func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		http.NotFound(w, r)
+	})
+	ctx := context.Background()
+	if _, err := svc.StartGitJob(ctx, 1, ws.ID, "job-12345678", GitActionRequest{Action: "commit"}, 0); !errors.Is(err, ErrAgentOutdated) {
+		t.Fatalf("starting a job: %v", err)
+	}
+
+	body := strings.NewReader(`{"id":"job-12345678","action":"commit","message":"m"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/workspaces/1/git/jobs", body)
+	req.SetPathValue("id", strconv.FormatInt(ws.ID, 10))
+	rec := httptest.NewRecorder()
+	NewHandler(svc, nil).HandleStartGitJob(rec, authedRequest(req, testUser(1)))
+	var refused struct{ Error, Reason string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &refused); err != nil {
+		t.Fatalf("decoding %s: %v", rec.Body, err)
+	}
+	if rec.Code != http.StatusConflict || refused.Reason != "agent_outdated" || !strings.Contains(refused.Error, "restart the workspace") {
+		t.Fatalf("starting a job: %d %s", rec.Code, rec.Body)
+	}
+	if asked != 2 {
+		t.Fatalf("asked the agent %d times, want once for each start", asked)
+	}
+}
+
+// A job devpad has yet to hand the agent, as while a project branch's bundle
+// is on its way, is said to be starting, never missing: its caller would take
+// one that's missing for one that never ran.
+func TestGitJobIsStartingUntilTheAgentHasIt(t *testing.T) {
+	has := make(chan struct{})
+	svc, ws := setupAgentBackedWorkspace(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		select {
+		case <-has:
+			json.NewEncoder(w).Encode(agent.GitJob{ID: "job-12345678", Action: "checkout", State: "running"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{"error": "no such git job"})
+		}
+	})
+	ctx := context.Background()
+
+	_, started := svc.(*service).GitJobStarting(ctx, ws.ID, "job-12345678")
+	job, err := svc.GitJob(ctx, 1, ws.ID, "job-12345678", 20*time.Millisecond)
+	if err != nil || job.State != agent.GitJobStarting || job.ID != "job-12345678" {
+		t.Fatalf("while it starts: %+v %v", job, err)
+	}
+	// Only that job, and only in that workspace.
+	if _, err := svc.GitJob(ctx, 1, ws.ID, "job-87654321", time.Hour); !noSuchGitJob(err) {
+		t.Fatalf("another job meanwhile: %v", err)
+	}
+
+	// A wait ends as soon as the agent has the job.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(has)
+		started()
+	}()
+	begin := time.Now()
+	job, err = svc.GitJob(ctx, 1, ws.ID, "job-12345678", time.Minute)
+	if err != nil || job.State != "running" || time.Since(begin) > 10*time.Second {
+		t.Fatalf("once it has started, after %v: %+v %v", time.Since(begin), job, err)
+	}
+	started()
+	if svc.(*service).gitJobStarted(ws.ID, "job-12345678") != nil {
+		t.Fatal("still noted as starting")
+	}
+}
+
+// The agent's answer that it has no such job is read against whether devpad
+// was starting the job before it was asked: a start that ends between the
+// answer and the reading leaves a job the agent has by then, which its
+// caller would take for one that never ran.
+func TestGitJobThatStartsAsItIsAskedForIsFound(t *testing.T) {
+	ends := make(chan func(), 1)
+	svc, ws := setupAgentBackedWorkspace(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		select {
+		case started := <-ends:
+			// Answered from before the agent had the job, which devpad is
+			// done starting by the time the answer is read.
+			started()
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{"error": "no such git job"})
+		default:
+			json.NewEncoder(w).Encode(agent.GitJob{ID: "job-12345678", Action: "checkout", State: "running"})
+		}
+	})
+	ctx := context.Background()
+
+	_, started := svc.(*service).GitJobStarting(ctx, ws.ID, "job-12345678")
+	ends <- started
+	job, err := svc.GitJob(ctx, 1, ws.ID, "job-12345678", time.Minute)
+	if err != nil || job.State != "running" {
+		t.Fatalf("a job that started as it was asked for: %+v %v", job, err)
+	}
+}
+
+// A job asked to stop while devpad is still handing it to the agent has its
+// start given up, and is refused as stopped before it began. The agent has
+// no such job yet, and a stop that only asked it would be lost: the job
+// would then start, and run to its end.
+func TestStoppingAGitJobGivesUpItsStart(t *testing.T) {
+	arrived, gone := make(chan struct{}), make(chan struct{})
+	stops := make(chan struct{}, 8)
+	svc, ws := setupAgentBackedWorkspace(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/git/jobs":
+			// On its way, the start never gets as far as a job.
+			io.Copy(io.Discard, r.Body)
+			close(arrived)
+			<-r.Context().Done()
+			close(gone)
+			return
+		case "POST /api/git/jobs/job-12345678/stop":
+			stops <- struct{}{}
+		}
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"error": "no such git job"})
+	})
+	// Ended with the test, so that a start left waiting doesn't outlast it.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	rec := httptest.NewRecorder()
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		body := strings.NewReader(`{"id":"job-12345678","action":"pull"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/workspaces/1/git/jobs?wait_ms=60000", body).WithContext(ctx)
+		req.SetPathValue("id", strconv.FormatInt(ws.ID, 10))
+		NewHandler(svc, nil).HandleStartGitJob(rec, authedRequest(req, testUser(1)))
+	}()
+	<-arrived
+
+	// The stop's answer is the agent's, once the start is over: no such job.
+	if job, err := svc.StopGitJob(ctx, 1, ws.ID, "job-12345678"); !noSuchGitJob(err) {
+		t.Fatalf("stopping a job still starting: %+v %v", job, err)
+	}
+	for _, c := range []chan struct{}{answered, gone} {
+		select {
+		case <-c:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the start went on though its job was stopped")
+		}
+	}
+	var refused struct{ Error, Reason string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &refused); err != nil {
+		t.Fatalf("decoding %s: %v", rec.Body, err)
+	}
+	if rec.Code != http.StatusConflict || refused.Reason != "cancelled" || refused.Error != GitJobStoppedText {
+		t.Fatalf("the start that was stopped: %d %s", rec.Code, rec.Body)
+	}
+	if len(stops) != 2 {
+		t.Fatalf("asked the agent to stop %d times, want before and after the start was given up", len(stops))
+	}
+	if svc.(*service).gitJobStarted(ws.ID, "job-12345678") != nil {
+		t.Fatal("still noted as starting")
+	}
+}
+
+// A stop that reaches the agent just before the job it is for does can find
+// the agent has the job once the start is given up. The start then answers
+// with the job, for its caller to follow, and the stop stops it.
+func TestStoppingAGitJobAsItStartsStopsIt(t *testing.T) {
+	arrived := make(chan struct{})
+	stops := make(chan struct{}, 8)
+	running := agent.GitJob{ID: "job-12345678", Action: "pull", State: "running"}
+	svc, ws := setupAgentBackedWorkspace(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/git/jobs":
+			// The agent has the job, and its request waits for it to end.
+			io.Copy(io.Discard, r.Body)
+			close(arrived)
+			<-r.Context().Done()
+		case "GET /api/git/jobs/job-12345678":
+			json.NewEncoder(w).Encode(running)
+		case "POST /api/git/jobs/job-12345678/stop":
+			stops <- struct{}{}
+			// The first stop came before the job.
+			if len(stops) == 1 {
+				w.WriteHeader(http.StatusNotFound)
+				json.NewEncoder(w).Encode(map[string]string{"error": "no such git job"})
+				return
+			}
+			stopping := running
+			stopping.Stopping = true
+			json.NewEncoder(w).Encode(stopping)
+		}
+	})
+	// Ended with the test, so that a start left waiting doesn't outlast it.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	type started struct {
+		job *agent.GitJob
+		err error
+	}
+	start := make(chan started, 1)
+	go func() {
+		job, err := svc.StartGitJob(ctx, 1, ws.ID, "job-12345678", GitActionRequest{Action: "pull"}, time.Minute)
+		start <- started{job, err}
+	}()
+	<-arrived
+
+	job, err := svc.StopGitJob(ctx, 1, ws.ID, "job-12345678")
+	if err != nil || !job.Stopping {
+		t.Fatalf("stopping a job as it starts: %+v %v", job, err)
+	}
+	select {
+	case got := <-start:
+		if got.err != nil || got.job.ID != "job-12345678" || got.job.Done() {
+			t.Fatalf("the start: %+v %v", got.job, got.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the start went on waiting though its job was stopped")
 	}
 }
 

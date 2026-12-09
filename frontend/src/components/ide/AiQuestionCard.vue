@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, watch } from 'vue'
+import AiStepIcon from '@/components/ide/AiStepIcon.vue'
 import { aiApi, type UserQuestion, type UserQuestionAnswer, type UserQuestionRequest, type UserQuestionResult } from '@/api/ai'
 
 const props = defineProps<{
@@ -91,6 +92,16 @@ async function submit(): Promise<void> {
   }
 }
 
+// What the user answered a question with: the choices' labels, then
+// anything they typed.
+function answerText(question: UserQuestion): string {
+  const chosen = (selections[question.id] ?? []).map(
+    (value) => question.options?.find((option) => option.value === value)?.label ?? value,
+  )
+  const custom = (customAnswers[question.id] ?? '').trim()
+  return [...chosen, ...(custom ? [custom] : [])].join(', ')
+}
+
 function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
   switch (status) {
     case 'answered':
@@ -108,20 +119,12 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
 <template>
   <div class="question-card" :class="{ pending: status === 'pending' }">
     <div class="question-card-header">
-      <span class="question-card-icon">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z" />
-          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 2-3 4" />
-          <path d="M12 17h.01" />
-        </svg>
-      </span>
-      <div class="question-card-heading">
-        <span class="question-card-title">{{ request.title || 'Clarification needed' }}</span>
-        <span class="question-card-subtitle">{{ statusLabel(status) }}</span>
-      </div>
+      <span class="question-card-icon"><AiStepIcon :name="status === 'answered' ? 'check' : 'question'" /></span>
+      <span class="question-card-title">{{ request.title || 'Clarification needed' }}</span>
+      <span v-if="status !== 'pending'" class="question-card-status" :class="status">{{ statusLabel(status) }}</span>
     </div>
 
-    <div class="question-list">
+    <div v-if="status === 'pending'" class="question-list">
       <div
         v-for="question in request.questions"
         :key="question.id"
@@ -134,33 +137,35 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
             :key="option.value"
             type="button"
             class="question-option"
-            :class="{ selected: isSelected(question, option.value) }"
-            :disabled="status !== 'pending'"
+            :class="{ selected: isSelected(question, option.value), multiple: question.type === 'multiple_choice' }"
+            :aria-pressed="isSelected(question, option.value)"
             @click="toggleOption(question, option.value)"
           >
             <span class="question-option-marker">
-              <svg v-if="isSelected(question, option.value)" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+              <svg v-if="isSelected(question, option.value)" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="20 6 9 17 4 12" />
               </svg>
             </span>
             <span>{{ option.label }}</span>
           </button>
         </div>
-        <label class="question-custom">
-          <span class="question-custom-label">
-            {{ question.type === 'text' ? 'Your answer' : 'Something else' }}
-          </span>
-          <textarea
-            class="question-custom-input"
-            rows="2"
-            :value="customAnswers[question.id] ?? ''"
-            :placeholder="question.placeholder || (question.type === 'text' ? 'Type your answer...' : 'Type a custom answer if none of the choices fit...')"
-            :disabled="status !== 'pending'"
-            @input="updateCustomAnswer(question, $event)"
-          />
-        </label>
+        <textarea
+          class="question-custom-input"
+          rows="2"
+          :value="customAnswers[question.id] ?? ''"
+          :aria-label="question.type === 'text' ? 'Your answer' : 'Something else'"
+          :placeholder="question.placeholder || (question.type === 'text' ? 'Type your answer…' : 'Or type something else…')"
+          @input="updateCustomAnswer(question, $event)"
+        />
       </div>
     </div>
+    <dl v-else class="question-answers">
+      <div v-for="question in request.questions" :key="question.id" class="question-answer">
+        <dt>{{ question.prompt }}</dt>
+        <dd v-if="answerText(question)">{{ answerText(question) }}</dd>
+        <dd v-else class="none">No answer</dd>
+      </div>
+    </dl>
 
     <div v-if="status === 'pending'" class="question-actions">
       <button
@@ -171,15 +176,6 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
       >
         Submit answer
       </button>
-      <span class="question-hint">Custom answers are accepted.</span>
-    </div>
-    <div v-else class="question-resolved">
-      <span
-        class="question-badge"
-        :class="{ answered: status === 'answered', expired: status === 'expired', failed: status === 'failed' }"
-      >
-        {{ statusLabel(status) }}
-      </span>
     </div>
     <div v-if="error" class="question-error">
       {{ error }}
@@ -192,195 +188,199 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  margin: 8px 0;
-  padding: 12px;
+  padding: var(--space-3) 14px 14px;
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--bg-raised) 82%, var(--bg-elevated));
+  background: var(--bg-base);
 }
 
-/* Attention colors only while the question is waiting on the user. */
+/* Attention colours only while the question waits on the user. */
 .question-card.pending {
   border-color: var(--attention-border);
-  background:
-    radial-gradient(circle at top left, var(--attention-bg), transparent 44%),
-    color-mix(in srgb, var(--bg-raised) 82%, var(--bg-elevated));
+  background: var(--attention-bg);
 }
 
 .question-card-header {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .question-card-icon {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
   flex-shrink: 0;
-  border: 0.5px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-neutral);
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .question-card.pending .question-card-icon {
-  border-color: var(--attention-border);
-  background: var(--attention-bg);
   color: var(--attention);
 }
 
-.question-card-heading {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
 .question-card-title {
+  flex: 1;
+  min-width: 0;
   color: var(--text-primary);
-  font-size: 0.82rem;
-  font-weight: 700;
+  font-size: 0.93rem;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
-.question-card-subtitle {
-  color: var(--text-muted);
-  font-size: 0.7rem;
+.question-card-status {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  font-size: 0.786rem;
+  white-space: nowrap;
+}
+
+.question-card-status.expired,
+.question-card-status.failed {
+  color: var(--warning);
 }
 
 .question-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-4);
 }
 
 .question-item {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3);
-  border: 0.5px solid var(--border-hairline);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--bg-void) 24%, transparent);
 }
 
 .question-prompt {
   color: var(--text-primary);
-  font-size: 0.8rem;
-  font-weight: 600;
+  font-size: 0.93rem;
+  line-height: 1.5;
 }
 
 .question-options {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
+  gap: 6px;
 }
 
 .question-option {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  min-height: 30px;
-  padding: 5px 10px;
-  border: 0.5px solid var(--border-default);
+  min-height: 28px;
+  padding: 3px 10px 3px 8px;
+  border: 0.5px solid var(--border-strong);
   border-radius: var(--radius-md);
-  background: var(--bg-elevated);
+  background: var(--bg-base);
   color: var(--text-secondary);
-  font-size: 0.75rem;
-  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);
+  font-size: 0.857rem;
+  line-height: 1.35;
+  text-align: left;
+  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
 }
 
-.question-option:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
+.question-option:hover {
+  background: var(--bg-raised);
   color: var(--text-primary);
 }
 
 .question-option.selected {
-  border-color: var(--accent-border);
-  background: var(--accent-glow);
-  color: var(--accent);
-}
-
-.question-option:disabled {
-  cursor: default;
-  opacity: 0.72;
+  border-color: var(--accent);
+  background: var(--bg-raised);
+  color: var(--text-primary);
 }
 
 .question-option-marker {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
-  border: 0.5px solid currentColor;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  border: 1px solid var(--text-dim);
   border-radius: 50%;
-  color: inherit;
-  opacity: 0.85;
 }
 
-.question-custom {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+.question-option.multiple .question-option-marker {
+  border-radius: var(--radius-sm);
 }
 
-.question-custom-label {
-  color: var(--text-muted);
-  font-size: 0.7rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+.question-option.selected .question-option-marker {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--text-on-accent);
 }
 
 .question-custom-input {
   width: 100%;
-  min-height: 54px;
-  padding: 8px 10px;
-  border: 0.5px solid var(--border-default);
+  min-height: 52px;
+  padding: var(--space-2) 10px;
+  border: 0.5px solid var(--border-strong);
   border-radius: var(--radius-md);
-  background: var(--bg-elevated);
+  background: var(--bg-base);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 0.78rem;
-  line-height: 1.45;
+  font-size: 0.857rem;
+  line-height: 1.5;
   resize: vertical;
   outline: none;
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background var(--transition-fast);
+  transition: border-color var(--transition-fast);
+}
+
+.question-custom-input::placeholder {
+  color: var(--text-dim);
 }
 
 .question-custom-input:focus {
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 3px var(--accent-glow);
+  border-color: var(--accent);
 }
 
-.question-custom-input:disabled {
-  cursor: default;
-  opacity: 0.72;
+.question-answers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.question-answer dt {
+  color: var(--text-tertiary);
+  font-size: 0.857rem;
+  line-height: 1.5;
+}
+
+.question-answer dd {
+  margin: 2px 0 0;
+  color: var(--text-primary);
+  font-size: 0.93rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.question-answer dd.none {
+  color: var(--text-tertiary);
 }
 
 .question-actions {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  flex-wrap: wrap;
 }
 
 .question-submit {
-  min-height: 30px;
-  padding: 5px 14px;
-  border: 0.5px solid var(--accent-border);
+  min-height: 28px;
+  padding: 0 14px;
+  border: 0.5px solid var(--accent);
   border-radius: var(--radius-md);
   background: var(--accent);
   color: var(--text-on-accent);
-  font-size: 0.75rem;
-  font-weight: 700;
-  transition: opacity var(--transition-fast), transform var(--transition-fast), background var(--transition-fast);
+  font-size: 0.857rem;
+  font-weight: 600;
+  transition: background var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
 }
 
 .question-submit:hover:not(:disabled) {
-  transform: translateY(-1px);
+  border-color: var(--accent-dim);
+  background: var(--accent-dim);
 }
 
 .question-submit:disabled {
@@ -388,41 +388,9 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
   opacity: 0.45;
 }
 
-.question-hint {
-  color: var(--text-muted);
-  font-size: 0.72rem;
-}
-
-.question-resolved {
-  display: flex;
-  align-items: center;
-}
-
-.question-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-}
-
-.question-badge.answered {
-  border: 0.5px solid var(--success-border);
-  background: var(--success-bg);
-  color: var(--accent-green);
-}
-
-.question-badge.expired,
-.question-badge.failed {
-  border: 0.5px solid var(--warning-border);
-  background: var(--warning-bg);
-  color: var(--accent-amber);
-}
-
 .question-error {
-  color: var(--accent-rose);
-  font-size: 0.72rem;
+  color: var(--error);
+  font-size: 0.857rem;
 }
 
 /* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts: touch-sized choices. */
@@ -430,13 +398,13 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
   .question-option {
     min-height: 44px;
     padding: var(--space-2) var(--space-3);
-    font-size: 0.85rem;
+    font-size: 0.9rem;
   }
 
   .question-submit {
     flex: 1;
     min-height: 44px;
-    font-size: 0.85rem;
+    font-size: 0.9rem;
   }
 }
 </style>

@@ -24,21 +24,19 @@ const agentOutdated = computed(() =>
 )
 
 const info = ref<WorkspaceInfo | null>(null)
-const loading = ref(false)
+// Why the last read failed, kept until one succeeds, so the panel doesn't
+// blink between loading and the error with each poll while reads fail.
 const error = ref('')
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 async function refresh() {
   if (!props.workspaceId) return
-  loading.value = !info.value
-  error.value = ''
   try {
     info.value = await workspaceApi.getInfo(props.workspaceId)
+    error.value = ''
   } catch (e: any) {
     error.value = e.message || 'Failed to load workspace info'
-  } finally {
-    loading.value = false
   }
 }
 
@@ -120,7 +118,7 @@ onUnmounted(() => {
 
     <div v-if="actionError" class="info-error">{{ actionError }}</div>
 
-    <div v-if="loading && !info" class="info-loading">
+    <div v-if="!info && !error" class="info-loading">
       <div class="info-spinner" />
       Loading…
     </div>

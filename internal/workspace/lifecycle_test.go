@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -160,5 +162,73 @@ func TestRestartRefusedWhileRebuilding(t *testing.T) {
 
 	if _, err := svc.Restart(ctx, 1, ws.ID); !errors.Is(err, ErrRebuilding) {
 		t.Fatalf("restart during rebuild: got %v, want ErrRebuilding", err)
+	}
+}
+
+// Docker finishes a start, stop or restart whose request goes away, as when
+// the tab that asked for it closes, so devpad finishes it too: it records
+// the workspace's status, and starts or stops its services.
+func TestLifecycleOutlivesItsRequest(t *testing.T) {
+	svc, ra := setupSandboxService(t)
+	s := svc.(*service)
+	sidecars := &fakeSidecars{}
+	s.SetSidecarService(sidecars)
+	cm := s.container.(*mockContainerManager)
+	ws, err := svc.CreateProjectWorkspace(context.Background(), 1, ProjectWorkspaceSpec{ProjectID: 7, Name: "project"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// goesAway is a request's context, which ends as Docker works on it.
+	goesAway := func(hook *func()) context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		*hook = cancel
+		t.Cleanup(func() { *hook = nil })
+		return ctx
+	}
+	status := func() Status {
+		t.Helper()
+		got, err := svc.Get(context.Background(), 1, ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Status
+	}
+	// synced reports whether the agent was sent the services' variables
+	// since it was last asked.
+	seen := 0
+	synced := func() bool {
+		paths := ra.paths()
+		defer func() { seen = len(paths) }()
+		return slices.Contains(paths[seen:], "/api/env/services?")
+	}
+	synced()
+
+	if _, err := svc.Restart(goesAway(&cm.onRestart), 1, ws.ID); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	if !synced() {
+		t.Fatal("the restart gave up before syncing the services' variables")
+	}
+
+	sidecars.calls = nil
+	if _, err := svc.Stop(goesAway(&cm.onStop), 1, ws.ID); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if got := status(); got != StatusStopped {
+		t.Fatalf("status after stop = %q", got)
+	}
+	if want := []string{fmt.Sprintf("stop-all %d", ws.ID)}; !slices.Equal(sidecars.calls, want) {
+		t.Fatalf("services: %v, want %v", sidecars.calls, want)
+	}
+
+	sidecars.calls = nil
+	if _, err := svc.Start(goesAway(&cm.onStart), 1, ws.ID); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if got := status(); got != StatusRunning {
+		t.Fatalf("status after start = %q", got)
+	}
+	if want := []string{fmt.Sprintf("start-all %d", ws.ID)}; !slices.Equal(sidecars.calls, want) || !synced() {
+		t.Fatalf("services: %v, want %v and their variables synced", sidecars.calls, want)
 	}
 }

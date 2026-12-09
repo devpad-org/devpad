@@ -1,4 +1,5 @@
 import { ApiError, apiClient } from './client'
+import type { GitJob } from './git'
 
 export type ProjectStatus = 'creating' | 'ready' | 'error'
 
@@ -10,6 +11,15 @@ export interface Project {
   // Every branch that changes only through merge requests, the default
   // first. Merge requests can target any of them.
   protectedBranches: string[]
+  // The protected branches a task's merge request merges into on its own
+  // once a review agent approves it.
+  autoMergeBranches: string[]
+  // The protected branches that run the project's pipeline, and whose
+  // merge requests do.
+  pipelineBranches: string[]
+  // The pipeline, in the format of .devpad/pipeline.yml, for commits that
+  // have no pipeline file; empty for none.
+  pipelineConfig: string
   upstreamUrl: string
   setupScript: string
   // The body of a Dockerfile devpad builds on its workspace image for the
@@ -69,6 +79,12 @@ export interface BranchesInput {
   defaultBranch: string
   // May include the default branch; it is always protected.
   protectedBranches: string[]
+  // Protected branches, of those above, that a task's merge request merges
+  // into once a review agent approves it. Left out, the project's are kept.
+  autoMergeBranches?: string[]
+  // Protected branches, of those above, that run the project's pipeline.
+  // Left out, the project's are kept.
+  pipelineBranches?: string[]
 }
 
 export interface PushResult {
@@ -154,6 +170,7 @@ export interface ProjectEnvironment {
   workspaceStale: boolean
 }
 
+// What a switch to a project branch did, once it has switched.
 export interface CheckoutResult {
   branch: string
   // The local branch's commit; it differs from upstreamSha when an existing
@@ -162,6 +179,9 @@ export interface CheckoutResult {
   upstream: string
   upstreamSha: string
   created: boolean
+  // What the post-checkout hook said where it failed, once the branch was
+  // checked out.
+  hookError?: string
 }
 
 export interface RepoDiffFile {
@@ -173,10 +193,17 @@ export interface RepoDiffFile {
   binary: boolean
 }
 
+// What merging a head into a base changes. Files compare from and to: the
+// merge base and the head, or, when the two have more than one merge base
+// and merge cleanly, the base and the trial merge, since no diff from one
+// merge base is sure to show what the merge does.
 export interface RepoDiff {
   baseSha: string
   headSha: string
   mergeBase: string
+  mergeBases: number
+  from: string
+  to: string
   files: RepoDiffFile[]
 }
 
@@ -362,7 +389,8 @@ export const projectApi = {
     return apiClient.delete(`/api/projects/${id}`)
   },
 
-  // Changes the default branch and the other protected branches.
+  // Changes the default branch, the other protected branches, and those
+  // merged into automatically.
   setBranches(id: number, input: BranchesInput): Promise<{ project: Project }> {
     return apiClient.put(`/api/projects/${id}/branches`, input)
   },
@@ -422,9 +450,13 @@ export const projectApi = {
     return apiClient.post(`/api/projects/${id}/workspace`, {})
   },
 
-  // Checks out a canonical branch in the project workspace.
-  checkoutBranch(id: number, branch: string): Promise<CheckoutResult> {
-    return apiClient.post(`/api/projects/${id}/workspace/checkout`, { branch })
+  // Starts checking out a canonical branch in the project workspace, as
+  // the workspace's git job the caller names, and answers with the job, once
+  // it has ended if that is within waitMs. The job is then read and stopped
+  // as any of the workspace's git jobs is (gitApi.job). Only the workspace
+  // git store calls it.
+  checkoutBranch(id: number, branch: string, job: string, waitMs = 0): Promise<GitJob> {
+    return apiClient.post(`/api/projects/${id}/workspace/checkout?wait_ms=${waitMs}`, { branch, job })
   },
 
   // Publishes a branch of the project workspace; existing branches only

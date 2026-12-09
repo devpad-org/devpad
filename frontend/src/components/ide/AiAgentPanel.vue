@@ -1,32 +1,33 @@
 <script setup lang="ts">
 import DocLink from '@/components/DocLink.vue'
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
-import { aiApi, attachmentUrl, type AISkill, type ChatImage, type ChatMessage, type StreamEvent, type PlanStep, type ToolResult, type ApprovalDetail, type ApprovalRequest, type ApprovalResult, type ContextSize, type UserQuestion, type UserQuestionAnswer, type UserQuestionOption, type UserQuestionRequest, type UserQuestionResult } from '@/api/ai'
+import { aiApi, attachmentUrl, type AISkill, type ChatImage, type StreamEvent, type PlanStep, type ToolResult, type ContextSize, type UserQuestionAnswer } from '@/api/ai'
 import { useConversationStore } from '@/stores/chatHistory'
 import { useAgentRunStore, isAgentRunActiveStatus } from '@/stores/agentRuns'
 import { useAiAgentStore } from '@/stores/aiAgents'
 import { useAiModelStore } from '@/stores/aiModels'
 import { defaultAIModel, defaultThinkingEffort, isBuiltInAgentId, thinkingEffortLabel } from '@/utils/aiModels'
-import MarkdownMessage from '@/components/ide/MarkdownMessage.vue'
-import AiToolGroup from '@/components/ide/AiToolGroup.vue'
-import AiThinkingSection from '@/components/ide/AiThinkingSection.vue'
+import AiChatTurn from '@/components/ide/AiChatTurn.vue'
+import AiPlanBar from '@/components/ide/AiPlanBar.vue'
 import AiMessageCopyButton from '@/components/ide/AiMessageCopyButton.vue'
-import AiQuestionCard from '@/components/ide/AiQuestionCard.vue'
 import AiImageAttachments, { storedImageItems, type ImageAttachmentItem } from '@/components/ide/AiImageAttachments.vue'
-import ApprovalDetails from '@/components/ide/ApprovalDetails.vue'
-import type { BranchChange } from '@/components/ide/ideShell'
 import HandoffModal from '@/components/project/HandoffModal.vue'
 import type { Task } from '@/api/tasks'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import SelectMenu, { type SelectMenuOption } from '@/components/SelectMenu.vue'
 import {
-  hasToolResult,
-  planStepsFromToolArgs,
-  shouldRenderToolCall,
-  toolGroupKey,
-  type ToolDisplaySegment,
-  type ToolGroupDisplay,
-} from '@/components/ide/aiToolDisplay'
+  appendError,
+  applyRunEvent,
+  cloneDisplayMessages,
+  hasDisplayableRunEventContent,
+  markQuestionAnswered,
+  newDisplayMessage,
+  reconstructDisplayMessages,
+  type ApprovalSegment,
+  type DisplayMessage,
+  type PlanSegment,
+  type QuestionSegment,
+} from '@/components/ide/aiTranscript'
 
 const props = defineProps<{
   workspaceId: number
@@ -40,60 +41,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'clear-focused-run'): void
   (e: 'select-agent', agentId: string): void
-  (e: 'branch-changed', kind: BranchChange): void
 }>()
-
-interface TextSegment {
-  type: 'text'
-  content: string
-}
-
-interface ToolSegment extends ToolDisplaySegment {
-  type: 'tool'
-}
-
-interface ApprovalSegment {
-  type: 'approval'
-  id: string
-  // Set for actions other than sudo commands, such as starting an agent.
-  title?: string
-  command: string
-  details?: ApprovalDetail[]
-  status: 'pending' | ApprovalResult['status']
-  error?: string
-}
-
-interface QuestionSegment {
-  type: 'question'
-  request: UserQuestionRequest
-  status: 'pending' | UserQuestionResult['status']
-  answers: UserQuestionAnswer[]
-  selections: Record<string, string[]>
-  customAnswers: Record<string, string>
-  error?: string
-}
-
-interface PlanSegment {
-  type: 'plan'
-  steps: PlanStep[]
-}
-
-interface ThinkingSegment {
-  type: 'thinking'
-  content: string
-}
-
-type MessageSegment = TextSegment | ToolSegment | ApprovalSegment | QuestionSegment | PlanSegment | ThinkingSegment
-
-type MessageRenderItem = MessageSegment | ToolGroupDisplay
-
-interface DisplayMessage {
-  role: 'user' | 'assistant'
-  content: string
-  segments: MessageSegment[]
-  // Images the user attached to the message.
-  images?: ChatImage[]
-}
 
 // An image in the composer: uploading until image is set, or failed with error.
 interface PendingImage {
@@ -188,7 +136,7 @@ const abortController = ref<AbortController | null>(null)
 const activeAgentRunId = ref<number | null>(null)
 const inputFocused = ref(false)
 const inputEl = ref<HTMLTextAreaElement | null>(null)
-const planExpanded = ref(false)
+const streamStartedAt = ref<number | null>(null)
 const focusedRunMessages = ref<DisplayMessage[]>([])
 const focusedRunLoading = ref(false)
 const focusedRunError = ref<string | null>(null)
@@ -383,7 +331,7 @@ function autoResize() {
   const el = inputEl.value
   if (!el) return
   el.style.height = 'auto'
-  el.style.height = Math.min(el.scrollHeight, 120) + 'px'
+  el.style.height = Math.min(el.scrollHeight, 200) + 'px'
 }
 
 function resetInputHeight() {
@@ -419,9 +367,21 @@ onMounted(async () => {
   void fetchSkills()
 })
 
+// The transcript's room changes with the plan and the message box below it;
+// keep its end in view through that while it is being followed.
+let chatResizeObserver: ResizeObserver | null = null
+
+onMounted(() => {
+  if (!chatBody.value) return
+  chatResizeObserver = new ResizeObserver(() => scrollToBottom())
+  chatResizeObserver.observe(chatBody.value)
+})
+
 onUnmounted(() => {
+  chatResizeObserver?.disconnect()
   cancelFocusedRunEventStream()
   if (scrollRaf !== null) cancelAnimationFrame(scrollRaf)
+  window.removeEventListener('pointerup', endUserScroll)
   if (fetchRunsDebounceTimer !== null) clearTimeout(fetchRunsDebounceTimer)
   clearPendingImages()
 })
@@ -440,57 +400,6 @@ watch(() => props.focusedRunId, (runId) => {
   void loadFocusedRun(runId ?? null)
 }, { immediate: true })
 
-function upsertPlanSegment(segments: MessageSegment[], steps: PlanStep[]): void {
-  if (steps.length === 0) return
-  const existing = segments.find((seg): seg is PlanSegment => seg.type === 'plan')
-  if (existing) {
-    existing.steps = steps
-  } else {
-    segments.push({ type: 'plan', steps })
-  }
-}
-
-function messageRenderItems(msg: DisplayMessage): MessageRenderItem[] {
-  const items: MessageRenderItem[] = []
-  let pendingTools: ToolSegment[] = []
-  let pendingKey = ''
-
-  const flushTools = () => {
-    if (pendingTools.length === 0) return
-    items.push({
-      type: 'tool-group',
-      key: pendingTools.map((tool) => tool.toolCallId).join(':'),
-      tools: pendingTools,
-    })
-    pendingTools = []
-    pendingKey = ''
-  }
-
-  for (const seg of msg.segments) {
-    if (seg.type === 'tool' && shouldRenderToolCall(seg.name)) {
-      const key = toolGroupKey(seg.name)
-      if (pendingTools.length > 0 && pendingKey !== key) {
-        flushTools()
-      }
-      pendingTools.push(seg)
-      pendingKey = key
-      continue
-    }
-
-    flushTools()
-    if (seg.type !== 'tool') {
-      items.push(seg)
-    }
-  }
-
-  flushTools()
-  return items
-}
-
-function messageMarkdown(msg: DisplayMessage): string {
-  return msg.content
-}
-
 async function handleApproval(seg: ApprovalSegment, approved: boolean) {
   try {
     await aiApi.approveCommand(seg.id, approved)
@@ -501,176 +410,8 @@ async function handleApproval(seg: ApprovalSegment, approved: boolean) {
   }
 }
 
-function approvalStatusLabel(status: ApprovalSegment['status']): string {
-  switch (status) {
-    case 'approved':
-      return 'Approved'
-    case 'denied':
-      return 'Denied'
-    case 'expired':
-      return 'Expired'
-    case 'failed':
-      return 'Failed'
-    default:
-      return 'Pending'
-  }
-}
-
-function findApprovalSegment(segments: MessageSegment[], id: string): ApprovalSegment | undefined {
-  return segments.find((seg): seg is ApprovalSegment => seg.type === 'approval' && seg.id === id)
-}
-
-function applyApprovalRequired(segments: MessageSegment[], request: ApprovalRequest): void {
-  const existing = findApprovalSegment(segments, request.id)
-  if (existing) {
-    existing.command = request.command
-    existing.title = request.title
-    existing.details = request.details
-    return
-  }
-
-  segments.push({
-    type: 'approval',
-    id: request.id,
-    title: request.title,
-    command: request.command,
-    details: request.details,
-    status: 'pending',
-  })
-}
-
-function applyApprovalResolved(segments: MessageSegment[], result: ApprovalResult): void {
-  const existing = findApprovalSegment(segments, result.id)
-  if (existing) {
-    existing.command = result.command || existing.command
-    existing.title = result.title || existing.title
-    existing.details = result.details ?? existing.details
-    existing.status = result.status
-    existing.error = undefined
-    return
-  }
-
-  segments.push({
-    type: 'approval',
-    id: result.id,
-    title: result.title,
-    command: result.command,
-    details: result.details,
-    status: result.status,
-  })
-}
-
-function createQuestionSegment(request: UserQuestionRequest, result?: UserQuestionResult): QuestionSegment {
-  const selections: Record<string, string[]> = {}
-  const customAnswers: Record<string, string> = {}
-  const answers = result?.answers ?? []
-
-  for (const question of request.questions) {
-    const answer = answers.find((candidate) => candidate.questionId === question.id)
-    selections[question.id] = answer?.values ? [...answer.values] : []
-    customAnswers[question.id] = answer?.custom ?? ''
-  }
-
-  return {
-    type: 'question',
-    request,
-    status: result?.status ?? 'pending',
-    answers,
-    selections,
-    customAnswers,
-  }
-}
-
-function parseQuestionFromToolArgs(toolCallId: string, args: string, result?: string): QuestionSegment | null {
-  try {
-    const parsed = JSON.parse(args) as Record<string, unknown>
-    const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : []
-    if (rawQuestions.length === 0) return null
-    const request: UserQuestionRequest = {
-      id: toolCallId,
-      title: typeof parsed.title === 'string' ? parsed.title : undefined,
-      questions: rawQuestions.flatMap((question): UserQuestion[] => {
-        if (!question || typeof question !== 'object' || Array.isArray(question)) return []
-        const record = question as Record<string, unknown>
-        const id = typeof record.id === 'string' ? record.id : ''
-        const prompt = typeof record.prompt === 'string' ? record.prompt : ''
-        if (!id || !prompt) return []
-        const rawType = record.type
-        const type = rawType === 'multiple_choice' || rawType === 'text' ? rawType : 'single_choice'
-        const rawOptions = Array.isArray(record.options) ? record.options : []
-        const options = rawOptions.flatMap((option): UserQuestionOption[] => {
-          if (!option || typeof option !== 'object' || Array.isArray(option)) return []
-          const optionRecord = option as Record<string, unknown>
-          const value = typeof optionRecord.value === 'string' ? optionRecord.value : ''
-          if (!value) return []
-          const label = typeof optionRecord.label === 'string' && optionRecord.label ? optionRecord.label : value
-          return [{ value, label }]
-        })
-        return [{
-          id,
-          prompt,
-          type,
-          options,
-          allowCustom: record.allow_custom !== false,
-          placeholder: typeof record.placeholder === 'string' ? record.placeholder : undefined,
-        }]
-      }),
-    }
-    if (request.questions.length === 0) return null
-
-    let parsedResult: UserQuestionResult | undefined
-    if (result) {
-      try {
-        const resultValue = JSON.parse(result) as UserQuestionResult
-        if (resultValue && typeof resultValue === 'object' && resultValue.status) {
-          parsedResult = resultValue
-        }
-      } catch {
-        parsedResult = undefined
-      }
-    }
-    return createQuestionSegment(request, parsedResult)
-  } catch {
-    return null
-  }
-}
-
-function findQuestionSegment(segments: MessageSegment[], id: string): QuestionSegment | undefined {
-  return segments.find((seg): seg is QuestionSegment => seg.type === 'question' && seg.request.id === id)
-}
-
-function applyQuestionRequired(segments: MessageSegment[], request: UserQuestionRequest): void {
-  const existing = findQuestionSegment(segments, request.id)
-  if (existing) {
-    existing.request = request
-    existing.status = 'pending'
-    return
-  }
-
-  segments.push(createQuestionSegment(request))
-}
-
-function applyQuestionResolved(segments: MessageSegment[], result: UserQuestionResult): void {
-  const existing = findQuestionSegment(segments, result.id)
-  if (!existing) return
-
-  existing.status = result.status
-  existing.answers = result.answers ?? []
-  existing.error = undefined
-  for (const answer of existing.answers) {
-    existing.selections[answer.questionId] = answer.values ? [...answer.values] : []
-    existing.customAnswers[answer.questionId] = answer.custom ?? ''
-  }
-}
-
-function markQuestionAnswered(seg: QuestionSegment, answers: UserQuestionAnswer[]): void {
-  seg.status = 'answered'
-  seg.answers = answers
-  seg.error = undefined
-  for (const answer of answers) {
-    seg.selections[answer.questionId] = answer.values ? [...answer.values] : []
-    seg.customAnswers[answer.questionId] = answer.custom ?? ''
-  }
+function answerQuestion(seg: QuestionSegment, answers: UserQuestionAnswer[]) {
+  markQuestionAnswered(seg, answers)
 }
 
 function markQuestionError(seg: QuestionSegment, message: string): void {
@@ -708,142 +449,6 @@ function refreshRunForEvent(event: StreamEvent): void {
   agentRunStore.refreshRun(event.runId).catch((err) => {
     console.error('Failed to refresh agent run:', err)
   })
-}
-
-function reconstructAssistantDisplay(rawMsgs: ChatMessage[], start: number, end: number): DisplayMessage {
-  const display: DisplayMessage = {
-    role: 'assistant',
-    content: '',
-    segments: [],
-  }
-
-  for (let i = start; i < end; i++) {
-    const msg = rawMsgs[i]
-    if (msg.role !== 'assistant') {
-      continue
-    }
-
-    if (msg.reasoning_content) {
-      display.segments.push({ type: 'thinking', content: msg.reasoning_content })
-    }
-
-    if (msg.content) {
-      display.content += msg.content
-      const lastSeg = display.segments[display.segments.length - 1]
-      if (lastSeg && lastSeg.type === 'text') {
-        lastSeg.content += msg.content
-      } else {
-        display.segments.push({ type: 'text', content: msg.content })
-      }
-    }
-
-    if (msg.tool_calls && msg.tool_calls.length > 0) {
-      const toolResults = new Map<string, string>()
-      const toolImages = new Map<string, ChatImage[]>()
-      for (let j = i + 1; j < end && rawMsgs[j].role === 'tool'; j++) {
-        const toolCallID = rawMsgs[j].tool_call_id
-        if (toolCallID) {
-          toolResults.set(toolCallID, rawMsgs[j].content)
-          if (rawMsgs[j].images?.length) toolImages.set(toolCallID, rawMsgs[j].images!)
-        }
-      }
-
-      for (const tc of msg.tool_calls) {
-        if (tc.function.name === 'update_plan') {
-          upsertPlanSegment(display.segments, planStepsFromToolArgs(tc.function.arguments))
-          continue
-        }
-        if (tc.function.name === 'ask_user') {
-          const questionSegment = parseQuestionFromToolArgs(tc.id, tc.function.arguments, toolResults.get(tc.id))
-          if (questionSegment) {
-            display.segments.push(questionSegment)
-          }
-          continue
-        }
-
-        display.segments.push({
-          type: 'tool',
-          toolCallId: tc.id,
-          name: tc.function.name,
-          args: tc.function.arguments,
-          result: toolResults.get(tc.id),
-          images: toolImages.get(tc.id),
-        })
-      }
-    }
-  }
-
-  return display
-}
-
-// reconstructDisplayMessages converts a raw ChatMessage[] into DisplayMessage[] for rendering.
-// Assistant/tool rounds are merged back into a single assistant bubble until the next user message.
-function reconstructDisplayMessages(rawMsgs: ChatMessage[]): DisplayMessage[] {
-  const display: DisplayMessage[] = []
-
-  for (let i = 0; i < rawMsgs.length;) {
-    const msg = rawMsgs[i]
-    if (msg.role === 'user') {
-      display.push({ role: 'user', content: msg.content, segments: [], images: msg.images })
-      i++
-      continue
-    }
-
-    if (msg.role === 'assistant') {
-      let end = i + 1
-      for (; end < rawMsgs.length && rawMsgs[end].role !== 'user'; end++) {
-        // Walk through assistant/tool rounds until the next user message.
-      }
-      display.push(reconstructAssistantDisplay(rawMsgs, i, end))
-      i = end
-      continue
-    }
-
-    // role:"tool" messages are rendered as segments on the surrounding assistant bubble.
-    i++
-  }
-
-  return display
-}
-
-function cloneDisplayMessages(source: DisplayMessage[]): DisplayMessage[] {
-  return source.map((msg) => ({
-    role: msg.role,
-    content: msg.content,
-    segments: msg.segments.map(cloneMessageSegment),
-    images: msg.images,
-  }))
-}
-
-function cloneMessageSegment(seg: MessageSegment): MessageSegment {
-  switch (seg.type) {
-    case 'text':
-      return { type: 'text', content: seg.content }
-    case 'tool':
-      return { type: 'tool', toolCallId: seg.toolCallId, name: seg.name, args: seg.args, result: seg.result, images: seg.images }
-    case 'approval':
-      return { type: 'approval', id: seg.id, title: seg.title, command: seg.command, details: seg.details, status: seg.status, error: seg.error }
-    case 'question':
-      return {
-        type: 'question',
-        request: {
-          ...seg.request,
-          questions: seg.request.questions.map((question) => ({
-            ...question,
-            options: question.options?.map((option) => ({ ...option })),
-          })),
-        },
-        status: seg.status,
-        answers: seg.answers.map((answer) => ({ ...answer, values: answer.values ? [...answer.values] : undefined })),
-        selections: Object.fromEntries(Object.entries(seg.selections).map(([key, values]) => [key, [...values]])),
-        customAnswers: { ...seg.customAnswers },
-        error: seg.error,
-      }
-    case 'plan':
-      return { type: 'plan', steps: seg.steps.map((step) => ({ ...step })) }
-    case 'thinking':
-      return { type: 'thinking', content: seg.content }
-  }
 }
 
 function cancelFocusedRunEventStream() {
@@ -908,6 +513,16 @@ async function loadFocusedRun(runId: number | null) {
   }
 }
 
+// applyEvent adds a run's event to the reply it is writing, and keeps the
+// Agent Runs panel in step with what the event says about the run.
+function applyEvent(msg: DisplayMessage, event: StreamEvent) {
+  applyRunEvent(msg, event)
+  if (event.toolResult) refreshRunsAfterSubAgentTool(event.toolResult)
+  if (event.approvalRequired || event.approvalResolved || event.questionRequired || event.questionResolved) {
+    refreshRunForEvent(event)
+  }
+}
+
 function applyFocusedRunEvent(event: StreamEvent) {
   if (event.contextSize) {
     focusedRunContextSize.value = event.contextSize
@@ -917,72 +532,7 @@ function applyFocusedRunEvent(event: StreamEvent) {
     return
   }
 
-  const msg = ensureFocusedRunAssistantMessage()
-
-  if (event.error) {
-    appendTextSegment(msg, `\n\nError: ${event.error}`)
-  }
-
-  if (event.reasoningContent) {
-    const lastSeg = msg.segments[msg.segments.length - 1]
-    if (lastSeg && lastSeg.type === 'thinking') {
-      lastSeg.content += event.reasoningContent
-    } else {
-      msg.segments.push({ type: 'thinking', content: event.reasoningContent })
-    }
-  }
-
-  if (event.content) {
-    appendTextSegment(msg, event.content)
-  }
-
-  if (event.toolCalls) {
-    for (const tc of event.toolCalls) {
-      if (!shouldRenderToolCall(tc.name)) continue
-      msg.segments.push({
-        type: 'tool',
-        toolCallId: tc.id,
-        name: tc.name,
-        args: tc.arguments,
-      })
-    }
-  }
-
-  const toolResult = event.toolResult
-  if (toolResult) {
-    const toolSeg = msg.segments.find(
-      (seg): seg is ToolSegment => seg.type === 'tool' && seg.toolCallId === toolResult.toolCallId && !hasToolResult(seg),
-    )
-    if (toolSeg) {
-      toolSeg.result = toolResult.content
-      toolSeg.images = toolResult.images
-    }
-    refreshRunsAfterSubAgentTool(toolResult)
-  }
-
-  if (event.approvalRequired) {
-    applyApprovalRequired(msg.segments, event.approvalRequired)
-    refreshRunForEvent(event)
-  }
-
-  if (event.approvalResolved) {
-    applyApprovalResolved(msg.segments, event.approvalResolved)
-    refreshRunForEvent(event)
-  }
-
-  if (event.questionRequired) {
-    applyQuestionRequired(msg.segments, event.questionRequired)
-    refreshRunForEvent(event)
-  }
-
-  if (event.questionResolved) {
-    applyQuestionResolved(msg.segments, event.questionResolved)
-    refreshRunForEvent(event)
-  }
-
-  if (event.plan) {
-    upsertPlanSegment(msg.segments, event.plan)
-  }
+  applyEvent(ensureFocusedRunAssistantMessage(), event)
 }
 
 let fetchRunsDebounceTimer: number | null = null
@@ -996,41 +546,15 @@ function refreshRunsAfterSubAgentTool(toolResult: ToolResult) {
   }, 300)
 }
 
-function hasDisplayableRunEventContent(event: StreamEvent): boolean {
-  return Boolean(
-    event.error ||
-    event.reasoningContent ||
-    event.content ||
-    event.toolCalls?.length ||
-    event.toolResult ||
-    event.approvalRequired ||
-    event.approvalResolved ||
-    event.questionRequired ||
-    event.questionResolved ||
-    event.plan?.length,
-  )
-}
-
 function ensureFocusedRunAssistantMessage(): DisplayMessage {
   const last = focusedRunMessages.value[focusedRunMessages.value.length - 1]
   if (focusedRunOutputStarted.value && last && last.role === 'assistant') {
     return last
   }
 
-  const msg: DisplayMessage = { role: 'assistant', content: '', segments: [] }
-  focusedRunMessages.value.push(msg)
+  focusedRunMessages.value.push(newDisplayMessage('assistant'))
   focusedRunOutputStarted.value = true
-  return msg
-}
-
-function appendTextSegment(msg: DisplayMessage, content: string) {
-  msg.content += content
-  const lastSeg = msg.segments[msg.segments.length - 1]
-  if (lastSeg && lastSeg.type === 'text') {
-    lastSeg.content += content
-  } else {
-    msg.segments.push({ type: 'text', content })
-  }
+  return focusedRunMessages.value[focusedRunMessages.value.length - 1]
 }
 
 function isAbortError(err: unknown): boolean {
@@ -1144,6 +668,15 @@ async function ensureActiveConversation(): Promise<number | null> {
   }
 }
 
+// refuseToSend answers a message that could not be sent, in devpad's words.
+async function refuseToSend(reason: string) {
+  const msg = newDisplayMessage('assistant')
+  appendError(msg, reason)
+  messages.value.push(msg)
+  await nextTick()
+  scrollToBottom({ force: true })
+}
+
 async function sendMessage() {
   const text = inputValue.value.trim()
   if (!canSend.value || streaming.value) return
@@ -1152,43 +685,35 @@ async function sendMessage() {
   const requestText = slashCommand ? slashCommand.command.prompt(slashCommand.args) : text
 
   if (!selectedModel.value) {
-    messages.value.push({
-      role: 'assistant',
-      content: 'No AI model is configured. Add an API key for an AI provider in Settings.',
-      segments: [{ type: 'text', content: 'No AI model is configured. Add an API key for an AI provider in Settings.' }],
-    })
-    await nextTick()
-    scrollToBottom({ force: true })
+    await refuseToSend('No AI model is configured. Add an API key for an AI provider in Settings.')
     return
   }
 
   const conversationId = await ensureActiveConversation()
   if (conversationId === null) {
-    messages.value.push({
-      role: 'assistant',
-      content: 'Unable to start the AI agent because the chat session could not be created.',
-      segments: [{ type: 'text', content: 'Unable to start the AI agent because the chat session could not be created.' }],
-    })
-    await nextTick()
-    scrollToBottom({ force: true })
+    await refuseToSend('Unable to start the AI agent because the chat session could not be created.')
     return
   }
 
-  messages.value.push({ role: 'user', content: text, segments: [], images: images.length > 0 ? images : undefined })
+  // The replies before this one are read: fold their work away.
+  for (const earlier of messages.value) earlier.folded = true
+
+  messages.value.push(newDisplayMessage('user', { content: text, images: images.length > 0 ? images : undefined }))
   inputValue.value = ''
   clearPendingImages()
   resetInputHeight()
 
-  // Add empty assistant message for streaming. Keep a reference to it rather
+  // Add an empty reply for the run to write. Keep a reference to it rather
   // than its index: loading another conversation replaces messages while this
   // stream may still be delivering events.
-  messages.value.push({ role: 'assistant', content: '', segments: [] })
+  messages.value.push(newDisplayMessage('assistant'))
   const assistantMsg = messages.value[messages.value.length - 1]
 
   await nextTick()
   scrollToBottom({ force: true })
 
   streaming.value = true
+  streamStartedAt.value = Date.now()
   const controller = new AbortController()
   abortController.value = controller
   activeContextSize.value = null
@@ -1213,100 +738,21 @@ async function sendMessage() {
         if (event.contextSize) {
           activeContextSize.value = event.contextSize
         }
-
-        if (event.error) {
-          assistantMsg.content += `\n\nError: ${event.error}`
-          const segs = assistantMsg.segments
-          const last = segs[segs.length - 1]
-          if (last && last.type === 'text') {
-            last.content += `\n\nError: ${event.error}`
-          } else {
-            segs.push({ type: 'text', content: `Error: ${event.error}` })
-          }
-        }
-
-        if (event.reasoningContent) {
-          const segs = assistantMsg.segments
-          const lastSeg = segs[segs.length - 1]
-          if (lastSeg && lastSeg.type === 'thinking') {
-            lastSeg.content += event.reasoningContent
-          } else {
-            segs.push({ type: 'thinking', content: event.reasoningContent })
-          }
-        }
-
-        if (event.content) {
-          assistantMsg.content += event.content
-          const segs = assistantMsg.segments
-          const last = segs[segs.length - 1]
-          if (last && last.type === 'text') {
-            last.content += event.content
-          } else {
-            segs.push({ type: 'text', content: event.content })
-          }
-        }
-
-        if (event.toolCalls) {
-          for (const tc of event.toolCalls) {
-            if (!shouldRenderToolCall(tc.name)) continue
-            assistantMsg.segments.push({
-              type: 'tool',
-              toolCallId: tc.id,
-              name: tc.name,
-              args: tc.arguments,
-            })
-          }
-        }
-
-        const toolResult = event.toolResult
-        if (toolResult) {
-          const segs = assistantMsg.segments
-          const toolSeg = segs.find(
-            (s): s is ToolSegment => s.type === 'tool' && s.toolCallId === toolResult.toolCallId && !hasToolResult(s)
-          )
-          if (toolSeg) {
-            toolSeg.result = toolResult.content
-            toolSeg.images = toolResult.images
-          }
-          refreshRunsAfterSubAgentTool(toolResult)
-        }
-
-        if (event.approvalRequired) {
-          applyApprovalRequired(assistantMsg.segments, event.approvalRequired)
-          refreshRunForEvent(event)
-        }
-
-        if (event.approvalResolved) {
-          applyApprovalResolved(assistantMsg.segments, event.approvalResolved)
-          refreshRunForEvent(event)
-        }
-
-        if (event.questionRequired) {
-          applyQuestionRequired(assistantMsg.segments, event.questionRequired)
-          refreshRunForEvent(event)
-        }
-
-        if (event.questionResolved) {
-          applyQuestionResolved(assistantMsg.segments, event.questionResolved)
-          refreshRunForEvent(event)
-        }
-
-        if (event.plan) {
-          upsertPlanSegment(assistantMsg.segments, event.plan)
-        }
+        applyEvent(assistantMsg, event)
         scrollToBottom()
       },
       0,
       controller.signal,
     )
-  } catch (err: any) {
+  } catch (err) {
     // Aborting only detaches this panel from the SSE stream; the run keeps going
     // server-side and saves its own output.
     if (!isAbortError(err)) {
-      assistantMsg.content = assistantMsg.content || `Error: ${err.message}`
+      appendError(assistantMsg, err instanceof Error ? err.message : 'The run could not be started.')
     }
   } finally {
     streaming.value = false
+    streamStartedAt.value = null
     abortController.value = null
     const completedRunId = activeAgentRunId.value
     activeAgentRunId.value = null
@@ -1344,6 +790,12 @@ const canHandOff = computed(() =>
   Boolean(props.projectId) && activeConversationId.value !== null && messages.value.length > 0 && !streaming.value,
 )
 
+const handOffHint = computed(() => {
+  if (streaming.value) return 'Wait for this reply to finish, so the task gets all of it'
+  if (!canHandOff.value) return 'Send a message first: there is nothing to hand off yet'
+  return 'Turn this conversation into a task: an agent finishes the work in its own sandbox and opens a merge request. This chat stays here.'
+})
+
 const handoffTitle = computed(() => {
   const first = messages.value.find((m) => m.role === 'user')?.content ?? ''
   const line = first.split('\n').find((l) => l.trim()) ?? ''
@@ -1370,7 +822,6 @@ function newChat() {
   handedOff.value = []
   inputValue.value = ''
   clearPendingImages()
-  planExpanded.value = false
   activeAgentRunId.value = null
   activeContextSize.value = null
   focusedRunContextSize.value = null
@@ -1399,47 +850,6 @@ async function continueFocusedRunConversation() {
   }
 }
 
-const displayIsThinking = computed(() => {
-  if (!displayStreaming.value) return false
-  const last = visibleMessages.value[visibleMessages.value.length - 1]
-  if (!last || last.role !== 'assistant') return false
-  return last.segments.length === 0
-})
-
-// activityStatus describes what the agent is currently doing during streaming.
-const displayActivityStatus = computed<string | null>(() => {
-  if (!displayStreaming.value) return null
-  const last = visibleMessages.value[visibleMessages.value.length - 1]
-  if (!last || last.role !== 'assistant') return null
-  if (last.segments.length === 0) return null // isThinking handles this case
-
-  const segs = last.segments
-  const lastSeg = segs[segs.length - 1]
-
-  // A tool is running (no result yet)
-  if (lastSeg.type === 'tool' && !hasToolResult(lastSeg as ToolSegment)) {
-    return `Running ${lastSeg.name}…`
-  }
-
-  // Waiting for user approval
-  if (lastSeg.type === 'approval' && (lastSeg as ApprovalSegment).status === 'pending') {
-    return 'Waiting for approval…'
-  }
-
-  if (lastSeg.type === 'question' && (lastSeg as QuestionSegment).status === 'pending') {
-    return 'Waiting for your answer…'
-  }
-
-  // Last segment is a completed tool or has a result — the LLM is generating the next response
-  if (lastSeg.type === 'tool' && hasToolResult(lastSeg as ToolSegment)) {
-    return 'Thinking…'
-  }
-
-  // Last segment is text but we're still streaming — LLM is still writing
-  // No status needed since the user can see text arriving
-  return null
-})
-
 // Find the latest plan across all messages.
 const activePlan = computed<PlanStep[] | null>(() => {
   for (let i = visibleMessages.value.length - 1; i >= 0; i--) {
@@ -1453,26 +863,28 @@ const activePlan = computed<PlanStep[] | null>(() => {
   return null
 })
 
-const planSummary = computed(() => {
-  const steps = activePlan.value
-  if (!steps || steps.length === 0) return null
-  const total = steps.length
-  // Find the current step: first in_progress, or first pending, or last completed
-  const inProgress = steps.find((s) => s.status === 'in_progress')
-  if (inProgress) {
-    const idx = steps.indexOf(inProgress) + 1
-    return { idx, total, title: inProgress.title, done: false }
-  }
-  const pending = steps.find((s) => s.status === 'pending')
-  if (pending) {
-    const idx = steps.indexOf(pending) + 1
-    return { idx, total, title: pending.title, done: false }
-  }
-  // All completed or failed
-  const completed = steps.filter((s) => s.status === 'completed').length
-  const last = steps[steps.length - 1]
-  return { idx: total, total, title: last.title, done: completed === total }
+
+// The reply a run is writing right now, and when that run started.
+const liveMessage = computed<DisplayMessage | null>(() => {
+  if (!displayStreaming.value) return null
+  const last = visibleMessages.value[visibleMessages.value.length - 1]
+  return last && last.role === 'assistant' ? last : null
 })
+
+const liveStartedAt = computed<number | null>(() => {
+  if (!viewingFocusedRun.value) return streamStartedAt.value
+  const started = focusedRun.value?.startedAt ?? focusedRun.value?.createdAt
+  const time = started ? Date.parse(started) : NaN
+  return Number.isNaN(time) ? null : time
+})
+
+// How full the model's context is, as the part of a ring to draw.
+function contextMeterOffset(size: ContextSize): number {
+  const used = Math.min(Math.max(size.percentageUsed, 0), 100)
+  return CONTEXT_METER_LENGTH * (1 - used / 100)
+}
+
+const CONTEXT_METER_LENGTH = 2 * Math.PI * 5
 
 let scrollRaf: number | null = null
 let scrollRafForce = false
@@ -1482,10 +894,52 @@ function isNearChatBottom(el: HTMLElement): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= AUTO_SCROLL_THRESHOLD_PX
 }
 
+// The transcript follows the reply being written until the user moves away
+// from its end, and again once they are back there. Only the user's own
+// scrolling stops it, which a scroll event alone can't tell from a reply
+// that grew, or folded, faster than the page kept up with: so a scroll
+// counts as theirs while they hold the transcript, or just after they
+// wheeled or keyed upwards.
+let userScrolling = false
+let userScrolledUpAt = -Infinity
+const USER_SCROLL_WINDOW_MS = 500
+
 function handleChatScroll() {
   const el = chatBody.value
   if (!el) return
-  autoScrollEnabled.value = isNearChatBottom(el)
+  if (isNearChatBottom(el)) {
+    autoScrollEnabled.value = true
+  } else if (userScrolling || performance.now() - userScrolledUpAt < USER_SCROLL_WINDOW_MS) {
+    autoScrollEnabled.value = false
+  }
+}
+
+function noteScrollUp() {
+  userScrolledUpAt = performance.now()
+  // The browser may have scrolled already by the time it says why.
+  handleChatScroll()
+}
+
+function handleChatWheel(event: WheelEvent) {
+  if (event.deltaY < 0) noteScrollUp()
+}
+
+function handleChatKeydown(event: KeyboardEvent) {
+  if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') noteScrollUp()
+}
+
+// The pointer on the transcript's scrollbar, or a finger on the transcript.
+function beginScrollbarDrag() {
+  userScrolling = true
+  window.addEventListener('pointerup', endUserScroll, { once: true })
+}
+
+function beginTouchScroll() {
+  userScrolling = true
+}
+
+function endUserScroll() {
+  userScrolling = false
 }
 
 function scrollToBottom(options: { force?: boolean } = {}) {
@@ -1505,7 +959,6 @@ function scrollToBottom(options: { force?: boolean } = {}) {
   })
 }
 </script>
-
 <template>
   <div class="agent-panel">
     <div class="agent-header">
@@ -1522,401 +975,315 @@ function scrollToBottom(options: { force?: boolean } = {}) {
         <span class="agent-title">{{ focusedRunTitle }}</span>
         <DocLink topic="assistant" label="The assistant" />
       </div>
-      <div v-if="viewingFocusedRun" class="agent-header-actions">
-        <span class="focused-run-status" :class="{ active: focusedRunActive }">
+      <div class="agent-header-actions">
+        <span v-if="viewingFocusedRun" class="focused-run-status" :class="{ active: focusedRunActive }">
           <span class="focused-run-dot" />
           {{ focusedRunStatus }}
         </span>
         <span
           v-if="displayedContextSize"
-          class="context-size-badge"
+          class="context-meter"
           :class="{ warning: displayedContextSize.warning }"
           :title="contextSizeTitle(displayedContextSize)"
         >
-          {{ contextSizeLabel(displayedContextSize) }}
-        </span>
-        <button
-          class="continue-run-btn"
-          type="button"
-          :disabled="!canContinueFocusedRun"
-          title="Continue this conversation"
-          @click="continueFocusedRunConversation"
-        >
-          Continue
-        </button>
-        <button class="header-icon-btn" title="Return to chat" @click="emit('clear-focused-run')">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="m12 19-7-7 7-7" />
-            <path d="M19 12H5" />
+          <svg v-if="displayedContextSize.inputBudgetTokens > 0" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+            <circle class="context-meter-track" cx="7" cy="7" r="5" />
+            <circle
+              class="context-meter-fill"
+              cx="7"
+              cy="7"
+              r="5"
+              transform="rotate(-90 7 7)"
+              :stroke-dasharray="CONTEXT_METER_LENGTH"
+              :stroke-dashoffset="contextMeterOffset(displayedContextSize)"
+            />
           </svg>
-        </button>
-      </div>
-      <div v-else class="agent-header-actions">
-        <span
-          v-if="displayedContextSize"
-          class="context-size-badge"
-          :class="{ warning: displayedContextSize.warning }"
-          :title="contextSizeTitle(displayedContextSize)"
-        >
-          {{ contextSizeLabel(displayedContextSize) }}
+          <span class="context-meter-label">{{ contextSizeLabel(displayedContextSize) }}</span>
         </span>
-        <button
-          v-if="projectId"
-          class="continue-run-btn"
-          type="button"
-          :disabled="!canHandOff"
-          :title="canHandOff ? 'Hand this conversation to a background agent as a task' : 'Available once the conversation has messages and no run is active'"
-          @click="showHandoff = true"
-        >
-          Continue in background
-        </button>
-        <button class="new-chat-btn" title="New Chat" @click="newChat">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 5v14" />
-            <path d="M5 12h14" />
-          </svg>
-        </button>
+        <template v-if="viewingFocusedRun">
+          <button
+            class="header-btn"
+            type="button"
+            :disabled="!canContinueFocusedRun"
+            title="Continue this conversation"
+            @click="continueFocusedRunConversation"
+          >
+            Continue
+          </button>
+          <button class="header-icon-btn" type="button" title="Return to chat" aria-label="Return to chat" @click="emit('clear-focused-run')">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m12 19-7-7 7-7" />
+              <path d="M19 12H5" />
+            </svg>
+          </button>
+        </template>
+        <template v-else>
+          <button
+            v-if="projectId"
+            class="header-btn"
+            type="button"
+            :disabled="!canHandOff"
+            :title="handOffHint"
+            @click="showHandoff = true"
+          >
+            Hand off as task
+          </button>
+          <button class="header-icon-btn" type="button" title="New Chat" aria-label="New chat" @click="newChat">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 5v14" />
+              <path d="M5 12h14" />
+            </svg>
+          </button>
+        </template>
       </div>
     </div>
 
-    <div ref="chatBody" class="agent-body" @scroll="handleChatScroll">
-      <div v-if="viewingFocusedRun" class="run-focus-banner">
-        <span class="run-focus-label">Focused background run</span>
-        <span v-if="focusedRun?.model" class="run-focus-meta">
-          {{ focusedRun.model }}
-          <span
-            v-if="!aiModelStore.isModelAvailable(focusedRun.model)"
-            class="model-unavailable"
-            title="This model is no longer available."
-          >(unavailable)</span>
-        </span>
-      </div>
-      <div v-if="focusedRunError" class="run-focus-error">
-        {{ focusedRunError }}
-      </div>
-      <div v-if="focusedRunLoading" class="chat-empty">
-        <p class="empty-text">Loading agent run…</p>
-      </div>
-      <div v-else-if="visibleMessages.length === 0" class="chat-empty">
-        <div class="empty-icon">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
-            <path d="M5 3v4" />
-            <path d="M19 17v4" />
-            <path d="M3 5h4" />
-            <path d="M17 19h4" />
-          </svg>
-        </div>
-        <p class="empty-text">
-          {{ viewingFocusedRun ? 'No events have been recorded for this run yet.' : 'Ask me anything about your code.' }}
-        </p>
-      </div>
+    <div class="agent-stage">
       <div
-        v-for="(msg, i) in visibleMessages"
-        :key="i"
-        class="chat-message"
-        :class="`msg-${msg.role}`"
+        ref="chatBody"
+        class="agent-body"
+        @scroll="handleChatScroll"
+        @wheel.passive="handleChatWheel"
+        @keydown="handleChatKeydown"
+        @pointerdown.self="beginScrollbarDrag"
+        @touchstart.passive="beginTouchScroll"
+        @touchend.passive="endUserScroll"
+        @touchcancel.passive="endUserScroll"
       >
-        <div class="msg-avatar">
-          <template v-if="msg.role === 'assistant'">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
-              <path d="M5 3v4" />
-              <path d="M19 17v4" />
-              <path d="M3 5h4" />
-              <path d="M17 19h4" />
-            </svg>
-          </template>
-          <template v-else>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
-              <circle cx="12" cy="7" r="4" />
-            </svg>
-          </template>
-        </div>
-        <div
-          v-if="msg.role === 'assistant'"
-          class="msg-content markdown-body"
-          :class="{ 'has-copy-action': messageMarkdown(msg) }"
-        >
-          <AiMessageCopyButton v-if="messageMarkdown(msg)" :markdown="messageMarkdown(msg)" />
-          <template v-for="(item, si) in messageRenderItems(msg)" :key="`${item.type}-${si}`">
-            <AiThinkingSection v-if="item.type === 'thinking'" :content="(item as ThinkingSegment).content" />
-            <AiToolGroup v-else-if="item.type === 'tool-group'" :group="item as ToolGroupDisplay" />
-            <div
-              v-else-if="item.type === 'approval'"
-              class="approval-prompt"
-              :class="{ pending: (item as ApprovalSegment).status === 'pending' }"
-            >
-              <div class="approval-header">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
+        <div class="chat-column transcript">
+          <div v-if="viewingFocusedRun" class="run-focus-banner">
+            <span>Viewing a background run</span>
+            <template v-if="focusedRun?.model">
+              <span class="run-focus-sep" aria-hidden="true">·</span>
+              <span class="run-focus-model">{{ focusedRun.model }}</span>
+              <span
+                v-if="!aiModelStore.isModelAvailable(focusedRun.model)"
+                class="model-unavailable"
+                title="This model is no longer available."
+              >(unavailable)</span>
+            </template>
+          </div>
+          <div v-if="focusedRunError" class="run-focus-error" role="alert">
+            {{ focusedRunError }}
+          </div>
+          <div v-if="focusedRunLoading" class="chat-empty">
+            <p class="empty-text">Loading agent run…</p>
+          </div>
+          <div v-else-if="visibleMessages.length === 0" class="chat-empty">
+            <template v-if="viewingFocusedRun">
+              <p class="empty-text">No events have been recorded for this run yet.</p>
+            </template>
+            <template v-else>
+              <span class="empty-mark">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+                  <path d="M5 3v4" />
+                  <path d="M19 17v4" />
+                  <path d="M3 5h4" />
+                  <path d="M17 19h4" />
                 </svg>
-                <span class="approval-title">{{ (item as ApprovalSegment).title || 'sudo command requires approval' }}</span>
+              </span>
+              <h2 class="empty-title">{{ currentAgentName }}</h2>
+              <p class="empty-text">Ask about your code, or describe a change to make.</p>
+              <ul class="empty-hints">
+                <li><kbd>/</kbd> Commands and skills</li>
+                <li><kbd>↵</kbd> Send</li>
+                <li><kbd>⇧</kbd><kbd>↵</kbd> New line</li>
+              </ul>
+            </template>
+          </div>
+          <template v-for="msg in visibleMessages" :key="msg.id">
+            <div v-if="msg.role === 'user'" class="user-turn">
+              <div class="user-actions">
+                <AiMessageCopyButton v-if="msg.content" :markdown="msg.content" />
               </div>
-              <p v-if="(item as ApprovalSegment).title" class="approval-summary">{{ (item as ApprovalSegment).command }}</p>
-              <code v-else class="approval-command">{{ (item as ApprovalSegment).command }}</code>
-              <ApprovalDetails v-if="(item as ApprovalSegment).details?.length" :details="(item as ApprovalSegment).details!" />
-              <div v-if="(item as ApprovalSegment).status === 'pending'" class="approval-actions">
-                <button class="approval-btn approve" @click="handleApproval(item as ApprovalSegment, true)">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
-                  Approve
-                </button>
-                <button class="approval-btn deny" @click="handleApproval(item as ApprovalSegment, false)">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
-                  Deny
-                </button>
-              </div>
-              <div v-else class="approval-resolved">
-                <span
-                  v-if="(item as ApprovalSegment).status === 'approved'"
-                  class="approval-badge approved"
-                >
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
-                  {{ approvalStatusLabel((item as ApprovalSegment).status) }}
-                </span>
-                <span
-                  v-else
-                  class="approval-badge denied"
-                  :class="{ expired: (item as ApprovalSegment).status === 'expired', failed: (item as ApprovalSegment).status === 'failed' }"
-                >
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
-                  {{ approvalStatusLabel((item as ApprovalSegment).status) }}
-                </span>
-              </div>
-              <div v-if="(item as ApprovalSegment).error" class="approval-error">
-                {{ (item as ApprovalSegment).error }}
+              <div class="user-bubble">
+                <AiImageAttachments v-if="msg.images?.length" class="user-images" :items="storedImageItems(msg.images)" />
+                <p v-if="msg.content" class="user-text">{{ msg.content }}</p>
               </div>
             </div>
-            <AiQuestionCard
-              v-else-if="item.type === 'question'"
-              :request="(item as QuestionSegment).request"
-              :status="(item as QuestionSegment).status"
-              :answers="(item as QuestionSegment).answers"
-              :error="(item as QuestionSegment).error"
-              @answered="markQuestionAnswered(item as QuestionSegment, $event)"
-              @error="markQuestionError(item as QuestionSegment, $event)"
+            <AiChatTurn
+              v-else
+              :message="msg"
+              :live="msg === liveMessage"
+              :started-at="liveStartedAt"
+              @approve="handleApproval"
+              @answered="answerQuestion"
+              @question-error="markQuestionError"
+              @toggle-fold="msg.folded = !msg.folded"
             />
-            <template v-else-if="item.type === 'plan'" />
-            <MarkdownMessage v-else-if="item.type === 'text' && item.content" :content="item.content" />
           </template>
-          <div v-if="i === visibleMessages.length - 1 && displayIsThinking" class="thinking-indicator">
-            <span class="thinking-dot" />
-            <span class="thinking-dot" />
-            <span class="thinking-dot" />
-          </div>
-          <div v-else-if="i === visibleMessages.length - 1 && displayActivityStatus" class="activity-status">
-            <span class="activity-spinner" />
-            <span class="activity-label">{{ displayActivityStatus }}</span>
-          </div>
-        </div>
-        <div
-          v-else
-          class="msg-content"
-          :class="{ 'has-copy-action': messageMarkdown(msg) }"
-        >
-          <AiMessageCopyButton v-if="messageMarkdown(msg)" :markdown="messageMarkdown(msg)" />
-          <AiImageAttachments v-if="msg.images?.length" class="msg-images" :items="storedImageItems(msg.images)" />
-          <span v-if="msg.content" class="msg-plain-text">{{ msg.content }}</span>
         </div>
       </div>
-    </div>
-
-    <!-- Sticky plan bar -->
-    <div v-if="activePlan" class="plan-bar">
-      <button class="plan-bar-toggle" @click="planExpanded = !planExpanded">
-        <div class="plan-bar-summary">
-          <span class="plan-bar-icon">
-            <svg v-if="planSummary?.done" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
-            <span v-else class="plan-bar-spinner" />
-          </span>
-          <span class="plan-bar-progress">Step {{ planSummary?.idx }} of {{ planSummary?.total }}</span>
-          <span class="plan-bar-sep">&middot;</span>
-          <span class="plan-bar-title">{{ planSummary?.title }}</span>
-        </div>
-        <svg class="plan-bar-chevron" :class="{ expanded: planExpanded }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="6 9 12 15 18 9" />
+      <button
+        v-if="!autoScrollEnabled && visibleMessages.length > 0"
+        type="button"
+        class="jump-latest"
+        :class="{ live: displayStreaming }"
+        title="Jump to the latest"
+        aria-label="Jump to the latest"
+        @click="scrollToBottom({ force: true })"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 5v14" />
+          <path d="m6 13 6 6 6-6" />
         </svg>
       </button>
-      <div v-if="planExpanded" class="plan-bar-steps">
-        <div
-          v-for="(step, stepIdx) in activePlan"
-          :key="stepIdx"
-          class="plan-bar-step"
-          :class="`plan-bar-step--${step.status}`"
-        >
-          <span class="plan-bar-step-icon">
-            <svg v-if="step.status === 'completed'" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
-            <svg v-else-if="step.status === 'failed'" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-            <span v-else-if="step.status === 'in_progress'" class="plan-dot-spinner" />
-            <span v-else class="plan-dot-pending" />
-          </span>
-          <span class="plan-bar-step-label">{{ step.title }}</span>
-        </div>
-      </div>
     </div>
 
-    <div v-if="viewingFocusedRun" class="run-focus-footer">
-      <button
-        class="continue-run-btn continue-run-btn--footer"
-        type="button"
-        :disabled="!canContinueFocusedRun"
-        @click="continueFocusedRunConversation"
-      >
-        Continue conversation
-      </button>
-      <button class="return-chat-btn" type="button" @click="emit('clear-focused-run')">
-        Return to chat
-      </button>
-    </div>
+    <div class="agent-dock">
+      <div class="chat-column">
+        <AiPlanBar v-if="activePlan" class="dock-plan" :steps="activePlan" />
 
-    <div v-else class="agent-input-area">
-      <div v-for="task in handedOff" :key="task.id" class="handoff-note">
-        <span>Handed off to task #{{ task.id }}: {{ task.title }}</span>
-        <button type="button" class="handoff-link" @click="openTask(task.id)">Open task</button>
-      </div>
-      <div
-        class="input-shell"
-        :class="{ focused: inputFocused, dragging: draggingImages }"
-        @dragover="onComposerDragOver"
-        @dragleave="draggingImages = false"
-        @drop="onComposerDrop"
-      >
-        <div v-if="slashCommandOptions.length > 0" class="slash-command-menu">
+        <div v-if="viewingFocusedRun" class="run-focus-footer">
+          <button class="dock-btn" type="button" @click="emit('clear-focused-run')">
+            Return to chat
+          </button>
           <button
-            v-for="command in slashCommandOptions"
-            :key="command.name"
+            class="dock-btn dock-btn--primary"
             type="button"
-            class="slash-command-option"
-            @mousedown.prevent="applySlashCommand(command)"
+            :disabled="!canContinueFocusedRun"
+            @click="continueFocusedRunConversation"
           >
-            <span class="slash-command-name">
-              {{ command.name }}<span v-if="command.argumentHint" class="slash-command-hint"> {{ command.argumentHint }}</span>
-            </span>
-            <span class="slash-command-description">{{ command.description }}</span>
+            Continue conversation
           </button>
         </div>
-        <div v-if="pendingImages.length > 0 || imageNotice" class="composer-images">
-          <AiImageAttachments
-            v-if="pendingImages.length > 0"
-            :items="pendingImageItems"
-            removable
-            @remove="removePendingImage"
-          />
-          <span v-if="pendingImagesBlocked" class="composer-image-notice">
-            {{ currentModel?.name ?? 'This model' }} can't view images. Pick another model or remove them.
-          </span>
-          <span v-else-if="pendingImagesFailed" class="composer-image-notice">
-            An image failed to upload. Remove it to send the message.
-          </span>
-          <span v-else-if="imageNotice" class="composer-image-notice">{{ imageNotice }}</span>
-        </div>
-        <div class="input-container" @click="inputEl?.focus()">
-          <textarea
-            v-model="inputValue"
-            class="agent-input"
-            placeholder="Ask the AI agent…"
-            rows="1"
-            :disabled="streaming"
-            @keydown.enter.exact.prevent="sendMessage"
-            @paste="onComposerPaste"
-            @focus="inputFocused = true"
-            @blur="inputFocused = false"
-            @input="autoResize"
-            ref="inputEl"
-          />
-          <button v-if="streaming" class="agent-send agent-stop" @click="stopStreaming" title="Stop">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-              <rect x="6" y="6" width="12" height="12" rx="2" />
-            </svg>
-          </button>
-          <button v-else class="agent-send" :class="{ active: canSend }" @click="sendMessage" title="Send">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m22 2-7 20-4-9-9-4Z" />
-              <path d="M22 2 11 13" />
-            </svg>
-          </button>
-        </div>
-        <div class="input-toolbar">
-          <button
-            type="button"
-            class="attach-image-btn"
-            :disabled="!canAttachImages || streaming"
-            :title="canAttachImages ? 'Attach images (or paste or drop them)' : `${currentModel?.name ?? 'This model'} can't view images`"
-            aria-label="Attach images"
-            @click="openImagePicker"
+
+        <template v-else>
+          <div v-for="task in handedOff" :key="task.id" class="handoff-note">
+            <span>Handed off to task #{{ task.id }}: {{ task.title }}</span>
+            <button type="button" class="handoff-link" @click="openTask(task.id)">Open task</button>
+          </div>
+          <div
+            class="input-shell"
+            :class="{ focused: inputFocused, dragging: draggingImages }"
+            @dragover="onComposerDragOver"
+            @dragleave="draggingImages = false"
+            @drop="onComposerDrop"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="2" />
-              <circle cx="9" cy="9" r="2" />
-              <path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21" />
-            </svg>
-          </button>
-          <input
-            ref="imageInput"
-            class="image-input"
-            type="file"
-            accept="image/png,image/jpeg,image/gif,image/webp"
-            multiple
-            @change="onImagesPicked"
-          />
-          <template v-if="models.length > 0">
-            <SelectMenu
-              class="toolbar-select toolbar-select--agent"
-              :model-value="props.selectedAgentId"
-              :options="agentOptions"
-              title="Agent"
-              placement="above"
-              @update:model-value="selectAgent"
-            />
-            <SelectMenu
-              v-model="selectedModel"
-              class="toolbar-select toolbar-select--model"
-              :options="modelOptions"
-              title="Model"
-              placement="above"
-            />
-            <button
-              v-if="canToggleThinking"
-              type="button"
-              class="thinking-toggle"
-              :class="{ active: thinkingEnabled }"
-              :aria-pressed="thinkingEnabled"
-              :title="thinkingEnabled ? 'Thinking is enabled for this model.' : 'Thinking is disabled for this model.'"
-              @click="toggleThinking"
-            >
-              <span class="thinking-toggle-label">Thinking</span>
-              <span class="thinking-toggle-state">{{ thinkingEnabled ? 'On' : 'Off' }}</span>
-            </button>
-            <SelectMenu
-              v-if="canSelectThinkingEffort && thinkingEnabled"
-              v-model="thinkingEffort"
-              class="toolbar-select toolbar-select--effort"
-              :options="thinkingEffortOptions"
-              title="Reasoning effort"
-              prefix="Effort"
-              placement="above"
-            />
-          </template>
-          <span v-else class="agent-badge">No Models</span>
-        </div>
+            <div v-if="slashCommandOptions.length > 0" class="slash-command-menu">
+              <button
+                v-for="command in slashCommandOptions"
+                :key="command.name"
+                type="button"
+                class="slash-command-option"
+                @mousedown.prevent="applySlashCommand(command)"
+              >
+                <span class="slash-command-name">
+                  {{ command.name }}<span v-if="command.argumentHint" class="slash-command-hint"> {{ command.argumentHint }}</span>
+                </span>
+                <span class="slash-command-description">{{ command.description }}</span>
+              </button>
+            </div>
+            <div v-if="pendingImages.length > 0 || imageNotice" class="composer-images">
+              <AiImageAttachments
+                v-if="pendingImages.length > 0"
+                :items="pendingImageItems"
+                removable
+                @remove="removePendingImage"
+              />
+              <span v-if="pendingImagesBlocked" class="composer-image-notice">
+                {{ currentModel?.name ?? 'This model' }} can't view images. Pick another model or remove them.
+              </span>
+              <span v-else-if="pendingImagesFailed" class="composer-image-notice">
+                An image failed to upload. Remove it to send the message.
+              </span>
+              <span v-else-if="imageNotice" class="composer-image-notice">{{ imageNotice }}</span>
+            </div>
+            <div class="input-container" @click="inputEl?.focus()">
+              <textarea
+                v-model="inputValue"
+                class="agent-input"
+                :placeholder="streaming ? 'Working on your last message…' : 'Ask anything, or type / for commands'"
+                aria-label="Message the assistant"
+                rows="1"
+                :disabled="streaming"
+                @keydown.enter.exact.prevent="sendMessage"
+                @paste="onComposerPaste"
+                @focus="inputFocused = true"
+                @blur="inputFocused = false"
+                @input="autoResize"
+                ref="inputEl"
+              />
+            </div>
+            <div class="input-toolbar">
+              <div class="toolbar-controls">
+                <button
+                  type="button"
+                  class="attach-image-btn"
+                  :disabled="!canAttachImages || streaming"
+                  :title="canAttachImages ? 'Attach images (or paste or drop them)' : `${currentModel?.name ?? 'This model'} can't view images`"
+                  aria-label="Attach images"
+                  @click="openImagePicker"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <circle cx="9" cy="9" r="2" />
+                    <path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21" />
+                  </svg>
+                </button>
+                <input
+                  ref="imageInput"
+                  class="image-input"
+                  type="file"
+                  accept="image/png,image/jpeg,image/gif,image/webp"
+                  multiple
+                  @change="onImagesPicked"
+                />
+                <template v-if="models.length > 0">
+                  <SelectMenu
+                    class="toolbar-select toolbar-select--agent"
+                    :model-value="props.selectedAgentId"
+                    :options="agentOptions"
+                    title="Agent"
+                    placement="above"
+                    @update:model-value="selectAgent"
+                  />
+                  <SelectMenu
+                    v-model="selectedModel"
+                    class="toolbar-select toolbar-select--model"
+                    :options="modelOptions"
+                    title="Model"
+                    placement="above"
+                  />
+                  <button
+                    v-if="canToggleThinking"
+                    type="button"
+                    class="thinking-toggle"
+                    :class="{ active: thinkingEnabled }"
+                    :aria-pressed="thinkingEnabled"
+                    :title="thinkingEnabled ? 'Thinking is enabled for this model.' : 'Thinking is disabled for this model.'"
+                    @click="toggleThinking"
+                  >
+                    <span class="thinking-toggle-label">Thinking</span>
+                    <span class="thinking-toggle-state">{{ thinkingEnabled ? 'On' : 'Off' }}</span>
+                  </button>
+                  <SelectMenu
+                    v-if="canSelectThinkingEffort && thinkingEnabled"
+                    v-model="thinkingEffort"
+                    class="toolbar-select toolbar-select--effort"
+                    :options="thinkingEffortOptions"
+                    title="Reasoning effort"
+                    prefix="Effort"
+                    placement="above"
+                  />
+                </template>
+                <span v-else class="agent-badge">No Models</span>
+              </div>
+              <button v-if="streaming" type="button" class="agent-send agent-stop" title="Stop" aria-label="Stop" @click="stopStreaming">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="5" y="5" width="14" height="14" rx="2.5" />
+                </svg>
+              </button>
+              <button v-else type="button" class="agent-send" :class="{ active: canSend }" title="Send" aria-label="Send" @click="sendMessage">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 19V5" />
+                  <path d="m6 11 6-6 6 6" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
 
@@ -1931,7 +1298,6 @@ function scrollToBottom(options: { force?: boolean } = {}) {
       :default-effort="thinkingEffort"
       @close="showHandoff = false"
       @created="handedOffTask"
-      @branch-changed="(kind) => emit('branch-changed', kind)"
     />
   </div>
 </template>
@@ -1939,11 +1305,28 @@ function scrollToBottom(options: { force?: boolean } = {}) {
 <style scoped>
 .agent-panel {
   --ide-header-icon: var(--accent);
+  /* The transcript's type scale, at the app's 14px root: 13, 12 and 11px. */
+  --chat-text: 0.9286rem;
+  --chat-small: 0.8571rem;
+  --chat-micro: 0.7857rem;
+  /* How wide a line of the conversation runs, and the room either side. */
+  --chat-measure: 760px;
+  --chat-gutter: var(--space-5);
   display: flex;
   flex-direction: column;
   height: 100%;
   background: var(--ide-surface-bg);
 }
+
+/* The transcript and the message box share one centred column. */
+.chat-column {
+  width: 100%;
+  max-width: calc(var(--chat-measure) + 2 * var(--chat-gutter));
+  margin: 0 auto;
+  padding: 0 var(--chat-gutter);
+}
+
+/* ── Header ─────────────────────────────────────────────────────────────── */
 
 .agent-header {
   display: flex;
@@ -1951,7 +1334,7 @@ function scrollToBottom(options: { force?: boolean } = {}) {
   justify-content: space-between;
   gap: var(--space-2);
   padding: 0 var(--space-3);
-  border-bottom: 0.5px solid var(--border-default);
+  border-bottom: 0.5px solid var(--border-subtle);
   background: var(--ide-header-bg);
   height: 38px;
   flex-shrink: 0;
@@ -1960,7 +1343,7 @@ function scrollToBottom(options: { force?: boolean } = {}) {
 .agent-header-info {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
 }
 
@@ -1970,6 +1353,7 @@ function scrollToBottom(options: { force?: boolean } = {}) {
   justify-content: center;
   width: 16px;
   height: 16px;
+  flex-shrink: 0;
   color: var(--ide-header-icon);
 }
 
@@ -1986,736 +1370,367 @@ function scrollToBottom(options: { force?: boolean } = {}) {
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  gap: var(--space-2, 8px);
+  gap: var(--space-2);
 }
 
 .focused-run-status {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border: 0.5px solid var(--border-default);
-  border-radius: 999px;
-  color: var(--text-muted);
-  font-size: 0.68rem;
+  gap: 6px;
+  color: var(--text-tertiary);
+  font-size: var(--chat-micro);
   text-transform: capitalize;
+  white-space: nowrap;
 }
 
 .focused-run-status.active {
-  border-color: var(--success-border);
-  background: var(--success-bg);
-  color: var(--accent-green);
+  color: var(--success);
 }
 
 .focused-run-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--text-muted);
+  background: currentColor;
 }
 
-.focused-run-status.active .focused-run-dot {
-  background: var(--accent-green);
-  box-shadow: 0 0 8px var(--accent-green);
-}
-
-.agent-badge {
-  font-size: 10.5px;
-  font-weight: 500;
-  font-family: var(--font-mono);
-  padding: 1px 7px;
-  border-radius: var(--radius-md);
-  background: var(--bg-raised);
-  color: var(--text-tertiary);
-  border: 0.5px solid var(--border-subtle);
-}
-
-.context-size-badge {
+.context-meter {
   display: inline-flex;
   align-items: center;
-  min-height: 23px;
-  padding: 1px 7px;
-  border: 0.5px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-raised);
+  gap: 6px;
   color: var(--text-tertiary);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--chat-micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.context-meter-track,
+.context-meter-fill {
+  stroke-width: 2;
+}
+
+.context-meter-track {
+  stroke: var(--border-strong);
+}
+
+.context-meter-fill {
+  stroke: var(--text-tertiary);
+  stroke-linecap: round;
+  transition: stroke-dashoffset var(--transition-normal);
+}
+
+.context-meter.warning {
+  color: var(--warning);
+}
+
+.context-meter.warning .context-meter-fill {
+  stroke: var(--warning);
+}
+
+.header-btn,
+.header-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  border: 0.5px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
   font-weight: 500;
   white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
-.context-size-badge.warning {
-  border-color: var(--warning-border);
-  background: var(--warning-bg);
-  color: var(--accent-amber);
-}
-
-.new-chat-btn,
-.header-icon-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-secondary);
-  border: 0.5px solid var(--border-default);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.new-chat-btn:hover,
-.header-icon-btn:hover {
-  background: var(--bg-raised);
-  color: var(--text-primary);
-  border-color: var(--border-strong);
-}
-
-.continue-run-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 22px;
+.header-btn {
   padding: 0 var(--space-2);
-  border: 0.5px solid var(--accent-border);
-  border-radius: var(--radius-md);
-  background: var(--accent-glow);
-  color: var(--accent);
-  font-size: 0.72rem;
-  font-weight: 600;
-  transition: all var(--transition-fast);
 }
 
-.continue-run-btn:hover:not(:disabled) {
-  background: var(--bg-raised);
-  color: var(--text-primary);
+.header-icon-btn {
+  width: 24px;
+}
+
+.header-btn:hover:not(:disabled),
+.header-icon-btn:hover {
   border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
-.continue-run-btn:disabled {
+.header-btn:disabled {
   cursor: not-allowed;
   opacity: 0.45;
 }
 
-.header-icon-btn.active {
-  background: var(--accent-glow);
-  color: var(--accent);
-  border-color: var(--accent-border);
-}
+/* ── Transcript ─────────────────────────────────────────────────────────── */
 
-.toolbar-select--agent,
-.toolbar-select--model {
-  max-width: 14rem;
-}
-
-.thinking-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 24px;
-  padding: 2px 8px;
-  line-height: 1.3;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--bg-raised) 70%, var(--bg-elevated));
-  border: 0.5px solid var(--border-default);
-  color: var(--text-secondary);
-  font-size: 0.72rem;
-  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
-}
-
-.thinking-toggle:hover {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-
-.thinking-toggle.active {
-  background: var(--accent-glow);
-  border-color: var(--accent-border);
-  color: var(--accent);
-}
-
-.thinking-toggle-label {
-  font-weight: 500;
-}
-
-.thinking-toggle-state {
-  font-family: var(--font-mono);
-  font-size: 0.68rem;
-  color: var(--text-tertiary);
-}
-
-.thinking-toggle.active .thinking-toggle-state {
-  color: var(--accent);
-}
-
-.chat-empty {
+.agent-stage {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
   flex: 1;
-  gap: var(--space-2);
-  opacity: 0.5;
+  flex-direction: column;
+  min-height: 0;
 }
 
-.empty-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-lg);
-  background: var(--bg-raised);
-  color: var(--text-tertiary);
-}
-
-.empty-text {
-  font-size: 0.75rem;
-  color: var(--text-muted);
+/* The transcript fades out above the message box rather than meeting a rule. */
+.agent-stage::after {
+  content: '';
+  position: absolute;
+  right: var(--space-2);
+  bottom: 0;
+  left: 0;
+  height: var(--space-4);
+  background: linear-gradient(to bottom, transparent, var(--ide-surface-bg));
+  pointer-events: none;
 }
 
 .agent-body {
   flex: 1;
+  min-height: 0;
+  padding: var(--space-6) 0 var(--space-5);
   overflow-y: auto;
-  padding: var(--space-3);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  background: var(--ide-surface-bg);
+  /* Room for the scrollbar on both sides, so the column stays centred over
+     the message box whether or not there is one. */
+  scrollbar-gutter: stable both-edges;
 }
 
-.run-focus-banner,
-.run-focus-error {
-  flex-shrink: 0;
-  border-radius: var(--radius-md);
-  font-size: 0.75rem;
+.transcript {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-height: 100%;
 }
 
 .run-focus-banner {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: 0.5px solid var(--accent-border);
-  background: var(--accent-glow);
+  align-items: baseline;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--text-tertiary);
+  font-size: var(--chat-small);
+  line-height: 1.4;
 }
 
-.run-focus-label {
-  color: var(--text-primary);
-  font-weight: 600;
+.run-focus-sep {
+  color: var(--text-dim);
 }
 
-.run-focus-meta {
-  overflow: hidden;
-  color: var(--text-muted);
+.run-focus-model {
   font-family: var(--font-mono);
-  font-size: 0.7rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: var(--chat-micro);
 }
 
 .model-unavailable {
-  color: var(--accent-amber);
-  font-family: var(--font-sans);
+  color: var(--warning);
 }
 
 .run-focus-error {
   padding: var(--space-2) var(--space-3);
   border: 0.5px solid var(--error-border);
+  border-radius: var(--radius-lg);
   background: var(--error-bg);
-  color: var(--accent-rose);
+  color: var(--error);
+  font-size: var(--chat-small);
+  line-height: 1.55;
 }
 
-.chat-message {
+.chat-empty {
   display: flex;
-  gap: var(--space-2);
-  align-items: flex-start;
-}
-
-.msg-avatar {
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-md);
-  display: flex;
+  flex: 1;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  margin-top: 2px;
+  padding-bottom: var(--space-8);
+  text-align: center;
 }
 
-.msg-assistant .msg-avatar {
-  background: var(--accent);
-  color: var(--text-on-accent);
+.empty-mark {
+  display: inline-flex;
+  margin-bottom: var(--space-3);
+  color: var(--accent);
 }
 
-.msg-user .msg-avatar {
-  background: var(--bg-raised);
-  color: var(--text-secondary);
-  border: 0.5px solid var(--border-subtle);
+.empty-title {
+  color: var(--text-primary);
+  font-size: 1.07rem;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
 }
 
-.msg-content {
-  flex: 1;
-  position: relative;
-  font-size: 0.8rem;
+.empty-text {
+  margin-top: var(--space-1);
+  color: var(--text-tertiary);
+  font-size: var(--chat-text);
   line-height: 1.55;
-  color: var(--text-secondary);
-  padding: 10px 12px;
-  border-radius: var(--radius-lg);
-  min-width: 0;
-  border: 0.5px solid transparent;
 }
 
-.msg-content.has-copy-action {
-  padding-right: 40px;
+.empty-hints {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-5);
+  color: var(--text-tertiary);
+  font-size: var(--chat-small);
+  line-height: 1.5;
+  list-style: none;
 }
 
-.msg-copy-btn {
-  position: absolute;
-  top: 7px;
-  right: 7px;
+.empty-hints li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+
+.empty-hints kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 var(--space-1);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--chat-micro);
+  line-height: 1;
+}
+
+.empty-hints kbd:last-of-type {
+  margin-right: 2px;
+}
+
+/* What the user said: a bubble on the right. What the assistant says is set
+   straight onto the page, so the two never need telling apart by label. */
+.user-turn {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.user-bubble {
+  min-width: 0;
+  max-width: min(100%, 85%);
+  padding: var(--space-2) 14px;
   border: 0.5px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--bg-raised) 82%, transparent);
-  color: var(--text-muted);
-  opacity: 0;
-  transition: opacity var(--transition-fast), border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
+  border-radius: var(--radius-xl);
+  background: var(--bg-elevated);
 }
 
-.chat-message:hover .msg-copy-btn,
-.msg-copy-btn:focus-visible,
-.msg-copy-btn.copied,
-.msg-copy-btn.failed {
-  opacity: 1;
-}
-
-.msg-copy-btn:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
+.user-text {
   color: var(--text-primary);
-}
-
-.msg-copy-btn.copied {
-  border-color: var(--success-border);
-  background: var(--success-bg);
-  color: var(--accent-green);
-}
-
-.msg-copy-btn.failed {
-  border-color: var(--error-border);
-  background: var(--error-bg);
-  color: var(--accent-rose);
-}
-
-.msg-plain-text {
-  display: block;
+  font-size: var(--chat-text);
+  line-height: 1.6;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
-.msg-images + .msg-plain-text {
+.user-images {
+  margin: var(--space-1) 0;
+}
+
+.user-images + .user-text {
   margin-top: var(--space-2);
 }
 
-.msg-assistant .msg-content {
-  background: var(--bg-elevated);
-  border-color: var(--border-hairline);
-}
-
-.msg-user .msg-content {
-  background: var(--bg-raised);
-  color: var(--text-primary);
-  border-color: var(--border-subtle);
-}
-
-.agent-input-area {
-  padding: var(--space-3);
-  border-top: 0.5px solid var(--border-default);
+.user-actions {
+  display: flex;
   flex-shrink: 0;
-  background: var(--ide-surface-bg);
+  padding-top: 5px;
+  opacity: 0;
+  transition: opacity var(--transition-fast);
+}
+
+.user-turn:hover .user-actions,
+.user-actions:focus-within,
+.user-actions:has(.copied, .failed) {
+  opacity: 1;
+}
+
+.jump-latest {
+  position: absolute;
+  bottom: var(--space-3);
+  left: 50%;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-left: -15px;
+  border: 0.5px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--text-secondary);
+  transition: color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.jump-latest:hover {
+  color: var(--text-primary);
+}
+
+/* More is arriving below. */
+.jump-latest.live {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+/* ── Dock: plan and message box ─────────────────────────────────────────── */
+
+.agent-dock {
+  flex-shrink: 0;
+  padding: 0 var(--space-2) var(--space-4);
+}
+
+.dock-plan {
+  margin-bottom: var(--space-2);
 }
 
 .run-focus-footer {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--space-2);
-  flex-shrink: 0;
-  padding: var(--space-3);
-  border-top: 0.5px solid var(--border-default);
 }
 
-.continue-run-btn--footer {
-  min-height: auto;
-  padding: var(--space-2) var(--space-3);
-  font-size: 0.78rem;
-}
-
-.return-chat-btn {
-  padding: var(--space-2) var(--space-3);
-  border: 0.5px solid var(--border-default);
-  border-radius: var(--radius-md);
-  color: var(--text-secondary);
-  font-size: 0.78rem;
-  transition: all var(--transition-fast);
-}
-
-.return-chat-btn:hover {
-  border-color: var(--border-active);
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.input-shell {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--bg-elevated);
+.dock-btn {
+  min-height: 30px;
+  padding: 0 14px;
   border: 0.5px solid var(--border-strong);
-  border-radius: var(--radius-xl);
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background var(--transition-fast);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-size: var(--chat-small);
+  font-weight: 500;
+  transition: background var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
 }
 
-.input-shell.focused {
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 3px var(--accent-glow);
+.dock-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
 }
 
-.input-shell.dragging {
+.dock-btn--primary {
   border-color: var(--accent);
-  border-style: dashed;
-}
-
-.composer-images {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) 12px 0;
-}
-
-.composer-image-notice {
-  color: var(--text-muted);
-  font-size: 0.74rem;
-}
-
-.attach-image-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  flex-shrink: 0;
-  border-radius: var(--radius-md);
-  color: var(--text-tertiary);
-  transition: background var(--transition-fast), color var(--transition-fast);
-}
-
-.attach-image-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.attach-image-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.image-input {
-  display: none;
-}
-
-.slash-command-menu {
-  display: flex;
-  flex-direction: column;
-  padding: var(--space-2);
-  border-bottom: 0.5px solid var(--border-hairline);
-  background: color-mix(in srgb, var(--bg-void) 40%, transparent);
-}
-
-.slash-command-option {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  padding: var(--space-2);
-  border-radius: var(--radius-md);
-  color: var(--text-secondary);
-  text-align: left;
-  transition: background var(--transition-fast), color var(--transition-fast);
-}
-
-.slash-command-option:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.slash-command-name {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-  color: var(--accent);
-}
-
-.slash-command-hint {
-  color: var(--text-muted);
-}
-
-.slash-command-description {
-  overflow: hidden;
-  font-size: 0.78rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.input-container {
-  display: flex;
-  align-items: flex-end;
-  gap: var(--space-3);
-  min-height: 54px;
-  padding: 12px;
-  cursor: text;
-}
-
-.input-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-  min-height: 34px;
-  padding: 7px 10px;
-  border-top: 0.5px solid var(--border-hairline);
-  background: color-mix(in srgb, var(--bg-void) 34%, transparent);
-}
-
-.agent-input {
-  flex: 1;
-  background: transparent;
-  border: none;
-  font-family: var(--font-sans);
-  font-size: 0.84rem;
-  color: var(--text-primary);
-  resize: none;
-  outline: none;
-  line-height: 1.55;
-  max-height: 120px;
-  min-height: 26px;
-  padding: 2px 0;
-}
-
-.agent-input:focus-visible {
-  box-shadow: none;
-}
-
-.agent-input::placeholder {
-  color: var(--text-muted);
-}
-
-.agent-send {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-md);
-  background: var(--bg-hover);
-  color: var(--text-tertiary);
-  flex-shrink: 0;
-  transition: transform var(--transition-fast), border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
-  cursor: pointer;
-  border: 0.5px solid var(--border-subtle);
-}
-
-.agent-send.active {
   background: var(--accent);
   color: var(--text-on-accent);
-  border-color: var(--accent-border);
-}
-
-.agent-send.active:hover {
-  transform: translateY(-1px);
-}
-
-.agent-stop {
-  background: var(--warning) !important;
-  color: var(--text-on-accent) !important;
-  border-color: var(--warning-border) !important;
-}
-
-.agent-stop:hover {
-  opacity: 0.85;
-}
-
-/* Markdown body styles */
-.markdown-body :deep(p) {
-  margin: 0 0 0.5em;
-}
-
-.markdown-body :deep(p:last-child) {
-  margin-bottom: 0;
-}
-
-.markdown-body :deep(code) {
-  font-family: var(--font-mono);
-  font-size: 0.85em;
-  background: var(--bg-raised);
-  padding: 0.15em 0.4em;
-  border-radius: var(--radius-sm);
-  color: var(--accent);
-}
-
-.markdown-body :deep(pre) {
-  margin: 0.5em 0;
-  padding: var(--space-2) var(--space-3);
-  background: var(--bg-void);
-  border-radius: var(--radius-md);
-  overflow-x: auto;
-  border: 0.5px solid var(--border-subtle);
-}
-
-.markdown-body :deep(pre code) {
-  background: none;
-  padding: 0;
-  color: var(--text-primary);
-  font-size: 0.8rem;
-  line-height: 1.5;
-}
-
-.markdown-body :deep(h1),
-.markdown-body :deep(h2),
-.markdown-body :deep(h3),
-.markdown-body :deep(h4) {
-  color: var(--text-primary);
-  margin: 0.6em 0 0.3em;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.markdown-body :deep(h1) { font-size: 1.1em; }
-.markdown-body :deep(h2) { font-size: 1em; }
-.markdown-body :deep(h3) { font-size: 0.95em; }
-.markdown-body :deep(h4) { font-size: 0.9em; }
-
-.markdown-body :deep(ul),
-.markdown-body :deep(ol) {
-  margin: 0.4em 0;
-  padding-left: 1.5em;
-}
-
-.markdown-body :deep(li) {
-  margin: 0.2em 0;
-}
-
-.markdown-body :deep(blockquote) {
-  margin: 0.5em 0;
-  padding: 4px 8px 4px 12px;
-  border-left: 1.5px solid var(--accent);
-  background: var(--accent-glow);
-  color: var(--text-secondary);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
-}
-
-.markdown-body :deep(a) {
-  color: var(--accent);
-  text-decoration: none;
-}
-
-.markdown-body :deep(a:hover) {
-  text-decoration: underline;
-}
-
-.markdown-body :deep(hr) {
-  border: none;
-  border-top: 0.5px solid var(--border-subtle);
-  margin: 0.6em 0;
-}
-
-.markdown-body :deep(table) {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 0.5em 0;
-  font-size: 0.85em;
-}
-
-.markdown-body :deep(th),
-.markdown-body :deep(td) {
-  padding: 0.3em 0.6em;
-  border: 0.5px solid var(--border-default);
-  text-align: left;
-}
-
-.markdown-body :deep(th) {
-  background: var(--bg-hover);
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.markdown-body :deep(strong) {
-  color: var(--text-primary);
   font-weight: 600;
 }
 
-.markdown-body :deep(em) {
-  font-style: italic;
+.dock-btn--primary:hover:not(:disabled) {
+  border-color: var(--accent-dim);
+  background: var(--accent-dim);
 }
 
-.msg-text :deep(p:first-child) {
-  margin-top: 0;
-}
-
-.msg-text :deep(p:last-child) {
-  margin-bottom: 0;
-}
-
-/* Sudo approval prompt */
-.approval-prompt {
-  background: color-mix(in srgb, var(--bg-void) 24%, transparent);
-  border: 0.5px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 10px 12px;
-  margin: 6px 0;
-}
-
-/* Attention colors only while the approval is waiting on the user. */
-.approval-prompt.pending {
-  background: var(--attention-bg);
-  border-color: var(--attention-border);
-}
-
-.approval-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: 0.75rem;
-  font-weight: 600;
-}
-
-.approval-prompt.pending .approval-header {
-  color: var(--attention);
-}
-
-.approval-title {
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  font-size: 0.72rem;
-}
-
-.approval-command {
-  display: block;
-  margin-top: 8px;
-  padding: 6px 10px;
-  background: var(--bg-void);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  color: var(--text-primary);
-  word-break: break-all;
+.dock-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 .handoff-note {
@@ -2724,12 +1739,13 @@ function scrollToBottom(options: { force?: boolean } = {}) {
   justify-content: space-between;
   gap: var(--space-2);
   margin-bottom: var(--space-2);
-  padding: 6px 10px;
+  padding: 6px var(--space-3);
   border: 0.5px solid var(--accent-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--accent-glow);
-  font-size: 0.75rem;
   color: var(--text-primary);
+  font-size: var(--chat-small);
+  line-height: 1.5;
 }
 
 .handoff-note span {
@@ -2742,7 +1758,7 @@ function scrollToBottom(options: { force?: boolean } = {}) {
 .handoff-link {
   flex-shrink: 0;
   color: var(--accent);
-  font-size: 0.75rem;
+  font-size: var(--chat-small);
   font-weight: 600;
 }
 
@@ -2750,354 +1766,300 @@ function scrollToBottom(options: { force?: boolean } = {}) {
   text-decoration: underline;
 }
 
-.approval-summary {
-  margin: 8px 0 0;
-  font-size: 0.78rem;
-  line-height: 1.45;
-  color: var(--text-primary);
-  overflow-wrap: anywhere;
-}
-
-.approval-actions {
+.input-shell {
   display: flex;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.approval-btn {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 14px;
-  border-radius: var(--radius-md);
-  font-size: 0.72rem;
-  font-weight: 600;
-  cursor: pointer;
-  border: none;
-  transition: background 150ms ease, opacity 150ms ease;
-}
-
-.approval-btn.approve {
-  background: var(--success-bg);
-  color: var(--accent-green);
-}
-
-.approval-btn.approve:hover {
-  background: var(--success-bg);
-}
-
-.approval-btn.deny {
-  background: var(--error-bg);
-  color: var(--accent-rose);
-}
-
-.approval-btn.deny:hover {
-  background: var(--error-bg);
-}
-
-.approval-resolved {
-  margin-top: 8px;
-}
-
-.approval-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 0.72rem;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 9999px;
-}
-
-.approval-badge.approved {
-  background: var(--success-bg);
-  color: var(--accent-green);
-}
-
-.approval-badge.denied {
-  background: var(--error-bg);
-  color: var(--accent-rose);
-}
-
-.approval-badge.expired,
-.approval-badge.failed {
-  background: var(--warning-bg);
-  color: var(--accent-amber);
-}
-
-.approval-error {
-  margin-top: var(--space-2);
-  color: var(--accent-rose);
-  font-size: 0.72rem;
-}
-
-/* Sticky plan bar */
-.plan-bar {
-  flex-shrink: 0;
-  border-top: 0.5px solid var(--border-subtle);
+  flex-direction: column;
+  overflow: hidden;
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius-xl);
   background: var(--bg-elevated);
+  transition: border-color var(--transition-fast);
 }
 
-.plan-bar-toggle {
+.input-shell.focused {
+  border-color: var(--accent-border);
+}
+
+.input-shell.dragging {
+  border-color: var(--accent);
+  border-style: dashed;
+}
+
+.slash-command-menu {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  max-height: min(40vh, 264px);
+  padding: var(--space-1);
+  overflow-y: auto;
+  border-bottom: 0.5px solid var(--border-hairline);
+}
+
+.slash-command-option {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
   width: 100%;
-  padding: 7px 12px;
-  background: none;
-  border: none;
-  cursor: pointer;
-  color: var(--text-secondary);
-  transition: background 150ms ease;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  color: var(--text-tertiary);
+  text-align: left;
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.plan-bar-toggle:hover {
+.slash-command-option:hover {
   background: var(--bg-hover);
+  color: var(--text-secondary);
 }
 
-.plan-bar-summary {
+.slash-command-name {
+  flex-shrink: 0;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--chat-small);
+}
+
+.slash-command-hint {
+  margin-left: 0.6ch;
+  color: var(--text-tertiary);
+}
+
+.slash-command-description {
+  overflow: hidden;
+  font-size: var(--chat-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-images {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) 14px 0;
+}
+
+.composer-image-notice {
+  color: var(--text-tertiary);
+  font-size: var(--chat-small);
+}
+
+.input-container {
+  display: flex;
+  padding: var(--space-3) 14px var(--space-1);
+  cursor: text;
+}
+
+.agent-input {
+  flex: 1;
+  min-height: 22px;
+  max-height: 200px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--chat-text);
+  line-height: 1.6;
+  resize: none;
+  outline: none;
+}
+
+.agent-input:focus-visible {
+  box-shadow: none;
+}
+
+.agent-input::placeholder {
+  color: var(--text-dim);
+}
+
+.input-toolbar {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2) var(--space-2);
+}
+
+.toolbar-controls {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   min-width: 0;
 }
 
-.plan-bar-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-  color: var(--accent-green);
+/* The pickers sit in the message box as plain labels until pointed at, so
+   the box reads as one field rather than a row of buttons. */
+.toolbar-select :deep(.select-menu),
+.thinking-toggle,
+.attach-image-btn {
+  min-height: 28px;
+  border: 0.5px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-tertiary);
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.plan-bar-spinner {
-  width: 10px;
-  height: 10px;
-  border: 1.5px solid var(--border-subtle);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-.plan-bar-progress {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--accent);
-  white-space: nowrap;
-}
-
-.plan-bar-sep {
-  color: var(--text-muted);
-  font-size: 0.75rem;
-}
-
-.plan-bar-title {
-  font-size: 0.75rem;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.plan-bar-chevron {
-  flex-shrink: 0;
-  color: var(--text-muted);
-  transition: transform 150ms ease;
-  transform: rotate(180deg);
-}
-
-.plan-bar-chevron.expanded {
-  transform: rotate(0deg);
-}
-
-.plan-bar-steps {
-  padding: 0 12px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.plan-bar-step {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.75rem;
-  padding: 3px 6px;
-  border-radius: var(--radius-sm, 4px);
-}
-
-.plan-bar-step-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-}
-
-.plan-bar-step--completed .plan-bar-step-icon {
-  color: var(--accent-green);
-}
-
-.plan-bar-step--completed .plan-bar-step-label {
-  color: var(--text-muted);
-  text-decoration: line-through;
-  text-decoration-color: var(--text-decoration-muted);
-}
-
-.plan-bar-step--failed .plan-bar-step-icon {
-  color: var(--accent-rose);
-}
-
-.plan-bar-step--failed .plan-bar-step-label {
-  color: var(--accent-rose);
-}
-
-.plan-bar-step--in_progress {
-  background: var(--accent-glow);
-}
-
-.plan-bar-step--in_progress .plan-bar-step-label {
+.toolbar-select :deep(.select-menu:hover:not(:disabled)),
+.toolbar-select :deep(.select-menu.open),
+.thinking-toggle:hover,
+.attach-image-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--bg-hover);
   color: var(--text-primary);
-  font-weight: 600;
 }
 
-.plan-bar-step--pending .plan-bar-step-label {
-  color: var(--text-muted);
+.toolbar-select--agent,
+.toolbar-select--model {
+  max-width: 14rem;
 }
 
-.plan-dot-spinner {
-  width: 9px;
-  height: 9px;
-  border: 1.5px solid var(--border-subtle);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-.plan-dot-pending {
-  width: 7px;
-  height: 7px;
-  border: 0.5px solid var(--border-subtle);
-  border-radius: 50%;
-  opacity: 0.5;
-}
-
-/* Thinking indicator */
-.thinking-indicator {
+.attach-image-btn {
   display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  flex-shrink: 0;
+}
+
+.attach-image-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.image-input {
+  display: none;
+}
+
+.thinking-toggle {
+  display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 0;
+  padding: 2px var(--space-2);
+  font-size: 0.75rem;
+  line-height: 1.3;
 }
 
-.thinking-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent);
-  opacity: 0.4;
-  animation: thinking-pulse 1.4s ease-in-out infinite;
+.thinking-toggle-state {
+  color: var(--text-dim);
 }
 
-.thinking-dot:nth-child(2) {
-  animation-delay: 0.2s;
+.thinking-toggle.active .thinking-toggle-state {
+  color: var(--accent);
 }
 
-.thinking-dot:nth-child(3) {
-  animation-delay: 0.4s;
+.agent-badge {
+  padding: 0 var(--space-2);
+  color: var(--text-tertiary);
+  font-size: 0.75rem;
 }
 
-@keyframes thinking-pulse {
-  0%, 80%, 100% {
-    opacity: 0.25;
-    transform: scale(0.8);
-  }
-  40% {
-    opacity: 1;
-    transform: scale(1);
-    background: var(--accent);
-  }
-}
-
-/* Activity status indicator — shown during tool execution and between LLM calls */
-.activity-status {
+.agent-send {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 0 2px;
-}
-
-.activity-spinner {
-  width: 12px;
-  height: 12px;
-  border: 1.5px solid var(--border-subtle);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
+  border: 0.5px solid transparent;
+  border-radius: var(--radius-lg);
+  background: var(--bg-neutral);
+  color: var(--text-dim);
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
-.activity-label {
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  font-style: italic;
+.agent-send.active {
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.agent-send.active:hover {
+  background: var(--accent-dim);
+}
+
+.agent-stop {
+  border-color: var(--border-strong);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+}
+
+.agent-stop:hover {
+  border-color: var(--error-border);
+  color: var(--error);
 }
 
 @media (hover: none) {
-  .msg-copy-btn {
+  .user-actions {
     opacity: 1;
   }
 }
 
 /* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts. The textarea stays at the
    global 16px touch size (anything smaller makes iOS zoom on focus), so the
-   rest of the composer is tightened around it. */
+   rest of the composer is sized around it. */
 @media (max-width: 768px), (pointer: coarse) and (max-height: 500px) {
-  .agent-input-area {
-    padding: var(--space-2);
+  .agent-panel {
+    --chat-gutter: var(--space-3);
+    /* 14, 13 and 12px: a phone is read from further away than its type suggests. */
+    --chat-text: 1rem;
+    --chat-small: 0.9286rem;
+    --chat-micro: 0.8571rem;
+  }
+
+  /* The ring alone says how full the context is; its title has the numbers. */
+  .context-meter svg + .context-meter-label {
+    display: none;
+  }
+
+  .agent-body {
+    padding-top: var(--space-4);
+    scrollbar-gutter: auto;
+  }
+
+  .agent-dock {
+    padding: 0 0 var(--space-2);
+  }
+
+  .empty-hints {
+    display: none;
+  }
+
+  .user-bubble {
+    max-width: 92%;
   }
 
   .input-container {
-    gap: var(--space-2);
-    min-height: 0;
-    padding: 8px 8px 8px 14px;
+    padding: 10px var(--space-3) 2px;
   }
 
   .agent-input {
-    line-height: 1.375;
-    min-height: 36px;
-    padding: 7px 0;
+    min-height: 24px;
+    line-height: 1.5;
   }
 
   .agent-send {
     width: 36px;
     height: 36px;
-    border-radius: var(--radius-lg);
   }
 
   .agent-send svg {
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
   }
 
-  /* One swipeable row of chips instead of wrapping onto several lines. */
-  .input-toolbar {
+  /* One swipeable row of pickers instead of wrapping onto several lines. */
+  .toolbar-controls {
     flex-wrap: nowrap;
-    gap: 6px;
     overflow-x: auto;
-    padding: 6px 8px;
     scrollbar-width: none;
     overscroll-behavior-x: contain;
   }
 
-  .input-toolbar::-webkit-scrollbar {
+  .toolbar-controls::-webkit-scrollbar {
     display: none;
   }
 
-  .input-toolbar > * {
+  .toolbar-controls > * {
     flex-shrink: 0;
   }
 
@@ -3108,15 +2070,19 @@ function scrollToBottom(options: { force?: boolean } = {}) {
     max-width: 11rem;
   }
 
-  .thinking-toggle {
-    min-height: 30px;
-    padding: 4px 10px;
-    border-radius: var(--radius-lg);
-    font-size: 0.86rem;
+  .toolbar-select :deep(.select-menu),
+  .thinking-toggle,
+  .attach-image-btn {
+    min-height: 36px;
   }
 
-  .thinking-toggle-state {
-    font-size: 0.78rem;
+  .attach-image-btn {
+    width: 36px;
+  }
+
+  .thinking-toggle {
+    padding: 4px 10px;
+    font-size: 0.86rem;
   }
 
   .slash-command-option {
@@ -3129,16 +2095,10 @@ function scrollToBottom(options: { force?: boolean } = {}) {
     font-size: 0.9rem;
   }
 
-  /* Approving is the action a phone is most often picked up for. */
-  .approval-actions {
-    gap: var(--space-2);
-  }
-
-  .approval-btn {
+  .dock-btn {
     flex: 1;
-    justify-content: center;
     min-height: 44px;
-    font-size: 0.85rem;
+    font-size: 0.9rem;
   }
 }
 </style>

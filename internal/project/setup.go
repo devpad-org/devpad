@@ -308,7 +308,7 @@ func (s *service) startSetup(ctx context.Context, p *Project, ws *workspace.Work
 // script that cannot start is recorded as failed.
 func (s *service) beginSetup(ctx context.Context, st *Setup) (*Setup, error) {
 	st.Status, st.StartedAt = SetupRunning, time.Now().UTC()
-	cmd, err := s.workspaces.StartCommand(ctx, st.UserID, st.WorkspaceID, st.Script, "")
+	cmd, err := s.workspaces.StartCommand(ctx, st.UserID, st.WorkspaceID, agent.CommandSourceSetup, st.Script, "")
 	if err != nil {
 		finished := time.Now().UTC()
 		st.Status, st.Error, st.FinishedAt = SetupFailed, clipError(fmt.Sprintf("the setup script could not start: %v", err)), &finished
@@ -399,7 +399,7 @@ func (s *service) followSetup(st *Setup) {
 	failures := 0
 	for {
 		began := time.Now()
-		res, err := s.workspaces.ReadCommandOutput(ctx, st.UserID, st.WorkspaceID, st.CommandID, cursor, setupReadBytes, setupReadWaitMS)
+		res, err := s.workspaces.ReadCommandOutput(ctx, st.UserID, st.WorkspaceID, st.CommandID, agent.CommandOutputOptions{Cursor: cursor, MaxBytes: setupReadBytes, WaitMS: setupReadWaitMS})
 		switch {
 		case ctx.Err() != nil:
 			s.stopSetup(st)
@@ -542,9 +542,36 @@ func trimToRune(b []byte) []byte {
 	return b
 }
 
-// SetupPrompt tells an agent starting in a sandbox how the project's setup
+// SandboxState is how a sandbox was readied for its agent: the environment
+// it has and how the project's setup script went there. Either may be nil.
+type SandboxState struct {
+	Environment *Environment
+	Setup       *Setup
+}
+
+// For returns the state of a sandbox made from image, which may be older
+// than the image the environment was read for.
+func (st SandboxState) For(image string) SandboxState {
+	st.Environment = st.Environment.For(image)
+	return st
+}
+
+// Prompt tells an agent starting in the sandbox what environmentPrompt and
+// setupPrompt say, each followed by a blank line. It is empty when neither
+// says anything.
+func (st SandboxState) Prompt() string {
+	var b strings.Builder
+	for _, note := range []string{environmentPrompt(st.Environment), setupPrompt(st.Setup)} {
+		if note != "" {
+			b.WriteString(note + "\n")
+		}
+	}
+	return b.String()
+}
+
+// setupPrompt tells an agent starting in a sandbox how the project's setup
 // script went there. It is empty when no setup ran.
-func SetupPrompt(st *Setup) string {
+func setupPrompt(st *Setup) string {
 	if st == nil {
 		return ""
 	}

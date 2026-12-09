@@ -3,7 +3,10 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,6 +45,16 @@ type Client struct {
 	baseURL string
 	token   string
 	http    *http.Client
+}
+
+// CommandOutputOptions controls a read of a managed command's output.
+type CommandOutputOptions struct {
+	// Cursor is where to read from: 0, or the NextCursor of the last read.
+	Cursor int64
+	// MaxBytes bounds the output returned.
+	MaxBytes int
+	// WaitMS is how long to wait for new output when there is none yet.
+	WaitMS int
 }
 
 // GitLogOptions controls which commits are returned from the git log.
@@ -310,19 +323,52 @@ func (c *Client) TerminalURL() string {
 	return strings.Replace(c.baseURL, "http://", "ws://", 1) + "/ws/terminal"
 }
 
-// SearchResult represents a single matching line from a search.
+// SearchResult represents a single matching line from a search, with the
+// lines around it that the search asked for.
 type SearchResult struct {
-	File    string `json:"file"`
-	Line    int    `json:"line"`
-	Content string `json:"content"`
+	File    string   `json:"file"`
+	Line    int      `json:"line"`
+	Content string   `json:"content"`
+	Before  []string `json:"before,omitempty"`
+	After   []string `json:"after,omitempty"`
 }
 
+// SearchOptions is what a search looks for.
+type SearchOptions struct {
+	// Pattern is a Go regular expression lines must match. It may be empty
+	// only with FilesOnly, which then lists the files PathFilter picks.
+	Pattern string
+	// PathFilter limits the search to the paths it picks: a glob, or text
+	// they contain.
+	PathFilter string
+	MaxResults int
+	// ContextLines asks for this many lines before and after each match.
+	ContextLines int
+	// FilesOnly asks for the paths of matching files instead of lines.
+	FilesOnly bool
+}
+
+// SearchResponse is what a search found: matching lines, or with FilesOnly
+// the files. Truncated says it stopped at its most results with more to
+// find.
+type SearchResponse struct {
+	Results   []SearchResult `json:"results"`
+	Files     []string       `json:"files"`
+	Truncated bool           `json:"truncated"`
+}
+
+// maxSearchResponse bounds a search response read from the workspace,
+// which may not keep to the results and context asked for.
+const maxSearchResponse = 4 << 20
+
 // SearchFiles searches for a regex pattern across files in the workspace.
-func (c *Client) SearchFiles(ctx context.Context, pattern, pathFilter string, maxResults int) ([]SearchResult, error) {
+func (c *Client) SearchFiles(ctx context.Context, opts SearchOptions) (*SearchResponse, error) {
 	payload, err := json.Marshal(map[string]any{
-		"pattern":     pattern,
-		"path_filter": pathFilter,
-		"max_results": maxResults,
+		"pattern":       opts.Pattern,
+		"path_filter":   opts.PathFilter,
+		"max_results":   opts.MaxResults,
+		"context_lines": opts.ContextLines,
+		"files_only":    opts.FilesOnly,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
@@ -344,13 +390,11 @@ func (c *Client) SearchFiles(ctx context.Context, pattern, pathFilter string, ma
 		return nil, parseError(resp)
 	}
 
-	var result struct {
-		Results []SearchResult `json:"results"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	var result SearchResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSearchResponse)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
-	return result.Results, nil
+	return &result, nil
 }
 
 // CommandResult holds the output of a command execution.
@@ -370,7 +414,44 @@ type ManagedCommand struct {
 	Error      string `json:"error,omitempty"`
 	StartedAt  string `json:"started_at"`
 	FinishedAt string `json:"finished_at,omitempty"`
-	Cursor     int64  `json:"cursor"`
+	// StopsAt is when the agent stops a foreground command that still
+	// runs. An agent from before it did leaves it empty.
+	StopsAt string `json:"stops_at,omitempty"`
+	Cursor  int64  `json:"cursor"`
+	// Source says who started the command, empty for one started without
+	// one or by an agent from before sources.
+	Source CommandSource `json:"source,omitempty"`
+	// Name is the run configuration the command runs, for a run's only.
+	Name string `json:"name,omitempty"`
+}
+
+// CommandSource says who started a long-running command.
+type CommandSource string
+
+const (
+	// CommandSourceRun is a run configuration the user started from the
+	// IDE, which runs in a terminal, one at a time for each name.
+	CommandSourceRun CommandSource = "run"
+	// CommandSourceAgent is a command an AI agent started.
+	CommandSourceAgent CommandSource = "agent"
+	// CommandSourceSetup is a project's setup script.
+	CommandSourceSetup CommandSource = "setup"
+)
+
+// TTYSize is the size of the terminal a run configuration runs in.
+type TTYSize struct {
+	Cols uint16 `json:"cols"`
+	Rows uint16 `json:"rows"`
+}
+
+// RunningError refuses to start a run configuration that already runs,
+// naming the command that runs it.
+type RunningError struct {
+	Running ManagedCommand
+}
+
+func (e *RunningError) Error() string {
+	return fmt.Sprintf("%s is already running", e.Running.Name)
 }
 
 // CommandOutput holds buffered output read from a managed command session.
@@ -418,12 +499,42 @@ func (c *Client) RunCommand(ctx context.Context, command string) (*CommandResult
 	return &result, nil
 }
 
-// StartCommand starts a managed background command in the workspace container.
-func (c *Client) StartCommand(ctx context.Context, command, cwd string) (*ManagedCommand, error) {
-	payload, err := json.Marshal(map[string]string{
-		"command": command,
-		"cwd":     cwd,
-	})
+// StartCommand starts a long-running command, such as a dev server, saying
+// who starts it. The agent runs only a few of them at once.
+func (c *Client) StartCommand(ctx context.Context, source CommandSource, command, cwd string) (*ManagedCommand, error) {
+	return c.startCommand(ctx, startCommandRequest{Command: command, CWD: cwd, Source: source})
+}
+
+// StartForegroundCommand starts a command the caller waits for, as
+// run_command does, which the agent stops once timeout has passed. The
+// agent counts these apart from long-running ones, so that dev servers
+// leave room for them. The status it returns has StopsAt set, except from
+// an agent from before it stopped them, which leaves that to its caller.
+func (c *Client) StartForegroundCommand(ctx context.Context, command, cwd string, timeout time.Duration) (*ManagedCommand, error) {
+	return c.startCommand(ctx, startCommandRequest{Command: command, CWD: cwd, Foreground: true, TimeoutMS: timeout.Milliseconds()})
+}
+
+// StartRunCommand starts the run configuration name's command in a
+// terminal of the size given. One that already runs is refused with a
+// *RunningError. An agent from before run configurations would start it
+// as any other command, so the caller first lists the agent's commands
+// (ListCommands), which such an agent refuses.
+func (c *Client) StartRunCommand(ctx context.Context, name, command, cwd string, size TTYSize) (*ManagedCommand, error) {
+	return c.startCommand(ctx, startCommandRequest{Command: command, CWD: cwd, Source: CommandSourceRun, Name: name, TTY: &size})
+}
+
+type startCommandRequest struct {
+	Command    string        `json:"command"`
+	CWD        string        `json:"cwd"`
+	Foreground bool          `json:"foreground,omitempty"`
+	TimeoutMS  int64         `json:"timeout_ms,omitempty"`
+	Source     CommandSource `json:"source,omitempty"`
+	Name       string        `json:"name,omitempty"`
+	TTY        *TTYSize      `json:"tty,omitempty"`
+}
+
+func (c *Client) startCommand(ctx context.Context, body startCommandRequest) (*ManagedCommand, error) {
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
 	}
@@ -440,12 +551,76 @@ func (c *Client) StartCommand(ctx context.Context, command, cwd string) (*Manage
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusConflict && body.Source == CommandSourceRun {
+		var refusal struct {
+			Error   string         `json:"error"`
+			Reason  string         `json:"reason"`
+			Running ManagedCommand `json:"running"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxCommandStatusResponse)).Decode(&refusal); err != nil {
+			return nil, fmt.Errorf("decoding response: %w", err)
+		}
+		if refusal.Reason == "running" {
+			return nil, &RunningError{Running: refusal.Running}
+		}
+		return nil, &AgentError{StatusCode: resp.StatusCode, Message: refusal.Error}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, parseError(resp)
 	}
 
+	return decodeCommandStatus(resp.Body)
+}
+
+// maxCommandListResponse bounds the list of a workspace's commands. The
+// agent keeps at most a few dozen, each repeating a command a model may
+// have written.
+const maxCommandListResponse = 16 << 20
+
+// ListCommands lists the workspace's long-running commands, running or
+// kept since they finished, oldest first. An agent from before it listed
+// them is refused with ErrAgentOutdated.
+func (c *Client) ListCommands(ctx context.Context) ([]ManagedCommand, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/commands", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, fmt.Errorf("listing commands: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		return nil, ErrAgentOutdated
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, parseError(resp)
+	}
+
+	var result struct {
+		Commands []ManagedCommand `json:"commands"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxCommandListResponse)).Decode(&result); err != nil {
+		return nil, fmt.Errorf("decoding response: %w", err)
+	}
+	if result.Commands == nil {
+		result.Commands = []ManagedCommand{}
+	}
+	return result.Commands, nil
+}
+
+// maxCommandStatusResponse bounds a command's status read from the
+// workspace. A status repeats its command, which a model wrote, so this
+// leaves room for a long script with every byte escaped.
+const maxCommandStatusResponse = 4 << 20
+
+// decodeCommandStatus reads a command's status from the workspace, which
+// is refused unread past maxCommandStatusResponse.
+func decodeCommandStatus(body io.Reader) (*ManagedCommand, error) {
 	var result ManagedCommand
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(body, maxCommandStatusResponse)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
 	return &result, nil
@@ -453,7 +628,18 @@ func (c *Client) StartCommand(ctx context.Context, command, cwd string) (*Manage
 
 // CommandStatus returns metadata for a managed command session.
 func (c *Client) CommandStatus(ctx context.Context, commandID string) (*ManagedCommand, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/commands/"+url.PathEscape(commandID), nil)
+	return c.WaitCommand(ctx, commandID, 0)
+}
+
+// WaitCommand returns a managed command's status once it has finished, or
+// once wait has passed while it still runs. The agent waits at most five
+// minutes per request; an agent from before it could wait answers at once.
+func (c *Client) WaitCommand(ctx context.Context, commandID string, wait time.Duration) (*ManagedCommand, error) {
+	u := c.baseURL + "/api/commands/" + url.PathEscape(commandID)
+	if wait > 0 {
+		u += fmt.Sprintf("?wait_ms=%d", wait.Milliseconds())
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -468,11 +654,7 @@ func (c *Client) CommandStatus(ctx context.Context, commandID string) (*ManagedC
 		return nil, parseError(resp)
 	}
 
-	var result ManagedCommand
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decoding response: %w", err)
-	}
-	return &result, nil
+	return decodeCommandStatus(resp.Body)
 }
 
 // maxCommandOutputResponse bounds a command output response read from the
@@ -480,8 +662,8 @@ func (c *Client) CommandStatus(ctx context.Context, commandID string) (*ManagedC
 const maxCommandOutputResponse = 6*64*1024 + 64*1024
 
 // ReadCommandOutput reads buffered output from a managed command session.
-func (c *Client) ReadCommandOutput(ctx context.Context, commandID string, cursor int64, maxBytes, waitMS int) (*CommandOutput, error) {
-	u := fmt.Sprintf("%s/api/commands/%s/output?cursor=%d&max_bytes=%d&wait_ms=%d", c.baseURL, url.PathEscape(commandID), cursor, maxBytes, waitMS)
+func (c *Client) ReadCommandOutput(ctx context.Context, commandID string, opts CommandOutputOptions) (*CommandOutput, error) {
+	u := fmt.Sprintf("%s/api/commands/%s/output?cursor=%d&max_bytes=%d&wait_ms=%d", c.baseURL, url.PathEscape(commandID), opts.Cursor, opts.MaxBytes, opts.WaitMS)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -523,23 +705,107 @@ func (c *Client) StopCommand(ctx context.Context, commandID string) (*ManagedCom
 		return nil, parseError(resp)
 	}
 
-	var result ManagedCommand
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decoding response: %w", err)
-	}
-	return &result, nil
+	return decodeCommandStatus(resp.Body)
 }
 
 // GitStatus represents the status of a git repository.
 type GitStatus struct {
-	IsRepo    bool            `json:"isRepo"`
-	Branch    string          `json:"branch"`
+	IsRepo bool   `json:"isRepo"`
+	Branch string `json:"branch"`
+	// Head is HEAD's commit, empty before the first commit, and nil from
+	// an agent older than expected heads (GitActionRequest.ExpectedHead).
+	Head      *string         `json:"head,omitempty"`
 	Files     []GitFileStatus `json:"files"`
 	Ahead     int             `json:"ahead"`
 	Behind    int             `json:"behind"`
 	Remotes   []string        `json:"remotes"`
 	UserName  string          `json:"userName"`
 	UserEmail string          `json:"userEmail"`
+	// Operation is a rebase or merge stopped part-way, nil when there is
+	// none.
+	Operation *GitOperation `json:"operation,omitempty"`
+	// Blocked maps each action the repo's state blocks to the reason, which
+	// the agent also refuses the action for.
+	Blocked map[string]string `json:"blocked,omitempty"`
+	// Busy is work holding the repo, nil when there is none.
+	Busy *GitBusy `json:"busy,omitempty"`
+	// Jobs are the git actions running in the workspace, none an empty
+	// list. It is nil, and sent as null, for an agent from before git
+	// actions ran as jobs, on which devpad runs none (ErrAgentOutdated).
+	Jobs []GitJob `json:"jobs"`
+}
+
+// GitBusy is work holding a workspace repo: one of devpad's git actions,
+// or git run outside them, such as a rebase in a terminal.
+type GitBusy struct {
+	Action   string     `json:"action"`
+	Terminal bool       `json:"terminal,omitempty"`
+	Since    *time.Time `json:"since,omitempty"`
+	// Job is the job running devpad's action, by which it can be stopped.
+	Job string `json:"job,omitempty"`
+}
+
+// GitJob is a git action running in a workspace, or one that has ended,
+// with what it came to. The agent keeps it, so that the request that
+// started it needn't last as long as git does: a caller reads it by the ID
+// it chose for it.
+type GitJob struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	// State is "running" or "done", or "starting" for one devpad has yet
+	// to hand the agent.
+	State      string     `json:"state"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	// Stopping is set once a running job has been asked to stop.
+	Stopping bool `json:"stopping,omitempty"`
+	// Result is what a job that is done came to.
+	Result *GitActionResult `json:"result,omitempty"`
+}
+
+// Done reports whether the job has ended.
+func (j *GitJob) Done() bool { return j.State == GitJobDone }
+
+const (
+	// GitJobDone is the state of a job that has ended.
+	GitJobDone = "done"
+	// GitJobStarting is the state devpad gives a job it is still starting,
+	// which the agent doesn't have yet.
+	GitJobStarting = "starting"
+)
+
+// ErrAgentOutdated is returned for a git action in a workspace whose agent
+// is from before they ran as jobs. A workspace keeps its agent until it
+// starts again, and devpad runs no action it couldn't follow or stop.
+var ErrAgentOutdated = errors.New("the workspace's agent is from before this version of devpad: restart the workspace to update it")
+
+// MaxGitJobWait is the longest one request waits for a job to end, inside
+// the client's own timeout. A caller waits longer in several.
+const MaxGitJobWait = 5 * time.Minute
+
+// GitOperation is a rebase, merge, cherry-pick or revert that has stopped
+// part-way, usually on a conflict. The workspace reports it, so it is fit
+// only for showing.
+type GitOperation struct {
+	// Kind is "rebase", "merge", "cherry-pick" or "revert".
+	Kind string `json:"kind"`
+	// Branch is the branch being rebased, since HEAD is detached meanwhile.
+	Branch string `json:"branch,omitempty"`
+	// Step is the commit a rebase stopped at, counting from 1, of Total.
+	Step  int `json:"step,omitempty"`
+	Total int `json:"total,omitempty"`
+	// Paused is set when a rebase waits with no commit half-applied, as at
+	// an edit step of an interactive one.
+	Paused bool `json:"paused,omitempty"`
+	// CommitFirst is set when a rebase won't go on until what's staged has
+	// been committed, as at a break step of an interactive one.
+	CommitFirst bool `json:"commitFirst,omitempty"`
+	// Replays is set when a rebase paused before a step it begins again on
+	// Continue, as one git was stopped part-way through.
+	Replays bool `json:"replays,omitempty"`
+	// NotBegun is set when a rebase was stopped before its first step, as it
+	// checked out the commit it rebases onto: only Abort puts it right.
+	NotBegun bool `json:"notBegun,omitempty"`
 }
 
 // GitFileStatus represents a single file in git status.
@@ -617,6 +883,19 @@ type GitActionRequest struct {
 	Host        string   `json:"host,omitempty"`
 	KeyType     string   `json:"keyType,omitempty"`
 	Fingerprint string   `json:"fingerprint,omitempty"`
+	// Force stages conflicted files that still hold conflict markers,
+	// once the user has confirmed it.
+	Force bool `json:"force,omitempty"`
+	// OnBranch is the branch the action was started for: the agent refuses
+	// it once another is checked out.
+	OnBranch string `json:"onBranch,omitempty"`
+	// ExpectedHead, when set, is the commit HEAD must be at, empty for none
+	// yet: the agent refuses the action (head_moved) once HEAD has moved.
+	// An agent older than it ignores it.
+	ExpectedHead *string `json:"expectedHead,omitempty"`
+	// KeepPublished refuses a rebase that would rewrite commits the
+	// project's copy of the branch already has.
+	KeepPublished bool `json:"keepPublished,omitempty"`
 }
 
 // GitSSHHostKeyPrompt describes an SSH host key that needs user approval.
@@ -627,12 +906,47 @@ type GitSSHHostKeyPrompt struct {
 	RawOutput   string `json:"rawOutput,omitempty"`
 }
 
-// GitActionResult represents the result of a git action.
+// GitActionResult represents the result of a git action. The workspace
+// reports what the action did, worked out from its repo before and after
+// (Outcome, Reason, the heads, ReloadFiles), so it is fit only for showing;
+// Output is git's own text. An agent older than outcomes sends only
+// Success, Output, Error and SSHHostKey.
 type GitActionResult struct {
-	Success    bool                 `json:"success"`
-	Output     string               `json:"output"`
-	Error      string               `json:"error,omitempty"`
+	Success bool `json:"success"`
+	// Outcome is "done", "unchanged", "stopped", "refused" or "failed".
+	Outcome string `json:"outcome,omitempty"`
+	// Reason says why an action was refused or failed, when known.
+	Reason      string        `json:"reason,omitempty"`
+	Output      string        `json:"output"`
+	Error       string        `json:"error,omitempty"`
+	HeadBefore  string        `json:"headBefore,omitempty"`
+	HeadAfter   string        `json:"headAfter,omitempty"`
+	ReloadFiles bool          `json:"reloadFiles,omitempty"`
+	Operation   *GitOperation `json:"operation,omitempty"`
+	Commit      string        `json:"commit,omitempty"`
+	// HookError is what the post-checkout hook said, or how it ended, where
+	// it failed once a checkout had switched branches, which is done all the
+	// same.
+	HookError string `json:"hookError,omitempty"`
+	// Paths are the files the outcome is about: those Stage all left out
+	// because they conflict, or those a conflict_markers refusal names.
+	Paths []string `json:"paths,omitempty"`
+	// Checkout is what a switch to a project branch brought in.
+	Checkout   *GitProjectCheckout  `json:"checkout,omitempty"`
 	SSHHostKey *GitSSHHostKeyPrompt `json:"sshHostKey,omitempty"`
+}
+
+// GitProjectCheckout is what a switch to a project branch brought into a
+// project workspace's repo.
+type GitProjectCheckout struct {
+	Branch string `json:"branch"`
+	// Upstream is the local ref holding devpad's copy, devpad/<branch>,
+	// and UpstreamSHA its commit, which differs from the result's HeadAfter
+	// when the local branch already existed and has diverged.
+	Upstream    string `json:"upstream"`
+	UpstreamSHA string `json:"upstreamSha,omitempty"`
+	// Created is set when the workspace had no such branch.
+	Created bool `json:"created,omitempty"`
 }
 
 // GitStatus returns the current git status of the workspace.
@@ -854,32 +1168,109 @@ func (c *Client) GitRemotes(ctx context.Context) ([]GitRemote, error) {
 	return result.Remotes, nil
 }
 
-// GitAction performs a git action (stage, unstage, commit, push, pull, etc).
-func (c *Client) GitAction(ctx context.Context, req GitActionRequest) (*GitActionResult, error) {
-	payload, err := json.Marshal(req)
+// StartGitJob starts a git action (stage, commit, push, pull and the rest)
+// as the job id, which the caller chooses, and returns the job, once it has
+// ended if that is within wait. Starting an ID again only finds its job. An
+// agent from before jobs is refused with ErrAgentOutdated, having run
+// nothing.
+func (c *Client) StartGitJob(ctx context.Context, id string, req GitActionRequest, wait time.Duration) (*GitJob, error) {
+	payload, err := json.Marshal(struct {
+		ID string `json:"id"`
+		GitActionRequest
+	}{id, req})
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
 	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/git/action", bytes.NewReader(payload))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/git/jobs"+gitJobWait(wait), bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	return c.doGitJob(httpReq, "starting git job", true)
+}
 
-	resp, err := c.do(httpReq)
+// GitJob reads the job id, first waiting up to wait for it to end. A job
+// the agent doesn't have, as once the workspace has started again, is a 404
+// AgentError.
+func (c *Client) GitJob(ctx context.Context, id string, wait time.Duration) (*GitJob, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/git/jobs/"+url.PathEscape(id)+gitJobWait(wait), nil)
 	if err != nil {
-		return nil, fmt.Errorf("git action: %w", err)
+		return nil, err
+	}
+	return c.doGitJob(req, "reading git job", false)
+}
+
+// StopGitJob asks the job id to stop, which stops its git as ctrl-C would,
+// and returns the job as it stands: it ends once git has gone.
+func (c *Client) StopGitJob(ctx context.Context, id string) (*GitJob, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/git/jobs/"+url.PathEscape(id)+"/stop", nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.doGitJob(req, "stopping git job", false)
+}
+
+// gitJobWait is the query that has a request wait for its job.
+func gitJobWait(wait time.Duration) string {
+	if wait <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("?wait_ms=%d", min(wait, MaxGitJobWait).Milliseconds())
+}
+
+// doGitJob sends a request the agent answers with a job. Where it starts
+// one, a 404 is an agent with no such route, from before jobs.
+func (c *Client) doGitJob(req *http.Request, what string, starts bool) (*GitJob, error) {
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	defer resp.Body.Close()
+	if starts && resp.StatusCode == http.StatusNotFound {
+		return nil, ErrAgentOutdated
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, parseError(resp)
 	}
-	var result GitActionResult
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decoding git action result: %w", err)
+	var job GitJob
+	if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
+		return nil, fmt.Errorf("decoding git job: %w", err)
 	}
-	return &result, nil
+	return &job, nil
+}
+
+// RunGitAction runs a git action to its end, for devpad's own use, and
+// returns what it came to. If ctx ends first, the action is asked to stop.
+func (c *Client) RunGitAction(ctx context.Context, req GitActionRequest) (*GitActionResult, error) {
+	id, err := NewGitJobID()
+	if err != nil {
+		return nil, err
+	}
+	job, err := c.StartGitJob(ctx, id, req, MaxGitJobWait)
+	for err == nil && !job.Done() {
+		job, err = c.GitJob(ctx, id, MaxGitJobWait)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_, _ = c.StopGitJob(stopCtx, id)
+		}
+		return nil, err
+	}
+	if job.Result == nil {
+		return nil, errors.New("the git job ended with no result")
+	}
+	return job.Result, nil
+}
+
+// NewGitJobID makes an ID for a job devpad starts itself.
+func NewGitJobID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("naming a git job: %w", err)
+	}
+	return "devpad-" + hex.EncodeToString(b), nil
 }
 
 // AgentError represents an error response from the workspace agent,
@@ -888,22 +1279,60 @@ type AgentError struct {
 	StatusCode int
 	Message    string
 	SSHHostKey *GitSSHHostKeyPrompt
-	// Conflicts lists the conflicting paths when a merge is refused.
+	// Conflicts lists the conflicting paths when a merge is refused: all
+	// of them, or the first of the ConflictCount there are.
 	Conflicts []string
+	// ConflictCount is how many paths conflict when the repo agent names
+	// only the first of them, and otherwise 0.
+	ConflictCount int
+	// Reason says why a workspace agent refused a repo route that writes
+	// its repo, such as ReasonBusy; empty for any other error.
+	Reason string
+	// ReloadFiles is set where a workspace agent's git failed part-way, as a
+	// switch to a project branch can, and may have rewritten files on disk.
+	ReloadFiles bool
+}
+
+// ReasonBusy is the Reason of a refusal because other git work held the
+// workspace repo at the time: unlike the route's other 409s, it is worth
+// trying again.
+const ReasonBusy = "busy"
+
+// Busy reports whether the agent refused because other git work held the
+// workspace repo.
+func (e *AgentError) Busy() bool {
+	return e.Reason == ReasonBusy
+}
+
+// ConflictsLeftOut is how many of a refused merge's conflicting paths
+// Conflicts leaves out.
+func (e *AgentError) ConflictsLeftOut() int {
+	return max(e.ConflictCount-len(e.Conflicts), 0)
 }
 
 func (e *AgentError) Error() string {
 	return fmt.Sprintf("agent error (%d): %s", e.StatusCode, e.Message)
 }
 
+// maxErrorResponse bounds an error read from the workspace. The largest
+// devpad's agents send is a refused merge's, whose list of conflicting
+// paths the repo agent keeps well inside this.
+const maxErrorResponse = 1 << 20
+
 func parseError(resp *http.Response) error {
 	var errResp struct {
-		Error      string               `json:"error"`
-		SSHHostKey *GitSSHHostKeyPrompt `json:"sshHostKey,omitempty"`
-		Conflicts  []string             `json:"conflicts,omitempty"`
+		Error         string               `json:"error"`
+		SSHHostKey    *GitSSHHostKeyPrompt `json:"sshHostKey,omitempty"`
+		Conflicts     []string             `json:"conflicts,omitempty"`
+		ConflictCount int                  `json:"conflict_count,omitempty"`
+		Reason        string               `json:"reason,omitempty"`
+		ReloadFiles   bool                 `json:"reloadFiles,omitempty"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&errResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxErrorResponse)).Decode(&errResp); err != nil {
 		return &AgentError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("unexpected status %d", resp.StatusCode)}
 	}
-	return &AgentError{StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts}
+	return &AgentError{
+		StatusCode: resp.StatusCode, Message: errResp.Error, SSHHostKey: errResp.SSHHostKey, Conflicts: errResp.Conflicts,
+		ConflictCount: errResp.ConflictCount, Reason: errResp.Reason, ReloadFiles: errResp.ReloadFiles,
+	}
 }

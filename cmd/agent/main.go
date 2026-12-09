@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -73,6 +74,7 @@ func main() {
 	authedMux.HandleFunc("POST /api/search", handleSearchFiles)
 	authedMux.HandleFunc("POST /api/command", handleRunCommand)
 	authedMux.HandleFunc("POST /api/commands", handleStartCommand)
+	authedMux.HandleFunc("GET /api/commands", handleListCommands)
 	authedMux.HandleFunc("GET /api/commands/{id}", handleCommandStatus)
 	authedMux.HandleFunc("GET /api/commands/{id}/output", handleReadCommandOutput)
 	authedMux.HandleFunc("POST /api/commands/{id}/stop", handleStopCommand)
@@ -89,14 +91,19 @@ func main() {
 	authedMux.HandleFunc("GET /api/git/diff", handleGitDiff)
 	authedMux.HandleFunc("GET /api/git/file-diff", handleGitFileDiff)
 	authedMux.HandleFunc("GET /api/git/remotes", handleGitRemotes)
-	authedMux.HandleFunc("POST /api/git/action", handleGitAction)
+	authedMux.HandleFunc("POST /api/git/jobs", handleStartGitJob)
+	authedMux.HandleFunc("POST /api/git/jobs/checkout", handleRepoCheckout)
+	authedMux.HandleFunc("GET /api/git/jobs/{id}", handleGitJob)
+	authedMux.HandleFunc("POST /api/git/jobs/{id}/stop", handleStopGitJob)
 
-	// Project repo transfers (bundles between the canonical repo and sandboxes)
+	// Project repo transfers (bundles between the canonical repo and sandboxes).
+	// Those that write a workspace repo's HEAD, index or work tree share the
+	// git actions' lock and guard (gitWriteRoute).
 	authedMux.HandleFunc("POST /api/repo/init", handleRepoInit)
 	authedMux.HandleFunc("GET /api/repo/refs", handleRepoRefs)
 	authedMux.HandleFunc("GET /api/repo/bundle", handleRepoBundle)
 	authedMux.HandleFunc("GET /api/repo/compare", handleRepoCompare)
-	authedMux.HandleFunc("POST /api/repo/seed", handleRepoSeed)
+	authedMux.HandleFunc("POST /api/repo/seed", gitWriteRoute("seed", handleRepoSeed))
 	authedMux.HandleFunc("POST /api/repo/import", handleRepoImport)
 	authedMux.HandleFunc("GET /api/repo/diff", handleRepoDiff)
 	authedMux.HandleFunc("GET /api/repo/log", handleRepoLog)
@@ -108,17 +115,20 @@ func main() {
 	authedMux.HandleFunc("DELETE /api/repo/branch", handleRepoDeleteBranch)
 	authedMux.HandleFunc("POST /api/repo/fetch-base", handleRepoFetchBase)
 	authedMux.HandleFunc("POST /api/repo/fetch-bases", handleRepoFetchBases)
+	authedMux.HandleFunc("POST /api/repo/pipeline-ref", handleRepoPinPipeline)
+	authedMux.HandleFunc("DELETE /api/repo/pipeline-ref", handleRepoDeletePipelineRef)
+	authedMux.HandleFunc("GET /api/repo/pipeline-bundle", handleRepoPipelineBundle)
+	authedMux.HandleFunc("POST /api/repo/trial-merge", handleRepoTrialMerge)
 	authedMux.HandleFunc("POST /api/repo/upstream/fetch", handleRepoUpstreamFetch)
 	authedMux.HandleFunc("POST /api/repo/upstream/fast-forward", handleRepoUpstreamFastForward)
 	authedMux.HandleFunc("GET /api/repo/upstream/status", handleRepoUpstreamStatus)
 	authedMux.HandleFunc("GET /api/repo/upstream/refs", handleRepoUpstreamRefs)
 	authedMux.HandleFunc("PUT /api/repo/upstream", handleRepoSetUpstream)
-	authedMux.HandleFunc("POST /api/repo/checkout", handleRepoCheckout)
 	authedMux.HandleFunc("GET /api/repo/branch-status", handleRepoBranchStatus)
 	authedMux.HandleFunc("GET /api/repo/discover", handleRepoDiscover)
 	authedMux.HandleFunc("GET /api/repo/bundle-all", handleRepoBundleAll)
-	authedMux.HandleFunc("POST /api/repo/init-contents", handleRepoInitContents)
-	authedMux.HandleFunc("POST /api/repo/init-contents/undo", handleRepoUndoInitContents)
+	authedMux.HandleFunc("POST /api/repo/init-contents", gitWriteRoute("init-contents", handleRepoInitContents))
+	authedMux.HandleFunc("POST /api/repo/init-contents/undo", gitWriteRoute("init-contents-undo", handleRepoUndoInitContents))
 	authedMux.HandleFunc("POST /api/repo/import-initial", handleRepoImportInitial)
 	authedMux.HandleFunc("POST /api/ssh/remove-managed", handleSSHRemoveManaged)
 	authedMux.HandleFunc("POST /api/credentials/strip", handleCredentialsStrip)
@@ -146,27 +156,23 @@ func main() {
 	addr := ":" + port
 	log.Printf("devpad-agent listening on %s (workspace: %s)", addr, workspaceRoot)
 
-	srv := &http.Server{Addr: addr, Handler: mux}
-
-	bridgeSrv, err := serveGitBridgeSocket(bridge, gitBridgeSocketPath())
-	if err != nil {
+	srv := &http.Server{Handler: mux, BaseContext: requestBaseContext}
+	var servers []*http.Server
+	if bridgeSrv, err := serveGitBridgeSocket(bridge, gitBridgeSocketPath()); err != nil {
 		log.Printf("git bridge unavailable: %v", err)
+	} else {
+		servers = append(servers, bridgeSrv)
 	}
 
-	// Graceful shutdown: close the filesystem watcher and HTTP server on SIGINT/SIGTERM.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
-	go func() {
-		<-sigCh
-		log.Println("shutting down agent...")
-		fsWatcher.Close()
-		if bridgeSrv != nil {
-			bridgeSrv.Shutdown(context.Background())
-		}
-		srv.Shutdown(context.Background())
-	}()
-
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("server error: %v", err)
+	}
+	err = serveUntil(sigCh, ln, srv, servers...)
+	fsWatcher.Close()
+	if err != nil {
 		log.Fatalf("server error: %v", err)
 	}
 }

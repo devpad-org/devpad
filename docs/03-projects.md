@@ -30,13 +30,14 @@ Opening a project opens its IDE. The activity bar on the left switches between:
 - **Explorer**: the files in `/workspace`.
 - **Source Control**: changes, commits, branches, and [publishing](/docs/branches#publishing).
 - **Tasks**, **Merge requests** and **Agents**: the board, the project's merge requests, and the agents' runs.
+- **Pipelines**: the project's [pipelines](/docs/pipelines), each with its jobs and their output, and **Run pipeline** to start one on a protected branch. Devpad also [runs them by itself](/docs/pipelines#automatic-runs) on the branches ticked under **Run pipelines** and on the merge requests into them, which [merge only once their pipeline passes](/docs/pipelines#merge-gate).
 - **Workspace Info**: the container's status and processes, with buttons to restart and stop it.
 - **Database Services**: the workspace's [services](/docs/services).
-- **Project**: a page of its own with the project's open tasks, merge requests and sandboxes at a glance, its protected branches and upstream, and how new workspaces are made: its environment, services and setup script, in that order.
+- **Project**: a page of its own with the project's open tasks, merge requests and sandboxes at a glance, its protected branches and upstream, how new workspaces are made: its environment, services and setup script, in that order, and its [pipeline setting](/docs/pipelines#project-setting), the jobs a commit without a pipeline file runs.
 
-The terminal is at the bottom. On a phone, the same panels are in the tab bar and its **More** menu.
+The terminal is at the bottom, beside the [Run panel](#run-configurations) under its own tab, and the agents' runs are on the right. The panels sit a small gap apart: where a gap shows a grip, drag it to resize the panels on either side of it. On a phone, the same panels are in the tab bar and its **More** menu.
 
-If the project has no workspace yet, or it's stopped, the IDE offers to create or start it.
+**AI**, **Explorer**, **Source Control**, **Workspace Info** and **Database Services** need your workspace running. If the project has no workspace yet, or it's stopped, each of them is a single page offering to create or start it, with **Create workspace** or **Start workspace**. Tasks, merge requests, pipelines, agents and the **Project** page work without it. Starting, stopping or restarting the workspace carries on to its end, its services with it, if you close the tab or lose the connection meanwhile.
 
 ## Your project workspace {#project-workspace}
 
@@ -88,6 +89,35 @@ A project's upstream is the repository on GitHub, GitLab or elsewhere that it wa
 - If a protected branch has diverged from the upstream, merge `origin/<branch>` into a branch in your workspace and open a merge request into it.
 
 You can add, change or remove the upstream with **Edit project**. Changing it forgets what was synced from the old one; removing it makes the project local only.
+
+## Run configurations {#run-configurations}
+
+Run configurations are the commands you start often, such as a build or a dev server, which you then start and stop with a click. List them in your repo, in `.devpad/run.yml` (or `.devpad/run.yaml`, but not both):
+
+```yaml
+configurations:
+  dev:
+    run: npm run dev
+    cwd: frontend
+    port: 5173
+  build:
+    run: make build
+```
+
+- **Names** are up to 40 lowercase letters, digits, `-` and `_`.
+- **`run`** is the command, run by `bash` as a login shell, as a terminal would, with the workspace's environment and its [service variables](/docs/services#connection-variables). Use `|` for a script of several lines.
+- **`cwd`**, if given, is the directory it runs in, relative to `/workspace`. Without it, it runs in `/workspace`.
+- **`port`**, if given, is the port it serves on, and while it runs the Run panel offers a button above its output that opens a [preview](#previews) of it.
+
+The title bar's **Run** control runs the configuration it shows with its play button, and offers restart and stop buttons in its place while it runs. Its menu chooses which configuration that is, showing which are running, along with **Edit .devpad/run.yml** (or **Create .devpad/run.yml** when there is none). The **Run** tab beside the terminal lists the configurations with their status (**Running**, **Exited**, **Exited with** a code, **Stopped**): pick one to see its output, with the same run, restart and stop buttons above it.
+
+- Devpad reads the file from your workspace as it is each time you run one, so an edit counts as soon as you save it, before you commit it. If the file has a mistake, the Run menu and panel say what and on which line, and nothing runs until it's fixed.
+- Each configuration runs once at a time: while one runs, restart stops it and runs it again.
+- Each runs in a terminal of its own, so it colours its output and shows progress as it would in yours. It takes no input.
+- Stop stops the command and everything it started. A configuration keeps running when you close the tab, until you stop it or the workspace stops.
+- The workspace keeps the last megabyte of each one's output, and finished runs' output for half an hour.
+- Up to 8 configurations can run at once.
+- Long-running commands an agent starts in your workspace, such as a dev server the assistant starts to check its work, show under **Started by agents** while they run, and the stop button above their output stops them.
 
 ## Previews {#previews}
 

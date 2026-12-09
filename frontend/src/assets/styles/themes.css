@@ -5,6 +5,10 @@
  * theme by carrying the attribute, which is how the theme picker draws its
  * previews.
  *
+ * --bg-desk is what the app's panels float on: the header, and the IDE's
+ * title bar and status bar, are drawn straight on it. The other surfaces, from
+ * --bg-void (the editor) to --bg-raised (chips), are what panels are made of.
+ *
  * The editor and terminal are themed from the --editor-*, --syntax-* and
  * --term-* tokens here: src/theme/index.ts reads them into Monaco and xterm
  * themes, so those must be plain hex or rgb()/rgba() colours.
@@ -22,6 +26,7 @@
 [data-theme='modern-dark'] {
   color-scheme: dark;
 
+  --bg-desk: #090a0d;
   --bg-void: #0f1115;
   --bg-base: #15181d;
   --bg-elevated: #1b1f26;
@@ -165,11 +170,333 @@
   --term-bright-white: #f4f6f9;
 }
 
+/* ── Firefly Dark ───────────────────────────────────────────────────────── */
+/* Devpad's own. A deep forest after dusk: pine-dark surfaces that keep one
+   green undertone from the void to the raised chip, moonlit lichen for
+   text, and a single bright thing, the yellow-green of a firefly's light,
+   as the accent. Every colour is chosen in OKLCH, so the hues sit together
+   in lightness and none of them outshines it. */
+[data-theme='firefly-dark'] {
+  color-scheme: dark;
+
+  --bg-desk: #040d09;
+  --bg-void: #06150f;
+  --bg-base: #0a1c16;
+  --bg-elevated: #11251d;
+  --bg-raised: #1c332a;
+  --bg-hover: rgba(232, 237, 221, 0.06);
+  --bg-selected: rgba(233, 227, 125, 0.13);
+  --bg-overlay: rgba(1, 4, 3, 0.74);
+  --bg-neutral: rgba(160, 180, 163, 0.14);
+
+  --border-hairline: rgba(232, 237, 221, 0.07);
+  --border-subtle: rgba(232, 237, 221, 0.11);
+  --border-strong: rgba(232, 237, 221, 0.2);
+
+  /* Moonlit lichen, cooling through sage to moss. */
+  --text-primary: #e8eddd;
+  --text-secondary: #c3d1c0;
+  --text-tertiary: #a0b4a3;
+  --text-dim: #708779;
+  --text-on-accent: #071b0c;
+  --text-decoration-muted: rgba(232, 237, 221, 0.2);
+
+  /* What grows and runs under the trees: rosehip, fern, honey, dusk sky,
+     foxglove, stream water and chanterelle, each dimmer than the firefly. */
+  --hue-red: #f48684;
+  --hue-green: #8fdca4;
+  --hue-yellow: #f9c37a;
+  --hue-blue: #8fc0ef;
+  --hue-purple: #d0a8e9;
+  --hue-aqua: #7ed6d5;
+  --hue-orange: #fda579;
+
+  /* The firefly's own yellow-green. */
+  --accent: #e9e37d;
+  --accent-dim: #cfc95d;
+  --accent-glow: rgba(233, 227, 125, 0.17);
+  --accent-border: rgba(233, 227, 125, 0.42);
+
+  --success: var(--hue-green);
+  --warning: var(--hue-yellow);
+  --error: var(--hue-red);
+  --attention: var(--hue-orange);
+  --error-bg: rgba(244, 134, 132, 0.12);
+  --error-border: rgba(244, 134, 132, 0.32);
+  --success-bg: rgba(143, 220, 164, 0.1);
+  --success-border: rgba(143, 220, 164, 0.3);
+  --warning-bg: rgba(249, 195, 122, 0.1);
+  --warning-border: rgba(249, 195, 122, 0.3);
+  --attention-bg: rgba(253, 165, 121, 0.11);
+  --attention-border: rgba(253, 165, 121, 0.32);
+
+  --fill-hover-mix: #f9fced;
+
+  --emblem-red: #ed7473;
+  --emblem-green: #6fc889;
+  --emblem-yellow: #e7c952;
+  --emblem-blue: #64a0dd;
+  --emblem-purple: #b682d5;
+  --emblem-aqua: #53c2c1;
+  --emblem-orange: #f29857;
+  --emblem-red-muted: #b54a4b;
+  --emblem-green-muted: #448c5b;
+  --emblem-yellow-muted: #a9912b;
+  --emblem-blue-muted: #316ca5;
+  --emblem-purple-muted: #7c4a98;
+  --emblem-aqua-muted: #258484;
+  --emblem-orange-muted: #ba6826;
+  --emblem-light: #e8eede;
+  --emblem-dark: #1c332a;
+
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #0ca30c;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  --series-other: #667a6e;
+
+  --shadow-strong: 0 16px 48px rgba(0, 2, 1, 0.62);
+  --shadow-popover: 0 4px 16px rgba(0, 2, 1, 0.5);
+  --spinner-track: rgba(232, 237, 221, 0.25);
+  --qr-bg: #ffffff;
+
+  /* The editor and terminal sit in the darkest of the forest. */
+  --editor-bg: #06150f;
+  --editor-fg: #e8eddd;
+  --editor-line-highlight: #0b1d17;
+  --editor-selection: #2c4524;
+  --editor-selection-inactive: #1c332a;
+  --editor-selection-highlight: #e9e37d24;
+  --editor-line-number: #4d6458;
+  --editor-line-number-active: #c3d1c0;
+  --editor-cursor: #e9e37d;
+  --editor-indent-guide: #172b24;
+  --editor-indent-guide-active: #314c40;
+  --editor-bracket-match-bg: #e9e37d1f;
+  --editor-bracket-match-border: #e9e37d66;
+  --editor-find-match: #f9c37a5c;
+  --editor-find-match-highlight: #f9c37a29;
+  --editor-diff-inserted: #8fdca42b;
+  --editor-diff-removed: #f486842b;
+  --editor-scrollbar: #70877940;
+  --editor-scrollbar-hover: #70877970;
+  --editor-scrollbar-active: #a0b4a380;
+
+  /* The language is the forest: fern keywords and tags, stream-water types,
+     dusk-blue functions. What the program holds is the light in it: honey
+     strings, and numbers as the fireflies themselves, few and the brightest
+     thing in the file. Foxglove is kept for the language's own words and
+     chanterelle for escapes. Nested brackets go sage, pale glow, stream. */
+  --syntax-comment: #7b9385;
+  --syntax-comment-doc: #91ad9a;
+  --syntax-keyword: #95d7a2;
+  --syntax-operator: #96beb4;
+  --syntax-storage: #95d7a2;
+  --syntax-type: #7ed6d5;
+  --syntax-string: #f0ce90;
+  --syntax-escape: #f9a877;
+  --syntax-number: #e9e37d;
+  --syntax-function: #90c4f2;
+  --syntax-variable: #e8eddd;
+  --syntax-parameter: #cbdcc2;
+  --syntax-language: #d3abed;
+  --syntax-tag: #95d7a2;
+  --syntax-tag-class: #7ed6d5;
+  --syntax-delimiter: #8fa498;
+  --syntax-bracket: #96beb4;
+  --syntax-curly: #e3e3a1;
+  --syntax-invalid: #f48684;
+
+  /* ANSI yellow is the firefly. */
+  --terminal-bg: #06150f;
+  --term-fg: #e8eddd;
+  --term-cursor: #e9e37d;
+  --term-selection: rgba(233, 227, 125, 0.26);
+  --term-black: #11251d;
+  --term-red: #e66e6d;
+  --term-green: #72c78b;
+  --term-yellow: #cfc95d;
+  --term-blue: #6aa4da;
+  --term-magenta: #bb8bd8;
+  --term-cyan: #5bc1c0;
+  --term-white: #c3d1c0;
+  --term-bright-black: #708779;
+  --term-bright-red: #f48684;
+  --term-bright-green: #8fdca4;
+  --term-bright-yellow: #e9e37d;
+  --term-bright-blue: #8fc0ef;
+  --term-bright-magenta: #d0a8e9;
+  --term-bright-cyan: #7ed6d5;
+  --term-bright-white: #f4f7ed;
+}
+
+/* ── Firefly Light ──────────────────────────────────────────────────────── */
+/* The same forest by morning: paper with a little of the firefly's yellow
+   left in it, pine ink and an evergreen accent, since the firefly's own
+   colour is too pale to read on paper. Its gold is deepened for numbers
+   and kept bright behind find matches. Emblems keep Firefly Dark's
+   brights, since they are only ever fills. */
+[data-theme='firefly-light'] {
+  color-scheme: light;
+
+  --bg-desk: #e2e8d4;
+  --bg-void: #fcfdf5;
+  --bg-base: #f6f8ec;
+  --bg-elevated: #eff2e3;
+  --bg-raised: #e2e8d4;
+  --bg-hover: rgba(19, 44, 32, 0.055);
+  --bg-selected: rgba(27, 113, 61, 0.1);
+  --bg-overlay: rgba(19, 44, 32, 0.42);
+  --bg-neutral: rgba(72, 100, 82, 0.12);
+
+  --border-hairline: rgba(19, 44, 32, 0.09);
+  --border-subtle: rgba(19, 44, 32, 0.15);
+  --border-strong: rgba(19, 44, 32, 0.27);
+
+  /* Pine ink. */
+  --text-primary: #132c20;
+  --text-secondary: #2e4a39;
+  --text-tertiary: #486452;
+  --text-dim: #6f8775;
+  --text-on-accent: #ffffff;
+  --text-decoration-muted: rgba(19, 44, 32, 0.25);
+
+  --hue-red: #b63132;
+  --hue-green: #287141;
+  --hue-yellow: #845a00;
+  --hue-blue: #1d66a7;
+  --hue-purple: #7c419d;
+  --hue-aqua: #087578;
+  --hue-orange: #a54b0e;
+
+  /* Evergreen: what the firefly lights, a shade that reads on paper. */
+  --accent: #1b713d;
+  --accent-dim: #0e5e30;
+  --accent-glow: rgba(27, 113, 61, 0.16);
+  --accent-border: rgba(27, 113, 61, 0.48);
+
+  --success: var(--hue-green);
+  --warning: var(--hue-yellow);
+  --error: var(--hue-red);
+  --attention: var(--hue-orange);
+  --error-bg: rgba(182, 49, 50, 0.08);
+  --error-border: rgba(182, 49, 50, 0.3);
+  --success-bg: rgba(40, 113, 65, 0.09);
+  --success-border: rgba(40, 113, 65, 0.32);
+  --warning-bg: rgba(132, 90, 0, 0.1);
+  --warning-border: rgba(132, 90, 0, 0.36);
+  --attention-bg: rgba(165, 75, 14, 0.09);
+  --attention-border: rgba(165, 75, 14, 0.32);
+
+  --fill-hover-mix: #03130b;
+
+  --emblem-red: #ed7473;
+  --emblem-green: #6fc889;
+  --emblem-yellow: #e7c952;
+  --emblem-blue: #64a0dd;
+  --emblem-purple: #b682d5;
+  --emblem-aqua: #53c2c1;
+  --emblem-orange: #f29857;
+  --emblem-red-muted: #b54a4b;
+  --emblem-green-muted: #448c5b;
+  --emblem-yellow-muted: #a9912b;
+  --emblem-blue-muted: #316ca5;
+  --emblem-purple-muted: #7c4a98;
+  --emblem-aqua-muted: #258484;
+  --emblem-orange-muted: #ba6826;
+  --emblem-light: #f6f8ec;
+  --emblem-dark: #1b2e26;
+
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --series-8: #e34948;
+  --series-other: #98aa9c;
+
+  --shadow-strong: 0 16px 48px rgba(19, 44, 32, 0.2);
+  --shadow-popover: 0 4px 16px rgba(19, 44, 32, 0.14);
+  --spinner-track: rgba(19, 44, 32, 0.18);
+  --qr-bg: #ffffff;
+
+  --editor-bg: #fcfdf5;
+  --editor-fg: #132c20;
+  --editor-line-highlight: #f2f6ee;
+  --editor-selection: #cde7c7;
+  --editor-selection-inactive: #e2e8d4;
+  --editor-selection-highlight: #1b713d1f;
+  --editor-line-number: #849889;
+  --editor-line-number-active: #2e4a39;
+  --editor-cursor: #1b713d;
+  --editor-indent-guide: #e3eae0;
+  --editor-indent-guide-active: #bfd0bf;
+  --editor-bracket-match-bg: #1b713d1a;
+  --editor-bracket-match-border: #1b713d66;
+  --editor-find-match: #f0cf4c99;
+  --editor-find-match-highlight: #f0cf4c47;
+  --editor-diff-inserted: #5ebc7b30;
+  --editor-diff-removed: #e45d5826;
+  --editor-scrollbar: #6f877540;
+  --editor-scrollbar-hover: #6f877570;
+  --editor-scrollbar-active: #48645280;
+
+  /* The same roles as Firefly Dark, each a deeper shade. */
+  --syntax-comment: #5f7767;
+  --syntax-comment-doc: #476250;
+  --syntax-keyword: #246e3a;
+  --syntax-operator: #3c675f;
+  --syntax-storage: #246e3a;
+  --syntax-type: #007178;
+  --syntax-string: #8a560c;
+  --syntax-escape: #ae4f17;
+  --syntax-number: #7e6f00;
+  --syntax-function: #1d66a7;
+  --syntax-variable: #132c20;
+  --syntax-parameter: #2e4a39;
+  --syntax-language: #7c419d;
+  --syntax-tag: #246e3a;
+  --syntax-tag-class: #007178;
+  --syntax-delimiter: #486452;
+  --syntax-bracket: #3c675f;
+  --syntax-curly: #78700a;
+  --syntax-invalid: #b63132;
+
+  /* Black is the ink. */
+  --terminal-bg: #fcfdf5;
+  --term-fg: #132c20;
+  --term-cursor: #1b713d;
+  --term-selection: rgba(27, 113, 61, 0.2);
+  --term-black: #132c20;
+  --term-red: #b63132;
+  --term-green: #287141;
+  --term-yellow: #766200;
+  --term-blue: #1d66a7;
+  --term-magenta: #7c419d;
+  --term-cyan: #087578;
+  --term-white: #486452;
+  --term-bright-black: #6f8775;
+  --term-bright-red: #d74745;
+  --term-bright-green: #388e56;
+  --term-bright-yellow: #977e0d;
+  --term-bright-blue: #3781c7;
+  --term-bright-magenta: #9b5fbd;
+  --term-bright-cyan: #278d91;
+  --term-bright-white: #2e4a39;
+}
+
 /* ── Gruvbox Dark ───────────────────────────────────────────────────────── */
 [data-theme='gruvbox-dark'] {
   color-scheme: dark;
 
   /* Surfaces */
+  --bg-desk: #161819;
   --bg-void: #1d2021;
   --bg-base: #282828;
   --bg-elevated: #32302f;
@@ -338,6 +665,7 @@
 [data-theme='gruvbox-light'] {
   color-scheme: light;
 
+  --bg-desk: #ebdbb2;
   --bg-void: #f9f5d7;
   --bg-base: #fbf1c7;
   --bg-elevated: #f2e5bc;
@@ -487,6 +815,7 @@
 [data-theme='modern-light'] {
   color-scheme: light;
 
+  --bg-desk: #e5e8ee;
   --bg-void: #ffffff;
   --bg-base: #f7f8fa;
   --bg-elevated: #eff1f5;
@@ -643,6 +972,7 @@
   color-scheme: dark;
 
   /* Polar Night */
+  --bg-desk: #282d38;
   --bg-void: #2e3440;
   --bg-base: #353c4a;
   --bg-elevated: #3b4252;
@@ -802,6 +1132,7 @@
   color-scheme: light;
 
   /* Snow Storm */
+  --bg-desk: #d8dee9;
   --bg-void: #f5f7fa;
   --bg-base: #eceff4;
   --bg-elevated: #e5e9f0;
@@ -947,6 +1278,324 @@
   --term-bright-magenta: #a07a99;
   --term-bright-cyan: #4a8a9b;
   --term-bright-white: #2e3440;
+}
+
+/* ── Peony Dark ─────────────────────────────────────────────────────────── */
+/* Devpad's own. Plum surfaces lit by a peony-pink accent, with orchid
+   beside it and pink's classic partners around them: sage and teal to cool
+   it, champagne gold and apricot to warm it. Every colour is chosen in
+   OKLCH, so the hues share a lightness and the surfaces keep one plum
+   undertone from the void to the raised chip. */
+[data-theme='peony-dark'] {
+  color-scheme: dark;
+
+  --bg-desk: #0d070c;
+  --bg-void: #160c14;
+  --bg-base: #1e111b;
+  --bg-elevated: #271823;
+  --bg-raised: #362331;
+  --bg-hover: rgba(244, 231, 237, 0.06);
+  --bg-selected: rgba(253, 143, 186, 0.14);
+  --bg-overlay: rgba(8, 3, 6, 0.74);
+  --bg-neutral: rgba(190, 165, 181, 0.14);
+
+  --border-hairline: rgba(244, 231, 237, 0.07);
+  --border-subtle: rgba(244, 231, 237, 0.11);
+  --border-strong: rgba(244, 231, 237, 0.2);
+
+  /* Petal-white text, cooling through mauve towards the dim. */
+  --text-primary: #f4e7ed;
+  --text-secondary: #dac3cf;
+  --text-tertiary: #bea5b5;
+  --text-dim: #90788a;
+  --text-on-accent: #250b1b;
+  --text-decoration-muted: rgba(244, 231, 237, 0.2);
+
+  /* Pink's companions: coral, sage, champagne, periwinkle, orchid, teal
+     and apricot, all at one lightness so none shouts over the rose. */
+  --hue-red: #f97f7a;
+  --hue-green: #8bdcb1;
+  --hue-yellow: #f0cc83;
+  --hue-blue: #9bb6f5;
+  --hue-purple: #cea6f8;
+  --hue-aqua: #79d7d3;
+  --hue-orange: #f7a974;
+
+  /* The peony itself. */
+  --accent: #fd8fba;
+  --accent-dim: #e771a1;
+  --accent-glow: rgba(253, 143, 186, 0.18);
+  --accent-border: rgba(253, 143, 186, 0.45);
+
+  --success: var(--hue-green);
+  --warning: var(--hue-yellow);
+  --error: var(--hue-red);
+  --attention: var(--hue-orange);
+  --error-bg: rgba(249, 127, 122, 0.12);
+  --error-border: rgba(249, 127, 122, 0.32);
+  --success-bg: rgba(139, 220, 177, 0.1);
+  --success-border: rgba(139, 220, 177, 0.3);
+  --warning-bg: rgba(240, 204, 131, 0.1);
+  --warning-border: rgba(240, 204, 131, 0.3);
+  --attention-bg: rgba(247, 169, 116, 0.11);
+  --attention-border: rgba(247, 169, 116, 0.32);
+
+  --fill-hover-mix: #fff8fb;
+
+  --emblem-red: #f17070;
+  --emblem-green: #64c897;
+  --emblem-yellow: #f2c35e;
+  --emblem-blue: #7b9ce9;
+  --emblem-purple: #b781ec;
+  --emblem-aqua: #48c7c3;
+  --emblem-orange: #f49752;
+  --emblem-red-muted: #b94548;
+  --emblem-green-muted: #3c8c66;
+  --emblem-yellow-muted: #bf8f34;
+  --emblem-blue-muted: #4564b3;
+  --emblem-purple-muted: #7a44aa;
+  --emblem-aqua-muted: #1f8885;
+  --emblem-orange-muted: #bf6420;
+  --emblem-light: #f6e6ed;
+  --emblem-dark: #362331;
+
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #0ca30c;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  --series-other: #826d7d;
+
+  --shadow-strong: 0 16px 48px rgba(5, 1, 4, 0.62);
+  --shadow-popover: 0 4px 16px rgba(5, 1, 4, 0.5);
+  --spinner-track: rgba(244, 231, 237, 0.25);
+  --qr-bg: #ffffff;
+
+  /* The editor and terminal sit on the deepest plum. */
+  --editor-bg: #160c14;
+  --editor-fg: #f4e7ed;
+  --editor-line-highlight: #20121c;
+  --editor-selection: #54263d;
+  --editor-selection-inactive: #362331;
+  --editor-selection-highlight: #fd8fba26;
+  --editor-line-number: #6c5567;
+  --editor-line-number-active: #dac3cf;
+  --editor-cursor: #fd8fba;
+  --editor-indent-guide: #2e1e2a;
+  --editor-indent-guide-active: #52394c;
+  --editor-bracket-match-bg: #fd8fba1f;
+  --editor-bracket-match-border: #fd8fba66;
+  --editor-find-match: #f0cc835c;
+  --editor-find-match-highlight: #f0cc8329;
+  --editor-diff-inserted: #8bdcb121;
+  --editor-diff-removed: #f97f7a26;
+  --editor-scrollbar: #90788a40;
+  --editor-scrollbar-hover: #90788a70;
+  --editor-scrollbar-active: #bea5b580;
+
+  /* Rose keywords and orchid types carry the code; champagne functions,
+     sage strings and apricot numbers sit between them, and the cool teal
+     and periwinkle are kept for escapes and the language's own words.
+     Nested brackets go mauve, blush, orchid. */
+  --syntax-comment: #9c8399;
+  --syntax-comment-doc: #b59bb2;
+  --syntax-keyword: #fc8ab5;
+  --syntax-operator: #c4a5c8;
+  --syntax-storage: #fc8ab5;
+  --syntax-type: #d1a9fb;
+  --syntax-string: #8bdcb1;
+  --syntax-escape: #73d8d4;
+  --syntax-number: #fba773;
+  --syntax-function: #f2cb83;
+  --syntax-variable: #f4e7ed;
+  --syntax-parameter: #e6ccd9;
+  --syntax-language: #9eb9f8;
+  --syntax-tag: #fc8ab5;
+  --syntax-tag-class: #73d8d4;
+  --syntax-delimiter: #ac97a9;
+  --syntax-bracket: #c4a5c8;
+  --syntax-curly: #f9b9d1;
+  --syntax-invalid: #f97f7a;
+
+  /* ANSI magenta is the peony's pink. */
+  --terminal-bg: #160c14;
+  --term-fg: #f4e7ed;
+  --term-cursor: #fd8fba;
+  --term-selection: rgba(253, 143, 186, 0.28);
+  --term-black: #271823;
+  --term-red: #ea6a6a;
+  --term-green: #6dc799;
+  --term-yellow: #e1b767;
+  --term-blue: #7e9ce3;
+  --term-magenta: #ed72a5;
+  --term-cyan: #54c2be;
+  --term-white: #dac3cf;
+  --term-bright-black: #90788a;
+  --term-bright-red: #f97f7a;
+  --term-bright-green: #8bdcb1;
+  --term-bright-yellow: #f0cc83;
+  --term-bright-blue: #9bb6f5;
+  --term-bright-magenta: #fd8fba;
+  --term-bright-cyan: #79d7d3;
+  --term-bright-white: #fbf2f6;
+}
+
+/* ── Peony Light ────────────────────────────────────────────────────────── */
+/* Peony on blush paper: plum ink, a raspberry accent and deep orchid,
+   with the dark theme's companions taken down to shades that read as
+   text. Emblems keep Peony Dark's brights, since they are only ever fills. */
+[data-theme='peony-light'] {
+  color-scheme: light;
+
+  --bg-desk: #f2e2ea;
+  --bg-void: #fffbfd;
+  --bg-base: #fcf5f8;
+  --bg-elevated: #f9eef2;
+  --bg-raised: #f2e2ea;
+  --bg-hover: rgba(51, 30, 49, 0.055);
+  --bg-selected: rgba(185, 32, 108, 0.1);
+  --bg-overlay: rgba(51, 30, 49, 0.42);
+  --bg-neutral: rgba(109, 82, 106, 0.12);
+
+  --border-hairline: rgba(51, 30, 49, 0.09);
+  --border-subtle: rgba(51, 30, 49, 0.15);
+  --border-strong: rgba(51, 30, 49, 0.27);
+
+  /* Plum ink. */
+  --text-primary: #331e31;
+  --text-secondary: #52394f;
+  --text-tertiary: #6d526a;
+  --text-dim: #91778c;
+  --text-on-accent: #ffffff;
+  --text-decoration-muted: rgba(51, 30, 49, 0.25);
+
+  --hue-red: #ba2b2b;
+  --hue-green: #1e7049;
+  --hue-yellow: #875806;
+  --hue-blue: #3a5cb8;
+  --hue-purple: #7c36b3;
+  --hue-aqua: #097576;
+  --hue-orange: #a44607;
+
+  /* Raspberry rose: the peony a shade deeper, so it reads on paper. */
+  --accent: #b9206c;
+  --accent-dim: #a0115b;
+  --accent-glow: rgba(185, 32, 108, 0.16);
+  --accent-border: rgba(185, 32, 108, 0.48);
+
+  --success: var(--hue-green);
+  --warning: var(--hue-yellow);
+  --error: var(--hue-red);
+  --attention: var(--hue-orange);
+  --error-bg: rgba(186, 43, 43, 0.08);
+  --error-border: rgba(186, 43, 43, 0.3);
+  --success-bg: rgba(30, 112, 73, 0.09);
+  --success-border: rgba(30, 112, 73, 0.32);
+  --warning-bg: rgba(135, 88, 6, 0.1);
+  --warning-border: rgba(135, 88, 6, 0.36);
+  --attention-bg: rgba(164, 70, 7, 0.09);
+  --attention-border: rgba(164, 70, 7, 0.32);
+
+  --fill-hover-mix: #1b0a1a;
+
+  --emblem-red: #f17070;
+  --emblem-green: #64c897;
+  --emblem-yellow: #f2c35e;
+  --emblem-blue: #7b9ce9;
+  --emblem-purple: #b781ec;
+  --emblem-aqua: #48c7c3;
+  --emblem-orange: #f49752;
+  --emblem-red-muted: #b94548;
+  --emblem-green-muted: #3c8c66;
+  --emblem-yellow-muted: #bf8f34;
+  --emblem-blue-muted: #4564b3;
+  --emblem-purple-muted: #7a44aa;
+  --emblem-aqua-muted: #1f8885;
+  --emblem-orange-muted: #bf6420;
+  --emblem-light: #fcf5f8;
+  --emblem-dark: #362331;
+
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --series-8: #e34948;
+  --series-other: #b19eac;
+
+  --shadow-strong: 0 16px 48px rgba(51, 30, 49, 0.2);
+  --shadow-popover: 0 4px 16px rgba(51, 30, 49, 0.14);
+  --spinner-track: rgba(51, 30, 49, 0.18);
+  --qr-bg: #ffffff;
+
+  --editor-bg: #fffbfd;
+  --editor-fg: #331e31;
+  --editor-line-highlight: #fbf2f6;
+  --editor-selection: #f7d2e1;
+  --editor-selection-inactive: #f2e2ea;
+  --editor-selection-highlight: #b9206c1f;
+  --editor-line-number: #a08b9c;
+  --editor-line-number-active: #52394f;
+  --editor-cursor: #b9206c;
+  --editor-indent-guide: #f1e4ea;
+  --editor-indent-guide-active: #d9c3d1;
+  --editor-bracket-match-bg: #b9206c1a;
+  --editor-bracket-match-border: #b9206c66;
+  --editor-find-match: #f2c35e88;
+  --editor-find-match-highlight: #f2c35e40;
+  --editor-diff-inserted: #57bc8a30;
+  --editor-diff-removed: #e45c5e26;
+  --editor-scrollbar: #91778c40;
+  --editor-scrollbar-hover: #91778c70;
+  --editor-scrollbar-active: #6d526a80;
+
+  /* The same roles as Peony Dark, each a deeper shade. */
+  --syntax-comment: #826c80;
+  --syntax-comment-doc: #6d556a;
+  --syntax-keyword: #b9206c;
+  --syntax-operator: #705075;
+  --syntax-storage: #b9206c;
+  --syntax-type: #7c36b3;
+  --syntax-string: #1f744f;
+  --syntax-escape: #017273;
+  --syntax-number: #ae4f17;
+  --syntax-function: #8f5d14;
+  --syntax-variable: #331e31;
+  --syntax-parameter: #52394f;
+  --syntax-language: #3a5cb8;
+  --syntax-tag: #b9206c;
+  --syntax-tag-class: #017273;
+  --syntax-delimiter: #6d526a;
+  --syntax-bracket: #705075;
+  --syntax-curly: #ac497a;
+  --syntax-invalid: #ba2b2b;
+
+  /* Black is the ink. */
+  --terminal-bg: #fffbfd;
+  --term-fg: #331e31;
+  --term-cursor: #b9206c;
+  --term-selection: rgba(185, 32, 108, 0.2);
+  --term-black: #331e31;
+  --term-red: #ba2b2b;
+  --term-green: #1e7049;
+  --term-yellow: #875806;
+  --term-blue: #3a5cb8;
+  --term-magenta: #b9206c;
+  --term-cyan: #097576;
+  --term-white: #6d526a;
+  --term-bright-black: #91778c;
+  --term-bright-red: #d74748;
+  --term-bright-green: #358e61;
+  --term-bright-yellow: #a97421;
+  --term-bright-blue: #5074d2;
+  --term-bright-magenta: #d24082;
+  --term-bright-cyan: #278e8f;
+  --term-bright-white: #52394f;
 }
 
 /* ── Derived tokens ─────────────────────────────────────────────────────── */

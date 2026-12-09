@@ -2,9 +2,14 @@
 import { ref } from 'vue'
 import { THEMES, currentTheme, type ThemeId } from '@/theme'
 import { chooseTheme } from '@/theme/account'
+import { useToastStore } from '@/stores/toasts'
+
+// The key of the toast that says why a theme couldn't be saved.
+const TOAST_KEY = 'settings-theme'
+
+const toasts = useToastStore()
 
 const saving = ref(false)
-const error = ref('')
 const group = ref<HTMLElement | null>(null)
 
 function focusOption(id: ThemeId) {
@@ -14,11 +19,12 @@ function focusOption(id: ThemeId) {
 async function choose(id: ThemeId) {
   if (saving.value || id === currentTheme.value) return
   saving.value = true
-  error.value = ''
+  toasts.dismissKey(TOAST_KEY)
   try {
     await chooseTheme(id)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to save the theme'
+    const reason = e instanceof Error && e.message ? e.message : 'the server did not answer'
+    toasts.show({ tone: 'error', text: `Couldn't save the theme: ${reason}`, key: TOAST_KEY })
     // The choice was undone: focus goes back with it to the checked option.
     if (group.value?.contains(document.activeElement)) focusOption(currentTheme.value)
   } finally {
@@ -46,8 +52,6 @@ function onKeydown(event: KeyboardEvent, index: number) {
       <p class="page-desc">The theme is saved to your account and follows you to other browsers.</p>
     </header>
 
-    <div v-if="error" class="alert alert-error" role="alert">{{ error }}</div>
-
     <div ref="group" class="theme-grid" role="radiogroup" aria-label="Theme">
       <button
         v-for="(theme, index) in THEMES"
@@ -62,7 +66,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
         @click="choose(theme.id)"
         @keydown="onKeydown($event, index)"
       >
-        <!-- A small IDE drawn in the theme's own colours. -->
+        <!-- A small IDE drawn in the theme's own colours: panels on the desk. -->
         <span class="preview" :data-theme="theme.id" aria-hidden="true">
           <span class="preview-bar">
             <span class="preview-dot" />
@@ -144,7 +148,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
   display: flex;
   flex-direction: column;
   height: 132px;
-  background: var(--bg-base);
+  background: var(--bg-desk);
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -154,8 +158,6 @@ function onKeydown(event: KeyboardEvent, index: number) {
   gap: 6px;
   height: 20px;
   padding: 0 8px;
-  background: var(--bg-elevated);
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .preview-dot {
@@ -182,8 +184,17 @@ function onKeydown(event: KeyboardEvent, index: number) {
 
 .preview-body {
   display: flex;
+  gap: 4px;
   flex: 1;
   min-height: 0;
+  padding: 0 4px 4px;
+}
+
+.preview-side,
+.preview-code,
+.preview-term {
+  border: 0.5px solid var(--border-subtle);
+  border-radius: 4px;
 }
 
 .preview-side {
@@ -192,7 +203,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
   gap: 7px;
   width: 26%;
   padding: 9px 8px;
-  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-base);
   overflow: hidden;
 }
 
@@ -217,6 +228,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
 .preview-main {
   display: flex;
   flex-direction: column;
+  gap: 4px;
   flex: 1;
   min-width: 0;
 }
@@ -236,7 +248,6 @@ function onKeydown(event: KeyboardEvent, index: number) {
   gap: 6px;
   padding: 7px 10px;
   background: var(--terminal-bg);
-  border-top: 1px solid var(--border-subtle);
 }
 
 .code-line {

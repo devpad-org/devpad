@@ -1,12 +1,44 @@
 <script setup lang="ts">
-import { computed, ref, reactive, watch, nextTick, onUnmounted } from 'vue'
+import { computed, inject, ref, reactive, watch, nextTick, onUnmounted } from 'vue'
+import { ApiError } from '@/api/client'
 import { workspaceApi } from '@/api/workspaces'
 import { useMonacoEditor } from '@/composables/useMonacoEditor'
 import { useIsMobile } from '@/composables/useMediaQuery'
+import type { FilesRewrite } from '@/stores/workspaceGit'
+import { confirmDiscardKey } from './ideShell'
+
 // A tab is an open workspace file; its id is the file's path.
 interface Tab {
   id: string
   name: string
+  // How many times it has been read again since it opened.
+  reads: number
+}
+
+// What reading a file again found: what disk holds, that it holds no such
+// file, or, when the read itself failed, neither.
+type DiskRead = { content: string } | 'removed' | 'unread'
+
+// Why an open file may not be what disk holds: its edits were kept over one
+// that changed or was removed as they were made, or it couldn't be read.
+type Outdated = 'changed' | 'removed' | 'unread'
+
+const OUTDATED_TEXT: Record<Outdated, { title: string; text: string; reload: boolean }> = {
+  changed: {
+    title: 'Git changed this file while you were editing it',
+    text: 'Git changed this file while you were editing it. Your edits are kept, and saving them replaces what git left.',
+    reload: true,
+  },
+  removed: {
+    title: 'This file was removed while you were editing it',
+    text: 'This file was removed while you were editing it. Your edits are kept, and saving them writes it again.',
+    reload: false,
+  },
+  unread: {
+    title: "This file couldn't be read again from disk",
+    text: "This file couldn't be read again from disk, where git may have changed it. It's shown as it was, and saving it replaces what git left.",
+    reload: true,
+  },
 }
 
 const props = defineProps<{
@@ -29,6 +61,12 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const saving = ref(false)
 const isMobile = useIsMobile()
+const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
+// The open files that may not be what disk holds, until they're saved or
+// reloaded.
+const outdated = reactive(new Map<string, Outdated>())
+// The files the user is having reloaded.
+const reloading = reactive(new Set<string>())
 
 const {
   editor,
@@ -38,8 +76,10 @@ const {
   switchToFile,
   closeFile,
   reloadFile,
+  editedSince,
+  keepEdits,
   isFileDirty,
-  markClean,
+  markSaved,
   getContent,
   getFileContent,
   getDirtyFiles,
@@ -71,6 +111,8 @@ function removeTab(id: string) {
 
   openTabs.splice(idx, 1)
   closeFile(id)
+  outdated.delete(id)
+  reloading.delete(id)
 
   if (activeTab.value === id) {
     // Switch to an adjacent tab, preferring the one to the left
@@ -89,14 +131,19 @@ function closeTab(tab: Tab, event?: MouseEvent) {
   removeTab(tab.id)
 }
 
+// Writes an open file to disk as it is now.
+async function saveFile(path: string, content: string) {
+  await workspaceApi.writeFile(props.workspaceId, path, content)
+  markSaved(path, content)
+  outdated.delete(path)
+  emit('save', path, content)
+}
+
 async function saveActiveFile() {
   if (!activeTab.value || !activeIsFile.value || !isDirty.value || saving.value) return
   saving.value = true
   try {
-    const content = getContent()
-    await workspaceApi.writeFile(props.workspaceId, activeTab.value, content)
-    markClean(activeTab.value)
-    emit('save', activeTab.value, content)
+    await saveFile(activeTab.value, getContent())
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to save file'
   } finally {
@@ -109,12 +156,7 @@ async function saveAllFiles() {
   if (dirty.length === 0 || saving.value) return
   saving.value = true
   try {
-    for (const filePath of dirty) {
-      const content = getFileContent(filePath)
-      await workspaceApi.writeFile(props.workspaceId, filePath, content)
-      markClean(filePath)
-      emit('save', filePath, content)
-    }
+    for (const filePath of dirty) await saveFile(filePath, getFileContent(filePath))
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to save files'
   } finally {
@@ -122,18 +164,87 @@ async function saveAllFiles() {
   }
 }
 
-// Re-reads every open file from disk, dropping unsaved edits, such as after
-// the workspace switched branches. Files that no longer exist are closed.
-async function reloadFiles() {
-  const files = openTabs.map((t) => t.id)
-  await Promise.all(files.map(async (path) => {
-    try {
-      const content = await workspaceApi.readFile(props.workspaceId, path)
-      reloadFile(path, content)
-    } catch {
-      removeTab(path)
-    }
+// Git runs in the repo at /workspace and names files from there. A tab is
+// keyed by the path it was opened with: the full path from the explorer, or
+// the repo's own path from Source Control.
+const REPO_ROOT = '/workspace/'
+
+function repoPath(id: string): string {
+  return id.startsWith(REPO_ROOT) ? id.slice(REPO_ROOT.length) : id
+}
+
+// Re-reads what a git action rewrote from disk: every open file, such as
+// after the workspace switched branches, or only the files it names and the
+// files beneath them. Files that no longer exist are closed, and one that
+// can't be read stays as it is and says so. Unsaved edits are dropped, which
+// the user agreed to, but in a file edited since the action began, or any
+// where the action failed or isn't known to have run: that keeps them, and
+// says so if the file is no longer the one they were made on.
+async function reloadFiles({ files: paths, since, keepUnsaved }: FilesRewrite) {
+  const dirs = paths?.map((p) => p.replace(/\/$/, ''))
+  const within = (id: string) => {
+    if (!dirs) return true
+    const path = repoPath(id)
+    return dirs.some((dir) => path === dir || path.startsWith(`${dir}/`))
+  }
+  await Promise.all(openTabs.filter((t) => within(t.id)).map(async (tab) => {
+    const disk = await readAgain(tab)
+    if (disk) showDisk(tab.id, disk, editedSince(tab.id, since) || (!!keepUnsaved && isFileDirty(tab.id)))
   }))
+}
+
+// Reads an open file again, or returns null if it was closed meanwhile or a
+// later read of it has begun, which is the one to go by.
+async function readAgain(tab: Tab): Promise<DiskRead | null> {
+  const nth = ++tab.reads
+  let disk: DiskRead
+  try {
+    disk = { content: await workspaceApi.readFile(props.workspaceId, tab.id) }
+  } catch (e) {
+    disk = e instanceof ApiError && e.status === 404 ? 'removed' : 'unread'
+  }
+  return openTabs.includes(tab) && tab.reads === nth ? disk : null
+}
+
+// Shows what disk holds of an open file in place of what's in it, or keeps
+// its edits over that.
+function showDisk(path: string, disk: DiskRead, keep: boolean) {
+  if (disk === 'removed' && !keep) {
+    removeTab(path)
+  } else if (disk === 'removed' || disk === 'unread') {
+    if (keep) keepEdits(path, null)
+    outdated.set(path, disk)
+  } else if (keep && keepEdits(path, disk.content)) {
+    outdated.set(path, 'changed')
+  } else {
+    if (!keep) reloadFile(path, disk.content)
+    outdated.delete(path)
+  }
+}
+
+function outdatedText(path: string | null) {
+  const why = path === null ? undefined : outdated.get(path)
+  return why && OUTDATED_TEXT[why]
+}
+
+const activeOutdated = computed(() => outdatedText(activeTab.value))
+const activeReloading = computed(() => activeTab.value !== null && reloading.has(activeTab.value))
+
+// Gives up what's in the active file, edits and all, for what's on disk.
+async function reloadActiveFile() {
+  const tab = openTabs.find((t) => t.id === activeTab.value)
+  if (!tab || reloading.has(tab.id)) return
+  const path = tab.id
+  if (isFileDirty(path) && !(await confirmDiscard(`Reloading ${tab.name} from disk loses your unsaved changes to it.`))) return
+  const since = performance.now()
+  reloading.add(path)
+  try {
+    const disk = await readAgain(tab)
+    // Edits the user gave up for what's on disk stay if nothing is there.
+    if (disk) showDisk(path, disk, editedSince(path, since) || (disk === 'removed' && isFileDirty(path)))
+  } finally {
+    reloading.delete(path)
+  }
 }
 
 const activeFileDirty = computed(() => activeIsFile.value && isDirty.value)
@@ -179,7 +290,7 @@ watch(() => props.filePath, async (newPath) => {
   try {
     const content = await workspaceApi.readFile(props.workspaceId, newPath, signal)
     if (signal.aborted) return
-    openTabs.push({ id: newPath, name: tabName(newPath) })
+    openTabs.push({ id: newPath, name: tabName(newPath), reads: 0 })
     activeTab.value = newPath
     await nextTick()
     setContent(content, newPath)
@@ -207,7 +318,8 @@ onUnmounted(() => {
         v-for="tab in openTabs"
         :key="tab.id"
         class="editor-tab"
-        :class="{ active: tab.id === activeTab }"
+        :class="{ active: tab.id === activeTab, outdated: outdated.has(tab.id) }"
+        :title="outdatedText(tab.id)?.title"
         @click="selectTab(tab.id)"
       >
         <span class="tab-icon">
@@ -221,6 +333,17 @@ onUnmounted(() => {
         >×</button>
       </div>
       <div v-if="openTabs.length === 0" class="editor-tab-empty" />
+    </div>
+
+    <div v-if="activeOutdated && !loading && !error" class="editor-outdated" role="status">
+      <span class="outdated-text">{{ activeOutdated.text }}</span>
+      <button
+        v-if="activeOutdated.reload"
+        type="button"
+        class="outdated-reload"
+        :disabled="activeReloading"
+        @click="reloadActiveFile"
+      >{{ activeReloading ? 'Reloading…' : 'Reload from disk' }}</button>
     </div>
 
     <!-- Monaco editor container -->
@@ -271,10 +394,12 @@ onUnmounted(() => {
   background: var(--ide-surface-bg);
 }
 
-/* Tabs */
+/* Tabs: each floats in the bar, clear of the panel's rounded corners. */
 .editor-tabs {
   display: flex;
   align-items: stretch;
+  gap: 2px;
+  padding: 5px;
   background: var(--ide-header-bg);
   border-bottom: 0.5px solid var(--border-hairline);
   height: 38px;
@@ -291,11 +416,11 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-2);
   font-size: 0.78rem;
   color: var(--text-secondary);
-  border-right: 0.5px solid var(--border-hairline);
-  border-top: 1.5px solid transparent;
+  border: 0.5px solid transparent;
+  border-radius: var(--radius-md);
   cursor: pointer;
   transition: color var(--transition-fast), background var(--transition-fast);
   white-space: nowrap;
@@ -310,7 +435,7 @@ onUnmounted(() => {
   color: var(--text-primary);
   font-weight: 500;
   background: var(--ide-surface-bg);
-  border-top-color: var(--accent);
+  border-color: var(--border-subtle);
 }
 
 .tab-icon {
@@ -324,13 +449,13 @@ onUnmounted(() => {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--text-muted);
+  background: var(--text-tertiary);
 }
 
 .tab-close {
   font-size: 1rem;
   line-height: 1;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   border-radius: var(--radius-sm);
   width: 18px;
   height: 18px;
@@ -343,6 +468,46 @@ onUnmounted(() => {
 .tab-close:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.editor-tab.outdated .tab-name {
+  color: var(--attention);
+}
+
+.editor-outdated {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  flex-shrink: 0;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 0.5px solid var(--attention-border);
+  background: var(--attention-bg);
+  font-size: 0.78rem;
+  color: var(--text-primary);
+}
+
+.outdated-text {
+  flex: 1 1 240px;
+}
+
+.outdated-reload {
+  flex-shrink: 0;
+  padding: 2px var(--space-2);
+  border: 0.5px solid var(--attention-border);
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  color: var(--text-primary);
+  transition: background var(--transition-fast);
+}
+
+.outdated-reload:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.outdated-reload:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 /* Monaco container */

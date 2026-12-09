@@ -40,12 +40,15 @@ func ReadSSEStream(provider string, body io.ReadCloser, ch chan<- domain.Provide
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 
-	var toolCalls ToolCallAccumulator
+	toolCalls := ToolCallAccumulator{Provider: provider}
 	var usage *chatUsage
 	finished := false
+	finishReason := ""
 	// A finish reason that means the response is unusable. Reading goes on,
 	// since the usage it was billed for arrives after it.
 	var failure error
+	sawText := false
+	var tail StreamTail
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -57,14 +60,14 @@ func ReadSSEStream(provider string, body io.ReadCloser, ch chan<- domain.Provide
 		if data == "" {
 			continue
 		}
+		tail.Add(data)
 		if data == "[DONE]" {
 			emitUsage(ch, usage)
 			if failure != nil {
 				ch <- domain.ProviderEvent{Err: failure}
 				return
 			}
-			toolCalls.Emit(ch)
-			ch <- domain.ProviderEvent{Done: true}
+			EndResponse(ch, provider, &toolCalls, finishReason, sawText, &tail)
 			return
 		}
 
@@ -112,6 +115,9 @@ func ReadSSEStream(provider string, body io.ReadCloser, ch chan<- domain.Provide
 		}
 		if textDelta != "" {
 			ch <- domain.ProviderEvent{TextDelta: textDelta}
+			if strings.TrimSpace(textDelta) != "" {
+				sawText = true
+			}
 		}
 
 		for _, delta := range choice.Delta.ToolCalls {
@@ -119,6 +125,7 @@ func ReadSSEStream(provider string, body io.ReadCloser, ch chan<- domain.Provide
 		}
 
 		if choice.FinishReason != "" {
+			finishReason = choice.FinishReason
 			if err := FinishReasonError(provider, choice.FinishReason); err != nil {
 				failure = err
 			} else {
@@ -141,6 +148,25 @@ func ReadSSEStream(provider string, body io.ReadCloser, ch chan<- domain.Provide
 		return
 	}
 
+	EndResponse(ch, provider, &toolCalls, finishReason, sawText, &tail)
+}
+
+// EndResponse ends an OpenAI-compatible response that finished: with its
+// tool calls, if it has any, and Done. A response that finished to call
+// tools without one devpad can read fails instead, and a response that came
+// to nothing at all is logged, with the events it ended with, before the
+// run reports it.
+func EndResponse(ch chan<- domain.ProviderEvent, provider string, toolCalls *ToolCallAccumulator, finishReason string, sawText bool, tail *StreamTail) {
+	if toolCalls.Empty() {
+		if IsToolCallsFinish(finishReason) {
+			tail.Log(provider, finishReason, "ended a response to call a tool but sent no tool call devpad could read")
+			ch <- domain.ProviderEvent{Err: MissingToolCallsError(provider)}
+			return
+		}
+		if !sawText {
+			tail.Log(provider, finishReason, "ended a response with no text and no tool call")
+		}
+	}
 	toolCalls.Emit(ch)
 	ch <- domain.ProviderEvent{Done: true}
 }

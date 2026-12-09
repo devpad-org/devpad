@@ -1,13 +1,13 @@
 // Package projecttools gives the assistant in a project's workspace tools
-// to look at the project's tasks and merge requests, comment on merge
-// requests, and hand work to background agents.
+// to look at the project's tasks and merge requests, open and comment on
+// merge requests, and hand work to background agents.
 //
 // The tools run on the host, and the project is always the one the
 // conversation's workspace belongs to, never one named in a tool argument.
 // They cannot merge, close, approve, push, delete or move the default
-// branch: those stay with the user. Anything that starts an agent run waits
-// for the user's approval first; comments do not, since they change nothing
-// but the discussion.
+// branch: those stay with the user. Anything that starts an agent run or
+// opens a merge request waits for the user's approval first; comments do
+// not, since they change nothing but the discussion.
 package projecttools
 
 import (
@@ -29,16 +29,19 @@ import (
 	"github.com/devpad-org/devpad/internal/mergerequest"
 	"github.com/devpad-org/devpad/internal/project"
 	"github.com/devpad-org/devpad/internal/task"
+	"github.com/devpad-org/devpad/internal/workspace"
 )
 
 const (
 	listTasksTool          = "list_tasks"
 	getTaskTool            = "get_task"
 	createTaskTool         = "create_task"
+	linkTasksTool          = "link_tasks"
 	startTaskTool          = "start_task"
 	requestTaskChangesTool = "request_task_changes"
 	listMergeRequestsTool  = "list_merge_requests"
 	getMergeRequestTool    = "get_merge_request"
+	createMRTool           = "create_merge_request"
 	// The merge request service already offers task agents a tool named
 	// comment_on_merge_request, and it claims every call by that name.
 	commentTool = "add_merge_request_comment"
@@ -53,9 +56,15 @@ const (
 	maxSummaryBytes    = 300
 )
 
-// promptStatusTimeout bounds reading the workspace's branch for the prompt,
-// so a slow workspace cannot hold up the start of a run.
-var promptStatusTimeout = 2 * time.Second
+var (
+	// promptStatusTimeout bounds reading the workspace's branch for the
+	// prompt, so a slow workspace cannot hold up the start of a run.
+	promptStatusTimeout = 2 * time.Second
+	// branchStatusTimeout bounds comparing the workspace's copy of a branch
+	// with the project's after opening a merge request, which only adds a
+	// hint to the result.
+	branchStatusTimeout = 10 * time.Second
+)
 
 var definitions = []domain.ToolDefinition{
 	{
@@ -70,7 +79,7 @@ var definitions = []domain.ToolDefinition{
 		Type: "function",
 		Function: domain.ToolFunction{
 			Name:        getTaskTool,
-			Description: "Get one task: its description, status, branch, the agent working on it, any error, and its merge request.",
+			Description: "Get one task: its description, status, branch, the agent working on it, any error, its merge request, and the tasks it is linked to.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"task_id":{"type":"integer","minimum":1}},"required":["task_id"]}`),
 		},
 	},
@@ -78,15 +87,23 @@ var definitions = []domain.ToolDefinition{
 		Type: "function",
 		Function: domain.ToolFunction{
 			Name:        createTaskTool,
-			Description: "Add a task to the project's board. With start=true a background agent starts on it in its own sandbox, which needs the user's approval. Write the body as complete instructions: the agent sees only the task, not this conversation.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"title":{"type":"string","description":"A short title."},"body":{"type":"string","description":"What to do and why, in Markdown, with everything the agent needs."},"start":{"type":"boolean","description":"Start a background agent on the task now. Defaults to false."},"base_branch":{"type":"string","description":"Optional project branch to start from instead of the default branch. It must already be published to the project."},"agent_id":{"type":"string","description":"Optional agent id. Defaults to the built-in coding agent."},"model":{"type":"string","description":"Optional model id. Defaults to the model the user set for the agent, else the current model."},"effort":{"type":"string","description":"Optional thinking effort, such as low, medium or high."}},"required":["title","body"]}`),
+			Description: "Add a task to the project's board. With start=true a background agent starts on it in its own sandbox, which needs the user's approval; a task blocked by tasks not merged yet starts once they are. Write the body as complete instructions: the agent sees only the task, not this conversation.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"title":{"type":"string","description":"A short title."},"body":{"type":"string","description":"What to do and why, in Markdown, with everything the agent needs."},"start":{"type":"boolean","description":"Start a background agent on the task now, or once the tasks it is blocked by are merged. Defaults to false."},"blocked_by":{"type":"array","items":{"type":"integer","minimum":1},"description":"Optional ids of tasks whose work this one builds on: its agent starts only once they are all merged. Tasks merge into the default branch, so only a task starting from it can be blocked."},"related":{"type":"array","items":{"type":"integer","minimum":1},"description":"Optional ids of related tasks, shown with the task and to its agent. A related task holds nothing back."},"base_branch":{"type":"string","description":"Optional project branch to start from instead of the default branch. It must already be published to the project."},"agent_id":{"type":"string","description":"Optional agent id. Defaults to the built-in coding agent."},"model":{"type":"string","description":"Optional model id. Defaults to the model the user set for the agent, else the current model."},"effort":{"type":"string","description":"Optional thinking effort, such as low, medium or high."}},"required":["title","body"]}`),
+		},
+	},
+	{
+		Type: "function",
+		Function: domain.ToolFunction{
+			Name:        linkTasksTool,
+			Description: "Link two tasks on the board. blocked_by makes task_id wait for other_task_id: its agent starts only once the other is merged, so only a task that has not started, and starts from the default branch that tasks merge into, can be blocked. blocks is the same the other way round. related only points the two at each other. Two tasks have at most one link; only the user removes one.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"task_id":{"type":"integer","minimum":1},"kind":{"type":"string","enum":["blocked_by","blocks","related"]},"other_task_id":{"type":"integer","minimum":1}},"required":["task_id","kind","other_task_id"]}`),
 		},
 	},
 	{
 		Type: "function",
 		Function: domain.ToolFunction{
 			Name:        startTaskTool,
-			Description: "Start a background agent on a task that is to do, failed, or waiting for changes. Needs the user's approval.",
+			Description: "Start a background agent on a task that is to do, failed, or waiting for changes. A task blocked by tasks not merged yet starts once they are. Needs the user's approval.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"task_id":{"type":"integer","minimum":1},"message":{"type":"string","description":"Optional extra instructions for the agent."},"agent_id":{"type":"string"},"model":{"type":"string","description":"Optional model id. Defaults to the task's model, then the model the user set for the agent, then the current model."},"effort":{"type":"string"}},"required":["task_id"]}`),
 		},
 	},
@@ -117,6 +134,14 @@ var definitions = []domain.ToolDefinition{
 	{
 		Type: "function",
 		Function: domain.ToolFunction{
+			Name:        createMRTool,
+			Description: "Open a merge request to merge a branch published to the project into one of its protected branches. Needs the user's approval. Publish the branch first (git push devpad <branch>): the merge request takes the project's copy of the branch, not your workspace's. The branch of a task that is not merged or cancelled gets its merge request from devpad when its agent finishes, so it cannot be the source here.",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"source_branch":{"type":"string","description":"The published branch to merge."},"target_branch":{"type":"string","description":"The protected branch to merge it into. There is no default: name it, and ask the user when it is not clear which one they want."},"title":{"type":"string","description":"A short title."},"description":{"type":"string","description":"What the change does and why, in Markdown, for the user and reviewers."}},"required":["source_branch","target_branch","title"]}`),
+		},
+	},
+	{
+		Type: "function",
+		Function: domain.ToolFunction{
 			Name:        commentTool,
 			Description: "Comment on an open merge request, or reply to one of its comments, such as a review comment you addressed. The comment is shown as the assistant's. A reply sits with the comment it answers; use the comment ids from get_merge_request.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"merge_request_id":{"type":"integer","minimum":1},"reply_to":{"type":"integer","minimum":1,"description":"The id of the comment you are answering. Leave it out to comment on the whole change."},"body":{"type":"string","description":"The comment, in Markdown. Keep it short and factual."}},"required":["merge_request_id","body"]}`),
@@ -132,6 +157,9 @@ type Workspaces interface {
 // Projects is the project surface the tools need.
 type Projects interface {
 	Get(ctx context.Context, userID, projectID int64) (*project.Project, error)
+	Branches(ctx context.Context, userID, projectID int64) (*agent.RepoRefs, error)
+	ListSandboxes(ctx context.Context, userID, projectID int64) ([]*workspace.Workspace, error)
+	WorkspaceBranchStatus(ctx context.Context, userID, projectID int64, branch string) (*project.WorkspaceBranchStatus, error)
 }
 
 // AgentDefaults looks up the model and effort a user set for a built-in
@@ -146,6 +174,8 @@ type Tasks interface {
 	List(ctx context.Context, userID, projectID int64) ([]*task.Task, error)
 	Get(ctx context.Context, userID, projectID, taskID int64) (*task.Task, error)
 	Create(ctx context.Context, userID, projectID int64, in task.CreateInput) (*task.Task, error)
+	Links(ctx context.Context, userID, projectID int64) (map[int64]task.Links, error)
+	Link(ctx context.Context, userID, projectID, taskID int64, kind task.LinkKind, otherID int64) (*task.Task, error)
 	Start(ctx context.Context, userID, projectID, taskID int64, in task.StartInput) (*task.Task, error)
 	RequestChanges(ctx context.Context, userID, projectID, taskID int64, feedback string, start bool) (*task.Task, error)
 }
@@ -154,6 +184,7 @@ type Tasks interface {
 type MergeRequests interface {
 	List(ctx context.Context, userID, projectID int64) ([]*mergerequest.MergeRequest, error)
 	Get(ctx context.Context, userID, projectID, mrID int64) (*mergerequest.Detail, error)
+	AssistantCreate(ctx context.Context, userID, projectID int64, in mergerequest.CreateInput) (*mergerequest.MergeRequest, error)
 	AssistantComment(ctx context.Context, userID, projectID, mrID int64, in mergerequest.AgentCommentInput) (*mergerequest.Comment, error)
 }
 
@@ -235,8 +266,10 @@ You are the user's assistant in this workspace, not one of the project's backgro
 - The repo has a devpad remote. git fetch devpad refreshes the project's branches as devpad/<branch>, and git push devpad <branch> publishes a branch exactly as the IDE's Publish button does: never a protected branch, fast-forward only, and an open merge request for the branch moves to the new commit. Push only when the user asks you to publish. A plain git push goes to devpad too.
 - An origin remote, when there is one, is the project's upstream and read-only: git fetch origin fetches its latest branches as origin/<branch>, and pushing to it is refused. The project's protected branches reach the upstream only from the project panel, after a merge.
 - Background agents implement tasks from the project's board on their own branches. Use list_tasks, get_task, list_merge_requests and get_merge_request to see the board, and create_task to add work for them. Starting an agent (create_task with start, start_task, request_task_changes) asks the user first.
+- When work builds on another task's, make it blocked by that task (create_task's blocked_by, or link_tasks): its agent then starts only once that task is merged, from a branch that has its work. Tasks merge into the default branch, so only a task that starts from it can be blocked. Split a large change into tasks this way, rather than one task whose agent does it all.
+- create_merge_request opens a merge request from a published branch into a protected branch, and asks the user first. Open one only when the user asks, and name the target branch they want: if they haven't said which and the project has more than one protected branch, ask. The merge request takes the project's copy of the branch, so publish it first: asking you to open a merge request for a branch is asking you to publish it too, unless the user says otherwise. Publishing to it later moves the merge request to the new commit.
 - add_merge_request_comment comments on an open merge request or replies to one of its comments, for example to say how you addressed a review comment. Comments are shown as yours, not the user's.
-- Only the user opens, merges, closes or approves merge requests. You have no tools for those.`)
+- Only the user merges, closes or approves merge requests. You have no tools for those.`)
 	return b.String()
 }
 
@@ -255,31 +288,49 @@ func cleanBranch(name string) string {
 }
 
 type taskArgs struct {
-	TaskID     int64  `json:"task_id"`
-	Title      string `json:"title"`
-	Body       string `json:"body"`
-	Start      bool   `json:"start"`
-	BaseBranch string `json:"base_branch"`
-	Message    string `json:"message"`
-	Feedback   string `json:"feedback"`
-	AgentID    string `json:"agent_id"`
-	Model      string `json:"model"`
-	Effort     string `json:"effort"`
+	TaskID int64 `json:"task_id"`
+	// BlockedBy and Related are create_task's links.
+	BlockedBy []int64 `json:"blocked_by"`
+	Related   []int64 `json:"related"`
+	// Kind and OtherTaskID are link_tasks' link from TaskID.
+	Kind        string `json:"kind"`
+	OtherTaskID int64  `json:"other_task_id"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	Start       bool   `json:"start"`
+	BaseBranch  string `json:"base_branch"`
+	Message     string `json:"message"`
+	Feedback    string `json:"feedback"`
+	AgentID     string `json:"agent_id"`
+	Model       string `json:"model"`
+	Effort      string `json:"effort"`
 	// Status filters the list tools.
 	Status         string `json:"status"`
 	MergeRequestID int64  `json:"merge_request_id"`
 	// ReplyTo is the comment add_merge_request_comment answers; Body is
 	// its comment.
 	ReplyTo int64 `json:"reply_to"`
+	// The merge request create_merge_request opens, with Title.
+	SourceBranch string `json:"source_branch"`
+	TargetBranch string `json:"target_branch"`
+	Description  string `json:"description"`
 }
 
-// needsApproval reports whether a call starts an agent run, which costs
-// money and so waits for the user.
+// needsApproval reports whether a call waits for the user: one that starts
+// an agent run, which costs money, or opens a merge request, which puts a
+// change up for merging and can start a review agent.
 func needsApproval(tool string, args taskArgs) bool {
-	switch tool {
-	case createTaskTool:
+	if tool == createTaskTool {
 		return args.Start
-	case startTaskTool, requestTaskChangesTool:
+	}
+	return mayNeedApproval(tool)
+}
+
+// mayNeedApproval reports whether some calls of a tool wait for the user,
+// before its arguments are read.
+func mayNeedApproval(tool string) bool {
+	switch tool {
+	case createTaskTool, startTaskTool, requestTaskChangesTool, createMRTool:
 		return true
 	default:
 		return false
@@ -287,7 +338,7 @@ func needsApproval(tool string, args taskArgs) bool {
 }
 
 func (p *Provider) ApprovalFor(ctx context.Context, req aitools.ExecutionRequest) (aitools.Approval, bool, error) {
-	if req.ToolName != createTaskTool && req.ToolName != startTaskTool && req.ToolName != requestTaskChangesTool {
+	if !mayNeedApproval(req.ToolName) {
 		return aitools.Approval{}, false, nil
 	}
 	// Outside a project workspace the call is refused without asking, so an
@@ -321,9 +372,14 @@ func (p *Provider) ApprovalFor(ctx context.Context, req aitools.ExecutionRequest
 			return aitools.Approval{}, false, err
 		}
 		details = append(details, agentDetails(args.AgentID, model, effort)...)
+		summary := "Create a task on the board and start a background agent on it, in its own sandbox."
+		if waitsFor := p.unmergedTasks(ctx, req, proj, args.BlockedBy); len(waitsFor) > 0 {
+			details = append(details, domain.ApprovalDetail{Label: "Waits for", Value: strings.Join(waitsFor, "\n")})
+			summary = "Create a task on the board, and start a background agent on it in its own sandbox once the tasks it waits for are merged."
+		}
 		return aitools.Approval{
 			Title:   "Start a background agent",
-			Summary: "Create a task on the board and start a background agent on it, in its own sandbox.",
+			Summary: summary,
 			Details: details,
 		}, true, nil
 
@@ -349,11 +405,53 @@ func (p *Provider) ApprovalFor(ctx context.Context, req aitools.ExecutionRequest
 			return aitools.Approval{}, false, err
 		}
 		details = append(details, agentDetails(agentID, model, effort)...)
+		summary := fmt.Sprintf("Start a background agent on task #%d, in its own sandbox.", t.ID)
+		if t.Status == task.StatusTodo {
+			if links, err := p.tasks.Links(ctx, req.UserID, proj.ID); err == nil && links[t.ID].Blocked {
+				details = append(details, domain.ApprovalDetail{Label: "Waits for", Value: strings.Join(p.unmergedTasks(ctx, req, proj, links[t.ID].BlockedBy), "\n")})
+				summary = fmt.Sprintf("Start a background agent on task #%d, in its own sandbox, once the tasks it waits for are merged.", t.ID)
+			}
+		}
 		return aitools.Approval{
 			Title:   "Start a background agent",
-			Summary: fmt.Sprintf("Start a background agent on task #%d, in its own sandbox.", t.ID),
+			Summary: summary,
 			Details: details,
 		}, true, nil
+
+	case createMRTool:
+		in, refusal, err := p.mergeRequestInput(ctx, req, proj, args)
+		if err != nil {
+			return aitools.Approval{}, false, err
+		}
+		if refusal != "" {
+			// ExecuteTool reports why the call cannot run.
+			return aitools.Approval{}, false, nil
+		}
+		target := in.TargetBranch
+		if target == proj.DefaultBranch {
+			target += " (the default branch)"
+		}
+		details := []domain.ApprovalDetail{
+			{Label: "Merge", Value: in.SourceBranch},
+			{Label: "Into", Value: target},
+			textDetail("Title", in.Title),
+		}
+		if strings.TrimSpace(in.Description) != "" {
+			details = append(details, textDetail("Description", in.Description))
+		}
+		// The merge request takes the project's copy of the branch, so the
+		// user should know what it leaves out before approving.
+		if ahead := p.unpublishedCommits(ctx, req, proj, in.SourceBranch); ahead > 0 {
+			details = append(details, domain.ApprovalDetail{Label: "Left out", Value: unpublishedLabel(ahead)})
+		}
+		summary := "Open a merge request in this project."
+		review := "Off for this project"
+		if proj.AutoReview {
+			summary += " The project reviews new merge requests automatically, so a review agent starts on it."
+			review = "Starts on the new merge request"
+		}
+		details = append(details, domain.ApprovalDetail{Label: "Automatic review", Value: review})
+		return aitools.Approval{Title: "Open a merge request", Summary: summary, Details: details}, true, nil
 
 	default:
 		t, err := p.tasks.Get(ctx, req.UserID, proj.ID, args.TaskID)
@@ -374,6 +472,30 @@ func (p *Provider) ApprovalFor(ctx context.Context, req aitools.ExecutionRequest
 			Details: details,
 		}, true, nil
 	}
+}
+
+// unmergedTasks names those of the given tasks that are not merged, as the
+// approval of a start they hold back lists them.
+func (p *Provider) unmergedTasks(ctx context.Context, req aitools.ExecutionRequest, proj *project.Project, ids []int64) []string {
+	var out []string
+	for _, id := range ids {
+		t, err := p.tasks.Get(ctx, req.UserID, proj.ID, id)
+		if err != nil {
+			// The call itself is refused for a task not in the project.
+			continue
+		}
+		if t.Status != task.StatusMerged {
+			out = append(out, fmt.Sprintf("#%d %s", t.ID, clip(t.Title, maxSummaryBytes)))
+		}
+	}
+	return out
+}
+
+func unpublishedLabel(ahead int) string {
+	if ahead == 1 {
+		return "1 commit in your workspace that isn't published"
+	}
+	return fmt.Sprintf("%d commits in your workspace that aren't published", ahead)
 }
 
 // textDetail is model-written text, shown in full and set apart.
@@ -441,12 +563,16 @@ func (p *Provider) ExecuteTool(ctx context.Context, req aitools.ExecutionRequest
 		return p.getTask(ctx, req, proj, args.TaskID), true
 	case createTaskTool:
 		return p.createTask(ctx, req, proj, args), true
+	case linkTasksTool:
+		return p.linkTasks(ctx, req, proj, args), true
 	case startTaskTool:
 		return p.startTask(ctx, req, proj, args), true
 	case requestTaskChangesTool:
 		return p.requestChanges(ctx, req, proj, args), true
 	case listMergeRequestsTool:
 		return p.listMergeRequests(ctx, req, proj, args.Status), true
+	case createMRTool:
+		return p.createMergeRequest(ctx, req, proj, args), true
 	case commentTool:
 		return p.comment(ctx, req, proj, args), true
 	default:
@@ -468,14 +594,41 @@ type taskSummary struct {
 	BaseBranch   string      `json:"baseBranch,omitempty"`
 	Error        string      `json:"error,omitempty"`
 	MergeRequest *mrRef      `json:"mergeRequest,omitempty"`
+	taskLinks
 }
 
-func summarizeTask(t *task.Task, mr *mergerequest.MergeRequest) taskSummary {
-	s := taskSummary{ID: t.ID, Title: t.Title, Status: t.Status, Branch: t.Branch, BaseBranch: t.BaseBranch, Error: clip(t.Error, maxSummaryBytes)}
+// taskLinks are a task's links as the tools show them.
+type taskLinks struct {
+	BlockedBy []int64 `json:"blockedBy,omitempty"`
+	Blocks    []int64 `json:"blocks,omitempty"`
+	Related   []int64 `json:"related,omitempty"`
+	// Blocked says that a task it is blocked by is not merged yet, and
+	// StartsWhenUnblocked that its agent starts once none is.
+	Blocked             bool `json:"blocked,omitempty"`
+	StartsWhenUnblocked bool `json:"startsWhenUnblocked,omitempty"`
+}
+
+func linksOf(t *task.Task, l task.Links) taskLinks {
+	return taskLinks{BlockedBy: l.BlockedBy, Blocks: l.Blocks, Related: l.Related, Blocked: l.Blocked, StartsWhenUnblocked: t.StartWhenUnblocked}
+}
+
+func summarizeTask(t *task.Task, mr *mergerequest.MergeRequest, links task.Links) taskSummary {
+	s := taskSummary{ID: t.ID, Title: t.Title, Status: t.Status, Branch: t.Branch, BaseBranch: t.BaseBranch, Error: clip(t.Error, maxSummaryBytes), taskLinks: linksOf(t, links)}
 	if mr != nil {
 		s.MergeRequest = &mrRef{ID: mr.ID, Status: mr.Status}
 	}
 	return s
+}
+
+// links are the project's task links, or none when they cannot be read:
+// they only add to what the tools show.
+func (p *Provider) links(ctx context.Context, req aitools.ExecutionRequest, proj *project.Project) map[int64]task.Links {
+	links, err := p.tasks.Links(ctx, req.UserID, proj.ID)
+	if err != nil {
+		log.Printf("project tools: reading task links of project %d: %v", proj.ID, err)
+		return nil
+	}
+	return links
 }
 
 // mergeRequestsByTask maps each task to its newest merge request, open ones
@@ -507,6 +660,7 @@ func (p *Provider) listTasks(ctx context.Context, req aitools.ExecutionRequest, 
 		return toolError(req.ToolName, "listing tasks: %v", err)
 	}
 	byTask := p.mergeRequestsByTask(ctx, req.UserID, proj.ID)
+	links := p.links(ctx, req, proj)
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID > tasks[j].ID })
 	items := make([]taskSummary, 0)
 	total := 0
@@ -524,7 +678,7 @@ func (p *Provider) listTasks(ctx context.Context, req aitools.ExecutionRequest, 
 		}
 		total++
 		if len(items) < maxListedItems {
-			items = append(items, summarizeTask(t, byTask[t.ID]))
+			items = append(items, summarizeTask(t, byTask[t.ID], links[t.ID]))
 		}
 	}
 	return toolResult(req.ToolName, map[string]any{"status": status, "count": total, "tasks": items})
@@ -535,10 +689,10 @@ func (p *Provider) getTask(ctx context.Context, req aitools.ExecutionRequest, pr
 	if err != nil {
 		return taskError(req.ToolName, taskID, err)
 	}
-	return toolResult(req.ToolName, map[string]any{"task": taskDetail(t, p.mergeRequestsByTask(ctx, req.UserID, proj.ID)[t.ID])})
+	return toolResult(req.ToolName, map[string]any{"task": taskDetail(t, p.mergeRequestsByTask(ctx, req.UserID, proj.ID)[t.ID], p.links(ctx, req, proj)[t.ID])})
 }
 
-func taskDetail(t *task.Task, mr *mergerequest.MergeRequest) map[string]any {
+func taskDetail(t *task.Task, mr *mergerequest.MergeRequest, links task.Links) map[string]any {
 	detail := map[string]any{
 		"id":        t.ID,
 		"title":     t.Title,
@@ -558,11 +712,26 @@ func taskDetail(t *task.Task, mr *mergerequest.MergeRequest) map[string]any {
 	if t.Error != "" {
 		detail["error"] = clip(t.Error, maxTaskBodyBytes)
 	}
-	if t.PendingMessage != "" {
+	// Feedback quoting a pipeline's job output, which the code under test
+	// wrote, is the task's agent's alone: the assistant gets devpad's own
+	// summary of the failure instead.
+	switch {
+	case t.PendingPipeline != "":
+		detail["pendingPipelineFailure"] = map[string]any{
+			"summary": clip(t.PendingPipeline, maxTaskBodyBytes),
+			"note":    "The pipeline failed; its jobs' output goes to the task's agent and shows on the pipeline page, not here.",
+		}
+	case t.PendingMessage != "":
 		detail["pendingFeedback"] = clip(t.PendingMessage, maxTaskBodyBytes)
+	}
+	if r := t.PipelineRounds; r.Count > 0 || r.Held != task.HoldNone {
+		detail["pipelineRounds"] = map[string]any{"count": r.Count, "limit": r.Limit(), "waitingForUser": string(r.Held)}
 	}
 	if mr != nil {
 		detail["mergeRequest"] = mrRef{ID: mr.ID, Title: mr.Title, Status: mr.Status}
+	}
+	if l := linksOf(t, links); l.BlockedBy != nil || l.Blocks != nil || l.Related != nil {
+		detail["links"] = l
 	}
 	return detail
 }
@@ -582,6 +751,8 @@ func (p *Provider) createTask(ctx context.Context, req aitools.ExecutionRequest,
 		Body:       args.Body,
 		Start:      args.Start,
 		BaseBranch: args.BaseBranch,
+		BlockedBy:  args.BlockedBy,
+		Related:    args.Related,
 		AgentSettings: task.AgentSettings{
 			AgentID: strings.TrimSpace(args.AgentID),
 			Model:   strings.TrimSpace(args.Model),
@@ -600,10 +771,39 @@ func (p *Provider) createTask(ctx context.Context, req aitools.ExecutionRequest,
 		return toolError(req.ToolName, "creating the task: %v", err)
 	}
 	message := fmt.Sprintf("Created task #%d.", t.ID)
-	if t.Status == task.StatusQueued {
+	switch {
+	case t.Status == task.StatusQueued:
 		message = fmt.Sprintf("Created task #%d and queued an agent on it. It works in its own sandbox and opens a merge request when done.", t.ID)
+	case t.StartWhenUnblocked:
+		message = fmt.Sprintf("Created task #%d. Its agent starts once the tasks it is blocked by are merged.", t.ID)
 	}
-	return toolResult(req.ToolName, map[string]any{"message": message, "task": summarizeTask(t, nil)})
+	return toolResult(req.ToolName, map[string]any{"message": message, "task": summarizeTask(t, nil, p.links(ctx, req, proj)[t.ID])})
+}
+
+func (p *Provider) linkTasks(ctx context.Context, req aitools.ExecutionRequest, proj *project.Project, args taskArgs) domain.ToolResultPart {
+	kind := task.LinkKind(args.Kind)
+	switch kind {
+	case task.LinkBlockedBy, task.LinkBlocks, task.LinkRelated:
+	default:
+		return toolError(req.ToolName, "kind must be blocked_by, blocks or related")
+	}
+	t, err := p.tasks.Link(ctx, req.UserID, proj.ID, args.TaskID, kind, args.OtherTaskID)
+	if err != nil {
+		if errors.Is(err, task.ErrAlreadyLinked) {
+			return toolError(req.ToolName, "tasks #%d and #%d are already linked; only the user can remove a link", args.TaskID, args.OtherTaskID)
+		}
+		return taskError(req.ToolName, args.TaskID, err)
+	}
+	var message string
+	switch kind {
+	case task.LinkBlockedBy:
+		message = fmt.Sprintf("Task #%d now waits for task #%d to be merged.", args.TaskID, args.OtherTaskID)
+	case task.LinkBlocks:
+		message = fmt.Sprintf("Task #%d now waits for task #%d to be merged.", args.OtherTaskID, args.TaskID)
+	default:
+		message = fmt.Sprintf("Tasks #%d and #%d are now related.", args.TaskID, args.OtherTaskID)
+	}
+	return toolResult(req.ToolName, map[string]any{"message": message, "task": summarizeTask(t, nil, p.links(ctx, req, proj)[t.ID])})
 }
 
 func (p *Provider) startTask(ctx context.Context, req aitools.ExecutionRequest, proj *project.Project, args taskArgs) domain.ToolResultPart {
@@ -626,9 +826,13 @@ func (p *Provider) startTask(ctx context.Context, req aitools.ExecutionRequest, 
 	if err != nil {
 		return taskError(req.ToolName, args.TaskID, err)
 	}
+	message := fmt.Sprintf("Queued an agent on task #%d.", t.ID)
+	if t.StartWhenUnblocked {
+		message = fmt.Sprintf("Task #%d is blocked by tasks not merged yet. Its agent starts once they are.", t.ID)
+	}
 	return toolResult(req.ToolName, map[string]any{
-		"message": fmt.Sprintf("Queued an agent on task #%d.", t.ID),
-		"task":    summarizeTask(t, nil),
+		"message": message,
+		"task":    summarizeTask(t, nil, p.links(ctx, req, proj)[t.ID]),
 	})
 }
 
@@ -652,7 +856,7 @@ func (p *Provider) requestChanges(ctx context.Context, req aitools.ExecutionRequ
 	}
 	return toolResult(req.ToolName, map[string]any{
 		"message": message,
-		"task":    summarizeTask(t, nil),
+		"task":    summarizeTask(t, nil, p.links(ctx, req, proj)[t.ID]),
 	})
 }
 
@@ -765,6 +969,135 @@ func (p *Provider) getMergeRequest(ctx context.Context, req aitools.ExecutionReq
 		result["olderCommentsLeftOut"] = omitted
 	}
 	return toolResult(req.ToolName, result)
+}
+
+// mergeRequestInput checks a create_merge_request call and returns the
+// merge request it would open, or why it is refused. ApprovalFor and
+// ExecuteTool both use it, so a call that would be refused shows no
+// approval card, short of the branches changing in between, which
+// mergerequest.Create checks again under its own lock. An error means it
+// could not tell.
+//
+// The target must be named, never left to the default branch, so the user
+// sees the assistant's choice on the approval card. The source must be
+// published and not already proposed. A branch an agent's sandbox owns, or
+// an unfinished task works on, is refused: devpad opens a task's merge
+// request itself, linked to the task so reviews can send changes to its
+// agent.
+func (p *Provider) mergeRequestInput(ctx context.Context, req aitools.ExecutionRequest, proj *project.Project, args taskArgs) (mergerequest.CreateInput, string, error) {
+	in := mergerequest.CreateInput{
+		Title:        strings.TrimSpace(args.Title),
+		Description:  args.Description,
+		SourceBranch: strings.TrimSpace(args.SourceBranch),
+		TargetBranch: strings.TrimSpace(args.TargetBranch),
+	}
+	protected := codeList(proj.Protected())
+	switch {
+	case in.Title == "":
+		return in, "title is required", nil
+	case in.TargetBranch == "":
+		return in, "target_branch is required: name the protected branch to merge into, one of " + protected, nil
+	case !proj.IsProtected(in.TargetBranch):
+		return in, fmt.Sprintf("target_branch must be one of the project's protected branches: %s", protected), nil
+	case in.SourceBranch == "":
+		return in, "source_branch is required", nil
+	case cleanBranch(in.SourceBranch) == "":
+		return in, "source_branch is not a valid branch name", nil
+	case in.SourceBranch == in.TargetBranch:
+		return in, "source_branch must be a branch other than target_branch", nil
+	}
+
+	sandboxes, err := p.projects.ListSandboxes(ctx, req.UserID, proj.ID)
+	if err != nil {
+		return in, "", fmt.Errorf("listing the project's sandboxes: %w", err)
+	}
+	for _, sb := range sandboxes {
+		if sb.IsSandbox() && sb.Branch == in.SourceBranch {
+			return in, fmt.Sprintf("%s belongs to an agent's sandbox, so it cannot be the source of a merge request opened here", in.SourceBranch), nil
+		}
+	}
+	tasks, err := p.tasks.List(ctx, req.UserID, proj.ID)
+	if err != nil {
+		return in, "", fmt.Errorf("listing the project's tasks: %w", err)
+	}
+	for _, t := range tasks {
+		if t.Branch == in.SourceBranch && !t.Status.Closed() {
+			return in, fmt.Sprintf("%s is task #%d's branch, and devpad opens its merge request when the agent finishes; use request_task_changes to send it more work", in.SourceBranch, t.ID), nil
+		}
+	}
+
+	mrs, err := p.mrs.List(ctx, req.UserID, proj.ID)
+	if err != nil {
+		return in, "", fmt.Errorf("listing the project's merge requests: %w", err)
+	}
+	for _, mr := range mrs {
+		if mr.SourceBranch == in.SourceBranch && mr.Status == mergerequest.StatusOpen {
+			return in, fmt.Sprintf("%s already has an open merge request, !%d; publishing new commits to the branch moves it to them", in.SourceBranch, mr.ID), nil
+		}
+	}
+	refs, err := p.projects.Branches(ctx, req.UserID, proj.ID)
+	if errors.Is(err, project.ErrNotReady) {
+		return in, err.Error(), nil
+	}
+	if err != nil {
+		return in, "", fmt.Errorf("listing the project's branches: %w", err)
+	}
+	if !slices.ContainsFunc(refs.Branches, func(b agent.RepoRef) bool { return b.Name == in.SourceBranch }) {
+		return in, fmt.Sprintf("%s is not published to the project: publish it with git push devpad %s first", in.SourceBranch, in.SourceBranch), nil
+	}
+	return in, "", nil
+}
+
+func (p *Provider) createMergeRequest(ctx context.Context, req aitools.ExecutionRequest, proj *project.Project, args taskArgs) domain.ToolResultPart {
+	in, refusal, err := p.mergeRequestInput(ctx, req, proj, args)
+	if err != nil {
+		return toolError(req.ToolName, "checking the branches: %v", err)
+	}
+	if refusal != "" {
+		return toolError(req.ToolName, "%s", refusal)
+	}
+	if !req.Approved {
+		return toolError(req.ToolName, "opening a merge request needs the user's approval, which it did not get")
+	}
+	mr, err := p.mrs.AssistantCreate(ctx, req.UserID, proj.ID, in)
+	switch {
+	case errors.Is(err, mergerequest.ErrInvalidInput), errors.Is(err, mergerequest.ErrInvalidState), errors.Is(err, project.ErrNotReady):
+		return toolError(req.ToolName, "%v", err)
+	case err != nil:
+		return toolError(req.ToolName, "opening the merge request: %v", err)
+	}
+
+	message := fmt.Sprintf("Opened merge request !%d to merge %s into %s.", mr.ID, mr.SourceBranch, mr.TargetBranch)
+	if proj.AutoReview {
+		message += " The project reviews new merge requests automatically, so a review agent is starting on it."
+	}
+	result := map[string]any{"message": message, "mergeRequest": summarizeMR(mr)}
+	if ahead := p.unpublishedCommits(ctx, req, proj, mr.SourceBranch); ahead > 0 {
+		result["unpublishedCommits"] = ahead
+		unpublished := fmt.Sprintf(" Your workspace has %d commit(s) on %s that the project does not, so they are not in it", ahead, mr.SourceBranch)
+		if proj.IsProtected(mr.SourceBranch) {
+			// A protected branch is never published: its commits arrive
+			// only through merge requests.
+			unpublished += fmt.Sprintf(". %s is protected, so they can reach it only through a merge request of their own.", mr.SourceBranch)
+		} else {
+			unpublished += fmt.Sprintf(": publishing them with git push devpad %s adds them.", mr.SourceBranch)
+		}
+		result["message"] = message + unpublished
+	}
+	return toolResult(req.ToolName, result)
+}
+
+// unpublishedCommits counts the workspace's commits on branch that the
+// project's copy lacks, and so a merge request from it would leave out. The
+// count is only a hint, so failing to make it counts none.
+func (p *Provider) unpublishedCommits(ctx context.Context, req aitools.ExecutionRequest, proj *project.Project, branch string) int {
+	statusCtx, cancel := context.WithTimeout(ctx, branchStatusTimeout)
+	defer cancel()
+	status, err := p.projects.WorkspaceBranchStatus(statusCtx, req.UserID, proj.ID, branch)
+	if err != nil || status == nil {
+		return 0
+	}
+	return status.Ahead
 }
 
 func (p *Provider) comment(ctx context.Context, req aitools.ExecutionRequest, proj *project.Project, args taskArgs) domain.ToolResultPart {

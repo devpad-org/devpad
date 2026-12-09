@@ -24,6 +24,11 @@ const maxHandoffBytes = 32 * 1024
 func HandoffTranscript(turns []domain.Turn, budget int) string {
 	var entries []handoffEntry
 	for _, turn := range turns {
+		// What devpad told the conversation's model was about that run, and
+		// never the user's words.
+		if turn.Notice {
+			continue
+		}
 		var label string
 		switch turn.Role {
 		case domain.RoleUser:

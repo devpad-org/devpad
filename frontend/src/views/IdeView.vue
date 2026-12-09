@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MrIcon from '@/components/project/MrIcon.vue'
 import { computed, nextTick, provide, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import { workspaceApi, type Workspace } from '@/api/workspaces'
@@ -7,7 +8,8 @@ import type { Task } from '@/api/tasks'
 import FileExplorer from '@/components/ide/FileExplorer.vue'
 import EditorPanel from '@/components/ide/EditorPanel.vue'
 import GitGraphPanel from '@/components/ide/GitGraphPanel.vue'
-import TerminalPanel from '@/components/ide/TerminalPanel.vue'
+import IdeBottomPanel, { type BottomTab } from '@/components/ide/IdeBottomPanel.vue'
+import RunControl from '@/components/ide/RunControl.vue'
 import AiAgentPanel from '@/components/ide/AiAgentPanel.vue'
 import AiAgentsPanel from '@/components/ide/AiAgentsPanel.vue'
 import AiAgentRunsPanel from '@/components/ide/AiAgentRunsPanel.vue'
@@ -19,19 +21,22 @@ import WorkspaceProcessesPanel from '@/components/ide/WorkspaceProcessesPanel.vu
 import ServiceCatalogPanel from '@/components/ide/ServiceCatalogPanel.vue'
 import WorkspaceServicesPanel from '@/components/ide/WorkspaceServicesPanel.vue'
 import WorkspaceGate, { type WorkspaceGateState } from '@/components/ide/WorkspaceGate.vue'
-import GitPushToasts from '@/components/project/GitPushToasts.vue'
 import ProjectAgentsPanel from '@/components/project/ProjectAgentsPanel.vue'
 import ProjectInboxPanel from '@/components/project/ProjectInboxPanel.vue'
 import InboxPopover from '@/components/inbox/InboxPopover.vue'
 import ProjectMergeRequestTable from '@/components/project/ProjectMergeRequestTable.vue'
+import PipelinesSurface from '@/components/pipeline/PipelinesSurface.vue'
 import ProjectOverview from '@/components/project/ProjectOverview.vue'
 import ProjectTaskTable from '@/components/project/ProjectTaskTable.vue'
 import TaskModal from '@/components/project/TaskModal.vue'
 import MergeRequestModal from '@/components/mergerequest/MergeRequestModal.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
-import { confirmDiscardKey, ideShellKey, type BranchChange } from '@/components/ide/ideShell'
+import GitSshHostKeyModal from '@/components/ide/GitSshHostKeyModal.vue'
+import { confirmDiscardKey, ideShellKey } from '@/components/ide/ideShell'
 import { useServiceStore } from '@/stores/services'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { useRunStore } from '@/stores/runs'
 import { useAttentionStore } from '@/stores/attention'
 import { useResizable } from '@/composables/useResizable'
 import { useIsMobile } from '@/composables/useMediaQuery'
@@ -45,6 +50,8 @@ const route = useRoute()
 const router = useRouter()
 const serviceStore = useServiceStore()
 const projectStore = useActiveProjectStore()
+const git = useWorkspaceGitStore()
+const runs = useRunStore()
 const attention = useAttentionStore()
 
 // The shell runs in one of two modes. At /projects/:id it is the project's
@@ -59,8 +66,6 @@ const loading = ref(true)
 const error = ref<string | null>(null)
 const workspaceAction = ref<'' | 'creating' | 'starting' | 'stopping' | 'restarting'>('')
 const workspaceError = ref('')
-// Bumped when the workspace's branch moves, to reload the git panels.
-const gitRevision = ref(0)
 let workspacePollTimer: ReturnType<typeof setInterval> | null = null
 
 // Workspace panels need a running container. Outside project mode the
@@ -87,6 +92,20 @@ const workspaceStatusLabel = computed(() => workspace.value?.status ?? 'none')
 
 const activeFile = ref<string | null>(null)
 const terminalMinimized = ref(false)
+// Which of the bottom panel's tabs shows: the terminal or the Run panel.
+const bottomTab = ref<BottomTab>('terminal')
+
+// Shows a tab of the bottom panel, expanding it if it was minimized.
+function showBottomTab(tab: BottomTab) {
+  bottomTab.value = tab
+  terminalMinimized.value = false
+}
+
+// Starting a run shows its output.
+watch(() => runs.revealSeq, () => {
+  if (isMobile.value && isProjectActivity.value) activeActivity.value = 'explorer'
+  showBottomTab('run')
+})
 const editorPanel = ref<InstanceType<typeof EditorPanel> | null>(null)
 // The merge request modal holds a review draft that closing it would lose.
 const mergeRequestDirty = ref(false)
@@ -116,8 +135,8 @@ type GitDiffRequest =
 type ActivityTab = 'ai' | 'explorer' | 'git' | 'info' | 'services' | ProjectActivity
 // The inbox is a phone-only activity; on wider screens the title bar's inbox
 // button covers it.
-type ProjectActivity = 'inbox' | 'tasks' | 'merge-requests' | 'agents' | 'project'
-const PROJECT_ACTIVITIES: ActivityTab[] = ['inbox', 'tasks', 'merge-requests', 'agents', 'project']
+type ProjectActivity = 'inbox' | 'tasks' | 'merge-requests' | 'pipelines' | 'agents' | 'project'
+const PROJECT_ACTIVITIES: ActivityTab[] = ['inbox', 'tasks', 'merge-requests', 'pipelines', 'agents', 'project']
 const activeActivity = ref<ActivityTab>('ai')
 const serviceCount = computed(() => serviceStore.services.length)
 const isProjectActivity = computed(() => PROJECT_ACTIVITIES.includes(activeActivity.value))
@@ -136,14 +155,30 @@ const mobileProject = computed(() => isMobile.value && isProjectMode.value)
 // too; on a phone's project they are its lists instead.
 const taskSurfaceVisible = computed(() => activeActivity.value === 'tasks' && !mobileProject.value)
 const mergeRequestSurfaceVisible = computed(() => activeActivity.value === 'merge-requests' && !mobileProject.value)
+const pipelineSurfaceVisible = computed(() => activeActivity.value === 'pipelines' && !mobileProject.value)
 const projectSurfaceVisible = computed(() => activeActivity.value === 'project' && !mobileProject.value)
 const tableSurfaceVisible = computed(
-  () => taskSurfaceVisible.value || mergeRequestSurfaceVisible.value || projectSurfaceVisible.value,
+  () => taskSurfaceVisible.value || mergeRequestSurfaceVisible.value || pipelineSurfaceVisible.value || projectSurfaceVisible.value,
 )
 // The editor sits behind the explorer and the other project panels.
 const editorSurfaceVisible = computed(
   () => activeActivity.value === 'explorer' || (isProjectActivity.value && !tableSurfaceVisible.value),
 )
+// The workspace's own pages need its container: until it runs, each of them
+// is the gate alone, without its side panel. The project's pages work
+// without it, but the editor behind them shows the gate too.
+const workspaceGated = computed(() => !workspaceLive.value && !isProjectActivity.value)
+const surfaceGated = computed(() => workspaceGated.value || (!workspaceLive.value && editorSurfaceVisible.value))
+// What each page needs the workspace for, finishing the gate's "Start it to …".
+const GATE_PURPOSES: Partial<Record<ActivityTab, string>> = {
+  ai: 'chat with your assistant',
+  explorer: 'browse and edit its files',
+  git: 'see its changes, commit and publish',
+  info: 'see its processes and resource usage',
+  services: 'use its database services',
+  agents: "check out an agent's branch",
+}
+const gatePurpose = computed(() => GATE_PURPOSES[activeActivity.value] ?? 'work on the code')
 const mobileMoreOpen = ref(false)
 // The bottom tabs; everything else lives under More.
 const MOBILE_TABS: ActivityTab[] = ['inbox', 'tasks', 'merge-requests', 'agents', 'ai']
@@ -156,6 +191,7 @@ const MOBILE_LIST_NAMES: Partial<Record<ActivityTab, string>> = {
   inbox: 'inbox',
   tasks: 'tasks',
   'merge-requests': 'merge requests',
+  pipelines: 'pipelines',
   agents: 'agents',
   project: 'project',
   explorer: 'files',
@@ -163,8 +199,11 @@ const MOBILE_LIST_NAMES: Partial<Record<ActivityTab, string>> = {
   services: 'services',
   info: 'workspace info',
 }
+// A gated page has no list to go back to.
 const mobileBackList = computed(() =>
-  mobileProject.value && !mobileSidebarOpen.value ? MOBILE_LIST_NAMES[activeActivity.value] ?? null : null,
+  mobileProject.value && !mobileSidebarOpen.value && !workspaceGated.value
+    ? MOBILE_LIST_NAMES[activeActivity.value] ?? null
+    : null,
 )
 
 watch(isMobile, (mobile) => {
@@ -196,6 +235,15 @@ const projectAttention = computed(() => {
   if (workspace.value) ids.add(workspace.value.id)
   return attention.items.filter((item) => ids.has(item.run.workspaceId))
 })
+
+// A pipeline to show on the Pipelines surface, asked for from elsewhere in
+// the IDE, such as beside a commit; seq tells one ask from the next.
+const pipelineFocus = ref<{ id: number; seq: number } | null>(null)
+
+function openPipeline(id: number) {
+  pipelineFocus.value = { id, seq: (pipelineFocus.value?.seq ?? 0) + 1 }
+  selectActivity('pipelines')
+}
 
 function selectActivity(tab: ActivityTab) {
   if (!isMobile.value) {
@@ -266,7 +314,7 @@ function moreTerminal() {
   // The terminal sits under the editor, so it needs a surface that isn't a
   // full-screen list.
   if (isProjectActivity.value) activeActivity.value = 'explorer'
-  terminalMinimized.value = false
+  showBottomTab('terminal')
 }
 
 function morePreview() {
@@ -315,7 +363,9 @@ function handleGlobalKeydown(e: KeyboardEvent) {
     editorPanel.value?.saveAllFiles()
   } else if (ctrl && !e.shiftKey && !e.altKey && e.key === '`') {
     e.preventDefault()
-    terminalMinimized.value = !terminalMinimized.value
+    // Shows the terminal, or minimizes the panel when it already shows.
+    if (!terminalMinimized.value && bottomTab.value === 'terminal') terminalMinimized.value = true
+    else showBottomTab('terminal')
   }
 }
 
@@ -419,7 +469,6 @@ function resetShell() {
   setWorkspace(null)
   workspaceAction.value = ''
   workspaceError.value = ''
-  gitRevision.value = 0
   activeActivity.value = 'ai'
   activeFile.value = null
   selectedGitCommit.value = null
@@ -427,6 +476,8 @@ function resetShell() {
   focusedAgentRunId.value = null
   defaultAgentError.value = null
   mergeRequestDirty.value = false
+  // A question about its files goes with it.
+  answerDiscard(false)
   closeMobilePanels()
   detailPushed = false
   taskPushed = false
@@ -496,7 +547,12 @@ async function changeWorkspace(action: keyof typeof workspaceLifecycle) {
   workspaceError.value = ''
   try {
     const ws = (await workspaceLifecycle[action].call(workspace.value.id)).workspace
-    if (seq === loadSeq) setWorkspace(ws)
+    if (seq === loadSeq) {
+      setWorkspace(ws)
+      // A restart keeps the workspace running, so the run store stays
+      // bound to it and is told instead.
+      if (action === 'restarting') runs.restarted()
+    }
   } catch (e) {
     if (seq === loadSeq) workspaceError.value = e instanceof Error ? e.message : workspaceLifecycle[action].failure
   } finally {
@@ -717,18 +773,19 @@ function taskDeleted(id: number) {
   void projectStore.refresh()
 }
 
-// A checkout moves HEAD to other files: the git panels start over and open
-// files reload from the new branch. A commit or a new branch moves HEAD
-// without touching the files, so only the git panels start over. Publish
-// and sync move only refs, which the panels pick up on their own refresh.
-function branchChanged(kind: BranchChange) {
-  if (kind === 'publish' || kind === 'sync') return
-  gitRevision.value++
-  if (kind === 'checkout') void editorPanel.value?.reloadFiles()
-}
+// The git and run stores work for the workspace while it runs. The git
+// store says when a git action rewrote files on disk, so open files reload
+// from them.
+watch(() => (workspaceLive.value ? workspace.value?.id ?? 0 : 0), (id) => {
+  git.bind(id)
+  runs.bind(id)
+}, { immediate: true })
+watch(() => git.rewrite, (rewrite) => {
+  if (rewrite) void editorPanel.value?.reloadFiles(rewrite)
+})
 
+// A task's or an agent's branch was checked out, through the git store.
 function checkedOut() {
-  branchChanged('checkout')
   openGitPanel()
 }
 
@@ -751,10 +808,14 @@ function askConfirm(prompt: DiscardPrompt): Promise<boolean> {
 
 const UNSAVED_FILES = { title: 'Discard unsaved changes?', confirmLabel: 'Discard changes' }
 
-// Reloading files after a checkout loses only unsaved editor changes.
-function confirmDiscard(message: string): Promise<boolean> {
-  if (!editorPanel.value?.hasDirtyFiles) return Promise.resolve(true)
-  return askConfirm({ ...UNSAVED_FILES, message })
+// Reloading files after a checkout loses only unsaved editor changes. The
+// IDE may have moved to another workspace by the time the user answers,
+// which the action must not run in.
+async function confirmDiscard(message: string): Promise<boolean> {
+  if (!editorPanel.value?.hasDirtyFiles) return true
+  const asked = git.workspaceId
+  const ok = await askConfirm({ ...UNSAVED_FILES, message })
+  return ok && git.workspaceId === asked
 }
 
 // Leaving the shell also loses a review draft in the merge request modal.
@@ -849,6 +910,8 @@ onUnmounted(() => {
   answerDiscard(false)
   stopWorkspacePolling()
   projectStore.close()
+  git.bind(0)
+  runs.bind(0)
 })
 
 function handleFileSelect(path: string) {
@@ -999,7 +1062,9 @@ function handleBack() {
   else router.push({ name: 'home' })
 }
 
-const mobileAgentList = computed(() => mobileProject.value && mobileSidebarOpen.value && activeActivity.value === 'ai')
+const mobileAgentList = computed(
+  () => mobileProject.value && mobileSidebarOpen.value && activeActivity.value === 'ai' && !workspaceGated.value,
+)
 
 const backLabel = computed(() => {
   if (mobileBackList.value) return `Back to ${mobileBackList.value}`
@@ -1021,7 +1086,11 @@ const backLabel = computed(() => {
       <button class="ide-back-btn" @click="handleBack">{{ backLabel }}</button>
     </div>
   </div>
-  <div v-else class="ide-layout" :class="{ 'is-mobile': isMobile, 'is-mobile-project': mobileProject }">
+  <div
+    v-else
+    class="ide-layout"
+    :class="{ 'is-mobile': isMobile, 'is-mobile-project': mobileProject, 'has-status-bar': workspaceLive && !mobileProject }"
+  >
     <!--
       IDE panel IDs:
       - ide-toolbar: top toolbar/title bar
@@ -1029,7 +1098,7 @@ const backLabel = computed(() => {
       - ide-left-panel: left side panel next to the activity bar
       - ide-primary-surface: AI chat, editor, tasks or merge requests table, or git graph surface
       - ide-right-panel: far-right side panel region
-      - ide-terminal-panel: bottom terminal panel
+      - ide-terminal-panel: bottom panel, the terminal and the Run panel
       - ide-status-bar: bottom status bar (declared in GitStatusBar.vue)
     -->
     <div id="ide-toolbar" class="ide-titlebar" role="toolbar" aria-label="IDE toolbar">
@@ -1039,9 +1108,10 @@ const backLabel = computed(() => {
         </svg>
       </button>
       <!-- On a phone's project, only the IDE's own surfaces have a side list
-           to toggle; the project's lists are full screen already. -->
+           to toggle; the project's lists are full screen already. A gated
+           page has none. -->
       <button
-        v-if="isMobile && (!mobileProject || !isProjectActivity)"
+        v-if="isMobile && !workspaceGated && (!mobileProject || !isProjectActivity)"
         class="titlebar-toggle"
         :class="{ active: mobileSidebarOpen }"
         @click="toggleMobileSidebar"
@@ -1064,6 +1134,10 @@ const backLabel = computed(() => {
         <span class="titlebar-status-text">{{ workspaceStatusLabel === 'none' ? 'no workspace' : workspaceStatusLabel }}</span>
       </span>
       <div class="titlebar-actions">
+        <template v-if="workspaceLive && !mobileProject">
+          <RunControl :workspace-id="workspace?.id ?? 0" @show-panel="showBottomTab('run')" />
+          <div class="titlebar-separator" />
+        </template>
         <InboxPopover
           :current-project-id="projectId"
           :current-workspace-id="workspace?.id ?? null"
@@ -1151,7 +1225,7 @@ const backLabel = computed(() => {
 
     <!-- Main IDE area -->
     <div class="ide-body">
-      <nav v-if="!mobileProject" id="ide-activity-bar" class="activity-bar" aria-label="Activity bar">
+      <nav v-if="!mobileProject" id="ide-activity-bar" class="ide-panel activity-bar" aria-label="Activity bar">
         <button
           class="activity-btn activity-btn--ai"
           :class="{ active: activeActivity === 'ai' }"
@@ -1223,6 +1297,14 @@ const backLabel = computed(() => {
             >
               {{ projectStore.openMergeRequests.length }}
             </span>
+          </button>
+          <button
+            class="activity-btn activity-btn--pipelines"
+            :class="{ active: activeActivity === 'pipelines' }"
+            @click="selectActivity('pipelines')"
+            title="Pipelines"
+          >
+            <MrIcon name="pipeline" :size="20" :stroke-width="1.5" />
           </button>
           <button
             class="activity-btn activity-btn--agents"
@@ -1467,6 +1549,10 @@ const backLabel = computed(() => {
           </svg>
           Workspace info
         </button>
+        <button class="more-item" @click="moreActivity('pipelines')">
+          <MrIcon name="pipeline" :size="18" :stroke-width="1.5" />
+          Pipelines
+        </button>
         <button class="more-item" @click="moreActivity('project')">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z" />
@@ -1488,8 +1574,8 @@ const backLabel = computed(() => {
 
       <aside
         id="ide-left-panel"
-        class="ide-sidebar"
-        :class="{ open: mobileSidebarOpen, collapsed: tableSurfaceVisible }"
+        class="ide-panel ide-sidebar"
+        :class="{ open: mobileSidebarOpen, collapsed: tableSurfaceVisible || workspaceGated }"
         aria-label="Left side panel"
         :style="isMobile ? undefined : { width: sidebar.size.value + 'px' }"
       >
@@ -1516,12 +1602,12 @@ const backLabel = computed(() => {
             :selected-commit="selectedGitCommit"
             :active-diff="activeGitDiff"
             :project-mode="isProjectMode"
+            :project-id="workspace?.projectId ?? null"
             :active="activeActivity === 'git'"
-            :revision="gitRevision"
+            @open-pipeline="openPipeline"
             @commit-file-select="handleGitCommitFileSelect"
             @working-file-select="handleGitWorkingFileSelect"
             @clear-commit="clearSelectedGitCommit"
-            @changed="branchChanged"
           />
           <WorkspaceInfoPanel
             v-show="activeActivity === 'info'"
@@ -1537,15 +1623,6 @@ const backLabel = computed(() => {
             :workspace-id="workspace?.id ?? 0"
           />
         </template>
-        <WorkspaceGate
-          v-else-if="!isProjectActivity"
-          compact
-          :state="gateState"
-          :error="gateError"
-          :default-branch="projectStore.project?.defaultBranch"
-          @create="createWorkspace"
-          @start="startWorkspace"
-        />
         <template v-if="isProjectMode">
           <ProjectInboxPanel
             v-if="mobileProject"
@@ -1556,6 +1633,7 @@ const backLabel = computed(() => {
           />
           <ProjectTaskTable v-if="mobileProject" v-show="activeActivity === 'tasks'" />
           <ProjectMergeRequestTable v-if="mobileProject" v-show="activeActivity === 'merge-requests'" />
+          <PipelinesSurface v-if="mobileProject" v-show="activeActivity === 'pipelines'" :active="activeActivity === 'pipelines'" :focus="pipelineFocus" />
           <ProjectAgentsPanel
             v-show="activeActivity === 'agents'"
             :workspace-live="workspaceLive"
@@ -1572,7 +1650,7 @@ const backLabel = computed(() => {
         </template>
       </aside>
       <div
-        v-show="!tableSurfaceVisible"
+        v-show="!tableSurfaceVisible && !workspaceGated"
         class="resize-handle resize-handle--horizontal"
         :class="{ active: sidebar.isDragging.value }"
         @pointerdown="sidebar.onPointerDown"
@@ -1580,25 +1658,26 @@ const backLabel = computed(() => {
 
       <!-- Center + Bottom -->
       <div class="ide-center">
-        <section id="ide-primary-surface" class="ide-editor-area" aria-label="Primary IDE surface">
-          <div v-show="activeActivity === 'ai'" class="ide-surface-pane ide-ai-surface">
-            <AiAgentPanel
-              v-if="workspaceLive"
-              :workspace-id="workspace?.id ?? 0"
-              :project-id="isProjectMode ? projectId : null"
-              @branch-changed="branchChanged"
-              :selected-agent-id="selectedAgentId"
-              :focused-run-id="focusedAgentRunId"
-              @clear-focused-run="focusedAgentRunId = null"
-              @select-agent="handleAgentSelect"
-            />
+        <section id="ide-primary-surface" class="ide-panel ide-editor-area" aria-label="Primary IDE surface">
+          <div v-if="surfaceGated" class="ide-surface-pane">
             <WorkspaceGate
-              v-else
               :state="gateState"
+              :purpose="gatePurpose"
+              :full-page="workspaceGated"
               :error="gateError"
               :default-branch="projectStore.project?.defaultBranch"
               @create="createWorkspace"
               @start="startWorkspace"
+            />
+          </div>
+          <div v-if="workspaceLive" v-show="activeActivity === 'ai'" class="ide-surface-pane ide-ai-surface">
+            <AiAgentPanel
+              :workspace-id="workspace?.id ?? 0"
+              :project-id="isProjectMode ? projectId : null"
+              :selected-agent-id="selectedAgentId"
+              :focused-run-id="focusedAgentRunId"
+              @clear-focused-run="focusedAgentRunId = null"
+              @select-agent="handleAgentSelect"
             />
           </div>
           <div v-if="isProjectMode && !mobileProject" v-show="taskSurfaceVisible" class="ide-surface-pane">
@@ -1607,6 +1686,9 @@ const backLabel = computed(() => {
           <div v-if="isProjectMode && !mobileProject" v-show="mergeRequestSurfaceVisible" class="ide-surface-pane">
             <ProjectMergeRequestTable />
           </div>
+          <div v-if="isProjectMode && !mobileProject" v-show="pipelineSurfaceVisible" class="ide-surface-pane">
+            <PipelinesSurface :active="pipelineSurfaceVisible" :focus="pipelineFocus" />
+          </div>
           <div v-if="isProjectMode && !mobileProject" v-show="projectSurfaceVisible" class="ide-surface-pane">
             <ProjectOverview
               :workspace-status="workspaceStatusLabel"
@@ -1614,7 +1696,9 @@ const backLabel = computed(() => {
               @navigate="selectActivity"
             />
           </div>
-          <div v-show="editorSurfaceVisible" class="ide-surface-pane">
+          <!-- Kept while the workspace is down, so open files and unsaved
+               changes are still there when it's back. -->
+          <div v-show="editorSurfaceVisible && workspaceLive" class="ide-surface-pane">
             <EditorPanel
               ref="editorPanel"
               :workspace-id="workspace?.id ?? 0"
@@ -1631,8 +1715,8 @@ const backLabel = computed(() => {
             </div>
             <div v-show="activeActivity === 'git'" class="ide-surface-pane">
               <GitGraphPanel
-                :key="`graph-${gitRevision}`"
                 :workspace-id="workspace?.id ?? 0"
+                :project-id="workspace?.projectId ?? null"
                 :active="activeActivity === 'git'"
                 :selected-commit-hash="selectedGitCommit?.hash ?? null"
                 :diff-request="gitDiffRequest"
@@ -1644,34 +1728,23 @@ const backLabel = computed(() => {
               <WorkspaceServicesPanel :workspace-id="workspace?.id ?? 0" :project-id="isProjectMode ? projectId : null" />
             </div>
           </template>
-          <div
-            v-else-if="activeActivity === 'info' || activeActivity === 'git' || activeActivity === 'services'"
-            class="ide-surface-pane"
-          >
-            <WorkspaceGate
-              :state="gateState"
-              :error="gateError"
-              :default-branch="projectStore.project?.defaultBranch"
-              @create="createWorkspace"
-              @start="startWorkspace"
-            />
-          </div>
         </section>
         <template v-if="workspaceLive">
         <div
           class="resize-handle resize-handle--vertical"
-          :class="{ active: terminal.isDragging.value, hidden: terminalMinimized }"
+          :class="{ active: terminal.isDragging.value, fixed: terminalMinimized }"
           @pointerdown="terminal.onPointerDown"
         />
         <div
           id="ide-terminal-panel"
-          class="ide-terminal-area"
+          class="ide-panel ide-terminal-area"
           role="region"
-          aria-label="Terminal panel"
+          aria-label="Terminal and Run panel"
           :class="{ minimized: terminalMinimized }"
           :style="terminalMinimized ? {} : { height: terminal.size.value + 'px' }"
         >
-          <TerminalPanel
+          <IdeBottomPanel
+            v-model:tab="bottomTab"
             :workspace-id="workspace?.id ?? 0"
             :minimized="terminalMinimized"
             @toggle-minimize="terminalMinimized = !terminalMinimized"
@@ -1687,7 +1760,7 @@ const backLabel = computed(() => {
           @pointerdown="aiSidePanel.onPointerDown"
         />
         <aside
-          class="ide-ai-side-panel"
+          class="ide-panel ide-ai-side-panel"
           :class="{ open: mobileRunsOpen }"
           :style="isMobile ? undefined : { width: aiSidePanel.size.value + 'px' }"
           aria-label="AI agent runs"
@@ -1695,6 +1768,7 @@ const backLabel = computed(() => {
           <AiAgentRunsPanel
             :workspace-id="workspace?.id ?? 0"
             :selected-run-id="focusedAgentRunId"
+            :workspace-kind="workspace?.kind"
             @focus="handleAgentRunFocus"
           />
         </aside>
@@ -1702,7 +1776,6 @@ const backLabel = computed(() => {
     </div>
     <GitStatusBar
       v-if="workspaceLive && !mobileProject"
-      :key="`status-${gitRevision}`"
       :workspace-id="workspace?.id ?? 0"
       @open-git="openGitPanel"
     />
@@ -1729,7 +1802,14 @@ const backLabel = computed(() => {
       @changed="taskChanged"
       @deleted="taskDeleted"
     />
-    <GitPushToasts v-if="isProjectMode" />
+    <GitSshHostKeyModal
+      :show="git.hostKey !== null"
+      :host-key="git.hostKey"
+      :loading="git.acceptingHostKey"
+      :error="git.hostKeyError"
+      @accept="git.acceptHostKey"
+      @cancel="git.declineHostKey"
+    />
     <ConfirmModal
       :show="!!discardPrompt"
       :title="discardPrompt?.title ?? ''"
@@ -1765,8 +1845,8 @@ const backLabel = computed(() => {
 .ide-spinner {
   width: 24px;
   height: 24px;
-  border: 2px solid var(--border-default);
-  border-top-color: var(--accent-blue);
+  border: 2px solid var(--spinner-track);
+  border-top-color: var(--accent);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
@@ -1778,7 +1858,7 @@ const backLabel = computed(() => {
   justify-content: center;
   height: 100%;
   gap: var(--space-3);
-  color: var(--accent-rose);
+  color: var(--error);
   font-size: 0.85rem;
 }
 
@@ -1789,24 +1869,37 @@ const backLabel = computed(() => {
 
 .ide-back-btn {
   padding: var(--space-2) var(--space-4);
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   color: var(--text-primary);
-  border: 0.5px solid var(--border-default);
+  border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
   font-size: 0.8rem;
   transition: all var(--transition-fast);
 }
 
 .ide-back-btn:hover {
-  border-color: var(--border-active);
+  border-color: var(--border-strong);
   background: var(--bg-hover);
 }
 
+/*
+ * The IDE is panels floating on the desk: each is a background, a border and
+ * rounded corners, a gap apart, and the title bar and status bar are drawn
+ * straight on the desk. Where a drag on the gap resizes a panel, the gap is
+ * the resize handle and shows a grip. A phone has no room for the desk, so
+ * there the panels are edge to edge (.is-mobile, below).
+ */
 .ide-layout {
   display: flex;
   flex-direction: column;
   height: 100%;
   overflow: hidden;
+  background: var(--bg-desk);
+}
+
+.ide-panel {
+  border: 0.5px solid var(--border-subtle);
+  border-radius: var(--panel-radius);
 }
 
 /* Title bar */
@@ -1815,10 +1908,8 @@ const backLabel = computed(() => {
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-1) var(--space-3);
-  background: var(--bg-surface);
-  border-bottom: 0.5px solid var(--border-default);
   flex-shrink: 0;
-  min-height: 36px;
+  min-height: 44px;
 }
 
 .titlebar-back {
@@ -1842,7 +1933,7 @@ const backLabel = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.85rem;
+  font-size: 0.9rem;
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -1854,24 +1945,22 @@ const backLabel = computed(() => {
   gap: 6px;
   font-size: 0.75rem;
   text-transform: capitalize;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .status-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--text-muted);
+  background: var(--text-tertiary);
 }
 
 .status-running .status-dot {
-  background: var(--accent-green);
-  box-shadow: 0 0 6px var(--accent-green);
+  background: var(--success);
 }
 
 .status-creating .status-dot {
-  background: var(--accent-amber);
-  box-shadow: 0 0 6px var(--accent-amber);
+  background: var(--warning);
 }
 
 .titlebar-actions {
@@ -1900,7 +1989,7 @@ const backLabel = computed(() => {
 }
 
 .titlebar-btn:disabled {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   opacity: 0.4;
   cursor: default;
 }
@@ -1938,7 +2027,7 @@ const backLabel = computed(() => {
 .titlebar-separator {
   width: 1px;
   height: 16px;
-  background: var(--border-default);
+  background: var(--border-subtle);
   margin: 0 var(--space-1);
 }
 
@@ -1949,7 +2038,7 @@ const backLabel = computed(() => {
   width: 28px;
   height: 28px;
   border-radius: var(--radius-md);
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   transition: all var(--transition-fast);
 }
 
@@ -1959,7 +2048,7 @@ const backLabel = computed(() => {
 }
 
 .titlebar-toggle.active {
-  color: var(--accent-blue);
+  color: var(--accent);
 }
 
 /* Activity bar */
@@ -1969,21 +2058,23 @@ const backLabel = computed(() => {
   align-items: center;
   width: 48px;
   flex-shrink: 0;
-  background: var(--bg-surface);
-  border-right: 0.5px solid var(--border-default);
-  padding-top: var(--space-2);
+  /* Nothing resizes the activity bar, so this gap is no handle. */
+  margin-right: var(--panel-gap);
+  background: var(--ide-panel-bg);
+  padding: var(--space-1) 0;
   gap: 2px;
 }
 
 .activity-btn {
-  --activity-accent: var(--text-muted);
+  --activity-accent: var(--text-tertiary);
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-md);
-  color: color-mix(in srgb, var(--activity-accent) 58%, var(--text-muted));
+  width: 38px;
+  height: 38px;
+  /* Concentric with the bar's own corners. */
+  border-radius: calc(var(--panel-radius) - var(--space-1));
+  color: color-mix(in srgb, var(--activity-accent) 58%, var(--text-tertiary));
   transition: all var(--transition-fast);
   position: relative;
 }
@@ -1993,15 +2084,15 @@ const backLabel = computed(() => {
 }
 
 .activity-btn--explorer {
-  --activity-accent: var(--accent-blue);
+  --activity-accent: var(--hue-blue);
 }
 
 .activity-btn--git {
-  --activity-accent: var(--accent-purple);
+  --activity-accent: var(--hue-purple);
 }
 
 .activity-btn--info {
-  --activity-accent: var(--accent-green);
+  --activity-accent: var(--success);
 }
 
 .activity-btn--services {
@@ -2009,11 +2100,15 @@ const backLabel = computed(() => {
 }
 
 .activity-btn--tasks {
-  --activity-accent: var(--accent-amber);
+  --activity-accent: var(--warning);
 }
 
 .activity-btn--merge-requests {
-  --activity-accent: var(--accent-blue);
+  --activity-accent: var(--hue-blue);
+}
+
+.activity-btn--pipelines {
+  --activity-accent: var(--hue-green);
 }
 
 .activity-btn--agents {
@@ -2028,7 +2123,7 @@ const backLabel = computed(() => {
   width: 24px;
   height: 1px;
   margin: var(--space-1) 0;
-  background: var(--border-default);
+  background: var(--border-subtle);
   flex-shrink: 0;
 }
 
@@ -2037,20 +2132,10 @@ const backLabel = computed(() => {
   color: var(--activity-accent);
 }
 
+/* The open activity is a square tinted with its own colour. */
 .activity-btn.active {
-  background: var(--bg-selected);
+  background: color-mix(in srgb, var(--activity-accent) 16%, transparent);
   color: var(--activity-accent);
-}
-
-.activity-btn.active::before {
-  content: '';
-  position: absolute;
-  left: -4px;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  background: var(--activity-accent);
-  border-radius: 1px;
 }
 
 .activity-badge {
@@ -2063,7 +2148,7 @@ const backLabel = computed(() => {
   border-radius: 999px;
   background: var(--activity-accent);
   color: var(--text-on-accent);
-  border: 1px solid var(--bg-surface);
+  border: 1px solid var(--ide-panel-bg);
   font-family: var(--font-sans);
   font-size: 0.65rem;
   font-weight: 700;
@@ -2078,12 +2163,18 @@ const backLabel = computed(() => {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  padding: 0 var(--panel-gap) var(--panel-gap);
+}
+
+/* The status bar below gives the panels their bottom margin. */
+.has-status-bar .ide-body {
+  padding-bottom: 0;
 }
 
 .ide-sidebar {
   flex-shrink: 0;
   overflow: hidden;
-  background: var(--bg-surface);
+  background: var(--ide-panel-bg);
   display: flex;
   flex-direction: column;
 }
@@ -2120,6 +2211,7 @@ const backLabel = computed(() => {
 
 .ide-terminal-area {
   flex-shrink: 0;
+  overflow: hidden;
 }
 
 .ide-terminal-area.minimized {
@@ -2135,10 +2227,13 @@ const backLabel = computed(() => {
 .ide-ai-side-panel {
   flex-shrink: 0;
   overflow-y: auto;
-  background: var(--bg-surface);
+  background: var(--ide-panel-bg);
 }
 
-/* Resize handles */
+/*
+ * Resize handles. A handle is the gap between the two panels a drag on it
+ * resizes, with a grip in the middle; a gap with no grip resizes nothing.
+ */
 .resize-handle {
   flex-shrink: 0;
   touch-action: none;
@@ -2149,47 +2244,61 @@ const backLabel = computed(() => {
 .resize-handle::after {
   content: '';
   position: absolute;
-  transition: background var(--transition-fast);
-  border-radius: 2px;
+  top: 50%;
+  left: 50%;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transform: translate(-50%, -50%);
+  transition:
+    background var(--transition-fast),
+    width var(--transition-fast),
+    height var(--transition-fast);
 }
 
 .resize-handle--horizontal {
-  width: 1px;
-  background: var(--border-default);
+  width: var(--panel-gap);
   cursor: col-resize;
 }
 
 .resize-handle--horizontal::after {
-  top: 0;
-  bottom: 0;
-  left: -2px;
-  width: 5px;
+  width: 2px;
+  height: 28px;
 }
 
 .resize-handle--vertical {
-  height: 1px;
-  background: var(--border-default);
+  height: var(--panel-gap);
   cursor: row-resize;
 }
 
 .resize-handle--vertical::after {
-  left: 0;
-  right: 0;
-  top: -2px;
-  height: 5px;
+  width: 28px;
+  height: 2px;
 }
 
-.resize-handle--vertical.hidden {
-  display: none;
-}
-
+/* Hovered or dragged, the grip runs the length of the straight edges. */
 .resize-handle:hover::after,
 .resize-handle.active::after {
-  background: var(--accent-blue);
+  background: var(--accent);
 }
 
-.resize-handle.active {
-  background: var(--accent-blue);
+.resize-handle--horizontal:hover::after,
+.resize-handle--horizontal.active::after {
+  height: calc(100% - 2 * var(--panel-radius));
+}
+
+.resize-handle--vertical:hover::after,
+.resize-handle--vertical.active::after {
+  width: calc(100% - 2 * var(--panel-radius));
+}
+
+/* A minimized terminal has no height to drag, but keeps its gap. */
+.resize-handle.fixed {
+  cursor: default;
+  pointer-events: none;
+}
+
+.resize-handle.fixed::after {
+  display: none;
 }
 
 /*
@@ -2203,10 +2312,18 @@ const backLabel = computed(() => {
   background: var(--bg-overlay);
 }
 
+/* Edge to edge: no desk, gaps or rounded corners. Each panel's own borders
+   follow below. */
+.is-mobile .ide-panel {
+  border: none;
+  border-radius: 0;
+}
+
 .is-mobile .ide-titlebar {
   gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
-  min-height: 44px;
+  background: var(--bg-elevated);
+  border-bottom: 0.5px solid var(--border-subtle);
 }
 
 .is-mobile .titlebar-back,
@@ -2228,6 +2345,7 @@ const backLabel = computed(() => {
   --mobile-activity-bar-height: 52px;
   position: relative;
   flex-direction: column;
+  padding: 0;
 }
 
 .is-mobile .activity-bar {
@@ -2236,37 +2354,67 @@ const backLabel = computed(() => {
   justify-content: space-around;
   width: 100%;
   height: var(--mobile-activity-bar-height);
+  margin-right: 0;
   padding: 0 var(--space-1);
-  border-right: none;
-  border-top: 0.5px solid var(--border-default);
+  background: var(--bg-elevated);
+  border-top: 0.5px solid var(--border-subtle);
 }
 
 .is-mobile .activity-btn {
   flex: 1;
   max-width: 72px;
   height: 44px;
+  border-radius: var(--radius-md);
 }
 
 .is-mobile .activity-separator {
   display: none;
 }
 
+.is-mobile .activity-btn.active {
+  background: var(--bg-selected);
+}
+
 .is-mobile .activity-btn.active::before {
+  content: '';
+  position: absolute;
   left: 25%;
   right: 25%;
   top: -4px;
-  bottom: auto;
-  width: auto;
   height: 2px;
+  background: var(--activity-accent);
+  border-radius: 1px;
 }
 
 .is-mobile .resize-handle--horizontal {
   display: none;
 }
 
+/* The terminal's top edge is the handle: a line, with room around it for a
+   finger. */
+.is-mobile .resize-handle--vertical {
+  height: 1px;
+  background: var(--border-subtle);
+}
+
 .is-mobile .resize-handle--vertical::after {
   top: -10px;
+  left: 0;
+  width: 100%;
   height: 21px;
+  border-radius: 0;
+  background: none;
+  transform: none;
+}
+
+.is-mobile .resize-handle--vertical.active,
+.is-mobile .resize-handle--vertical:hover::after,
+.is-mobile .resize-handle--vertical.active::after {
+  background: var(--accent);
+}
+
+.is-mobile .resize-handle.fixed {
+  display: none;
 }
 
 .is-mobile .ide-terminal-area:not(.minimized) {
@@ -2288,13 +2436,13 @@ const backLabel = computed(() => {
 .is-mobile .ide-sidebar {
   left: 0;
   transform: translateX(-100%);
-  border-right: 0.5px solid var(--border-default);
+  border-right: 0.5px solid var(--border-subtle);
 }
 
 .is-mobile .ide-ai-side-panel {
   right: 0;
   transform: translateX(100%);
-  border-left: 0.5px solid var(--border-default);
+  border-left: 0.5px solid var(--border-subtle);
 }
 
 .is-mobile .ide-sidebar.open,
@@ -2324,12 +2472,12 @@ const backLabel = computed(() => {
   flex-shrink: 0;
   height: var(--mobile-activity-bar-height);
   padding: 0 var(--space-1);
-  background: var(--bg-surface);
-  border-top: 0.5px solid var(--border-default);
+  background: var(--bg-elevated);
+  border-top: 0.5px solid var(--border-subtle);
 }
 
 .mobile-tab {
-  --activity-accent: var(--text-muted);
+  --activity-accent: var(--text-tertiary);
   position: relative;
   flex: 1;
   min-width: 0;
@@ -2339,7 +2487,7 @@ const backLabel = computed(() => {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  color: color-mix(in srgb, var(--activity-accent) 58%, var(--text-muted));
+  color: color-mix(in srgb, var(--activity-accent) 58%, var(--text-tertiary));
   transition: color var(--transition-fast);
 }
 
@@ -2348,11 +2496,11 @@ const backLabel = computed(() => {
 }
 
 .mobile-tab--tasks {
-  --activity-accent: var(--accent-amber);
+  --activity-accent: var(--warning);
 }
 
 .mobile-tab--merge-requests {
-  --activity-accent: var(--accent-blue);
+  --activity-accent: var(--hue-blue);
 }
 
 .mobile-tab--agents {
@@ -2403,7 +2551,7 @@ const backLabel = computed(() => {
   border-radius: 999px;
   background: var(--activity-accent);
   color: var(--text-on-accent);
-  border: 1px solid var(--bg-surface);
+  border: 1px solid var(--bg-elevated);
   font-size: 0.65rem;
   font-weight: 700;
   line-height: 14px;
@@ -2445,7 +2593,7 @@ const backLabel = computed(() => {
   left: 0;
   right: 0;
   bottom: var(--mobile-activity-bar-height);
-  /* Above the git push notices (900), below dialogs (1000). */
+  /* Below dialogs (1000). */
   z-index: 950;
   display: flex;
   flex-direction: column;

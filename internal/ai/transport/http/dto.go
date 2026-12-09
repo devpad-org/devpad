@@ -62,6 +62,9 @@ type TurnDTO struct {
 	// DisplayText is what the user typed, when the model was sent the text
 	// in Parts instead. It is only for showing the turn.
 	DisplayText string `json:"displayText,omitempty"`
+	// Notice marks a turn devpad wrote to the model mid-run, shown as
+	// devpad's rather than the user's.
+	Notice bool `json:"notice,omitempty"`
 }
 
 // PartDTO carries one normalized piece of a turn.
@@ -121,8 +124,10 @@ type StreamEventDTO struct {
 	Plan             []PlanStepDTO        `json:"plan,omitempty"`
 	ContextSize      *ContextSizeDTO      `json:"contextSize,omitempty"`
 	Usage            *UsageDTO            `json:"usage,omitempty"`
-	Done             bool                 `json:"done,omitempty"`
-	Error            string               `json:"error,omitempty"`
+	// Notice is what devpad told the model mid-run.
+	Notice string `json:"notice,omitempty"`
+	Done   bool   `json:"done,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // AgentRunDTO is the HTTP representation of a background agent run.
@@ -408,7 +413,7 @@ func FromDomainTurns(turns []domain.Turn) []TurnDTO {
 	for _, turn := range turns {
 		// A turn with no parts must still encode as an empty array, not null:
 		// the frontend iterates parts directly.
-		dto := TurnDTO{Role: string(turn.Role), Parts: make([]PartDTO, 0, len(turn.Parts)), DisplayText: turn.DisplayText}
+		dto := TurnDTO{Role: string(turn.Role), Parts: make([]PartDTO, 0, len(turn.Parts)), DisplayText: turn.DisplayText, Notice: turn.Notice}
 		for _, part := range turn.Parts {
 			dto.Parts = append(dto.Parts, fromDomainPart(part))
 		}
@@ -471,6 +476,7 @@ func FromClientEvent(event domain.ClientEvent) StreamEventDTO {
 		ReasoningContent: event.ReasoningDelta,
 		ThinkingState:    domain.CloneRawMessage(event.ReasoningState),
 		Content:          event.TextDelta,
+		Notice:           event.Notice,
 		Done:             event.Done,
 		Error:            event.ErrorMessage,
 	}
@@ -651,7 +657,7 @@ func fromAgentRun(run *domain.AgentRun, includeInputTurns bool) AgentRunDTO {
 func AgentRunPromptPreview(turns []domain.Turn) string {
 	for i := len(turns) - 1; i >= 0; i-- {
 		turn := turns[i]
-		if turn.Role != domain.RoleUser {
+		if turn.Role != domain.RoleUser || turn.Notice {
 			continue
 		}
 		preview := strings.Join(strings.Fields(turn.DisplayedText()), " ")

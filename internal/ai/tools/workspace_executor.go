@@ -4,27 +4,30 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
+	"math"
 	"sync"
+	"time"
 
-	"github.com/devpad-org/devpad/internal/agent"
-	"github.com/devpad-org/devpad/internal/ai/attachment"
 	"github.com/devpad-org/devpad/internal/ai/domain"
 	"github.com/devpad-org/devpad/internal/workspace"
 )
 
 const (
-	maxToolTextBytes      = 16 * 1024
-	maxSummaryInputBytes  = 128 * 1024
-	maxSummaryOutputBytes = 4 * 1024
-	maxReadFileLines      = 400
-	maxSearchFileResults  = 100
-	// Keep recursive listings below the raw agent API caps to protect model context.
-	maxListFilesDepth      = 6
-	maxListFilesEntries    = 1000
-	truncationNoticeFormat = "\n\n[Output truncated to %d bytes. Use read_file_lines with a narrower range or search_files for more targeted context.]"
+	maxToolTextBytes       = 16 * 1024
+	maxSummaryInputBytes   = 128 * 1024
+	maxSummaryOutputBytes  = 4 * 1024
+	maxReadFileLines       = 400
+	truncationNoticeFormat = "\n\n[Output truncated to %d bytes. Use read_file with start_line and end_line, or search_files, for more targeted context.]"
 	summaryInputNotice     = "\n\n[File content truncated to %d bytes before summarization.]"
 )
+
+// maxToolWait is the longest a tool call waits, for a command or for
+// sub-agents, before it returns for the agent to wait again. A provider's
+// prompt cache keeps a conversation for five minutes from the request that
+// last read it, a time that also covers the model's answer to it, so a
+// wait of four minutes leaves the next request reading the conversation
+// from the cache rather than writing all of it again. Tests shorten it.
+var maxToolWait = 4 * time.Minute
 
 // WorkspaceOps is the reduced workspace surface the AI tooling needs in Phase 1.
 type WorkspaceOps interface {
@@ -39,6 +42,7 @@ type WorkspaceExecutor struct {
 	childRunner ChildAgentRunner
 	agentLister AgentLister
 	defaults    AgentDefaults
+	models      ModelCatalog
 	summarizer  FileSummarizer
 	images      ImageStore
 
@@ -68,6 +72,14 @@ func (e *WorkspaceExecutor) SetAgentDefaults(defaults AgentDefaults) {
 	e.defaults = defaults
 }
 
+// SetModels wires the model catalog, which list_available_agents lists the
+// models a child can use from, and which tells spawn_sub_agent whether an
+// agent's default model is from the parent's provider and an effort suits a
+// model.
+func (e *WorkspaceExecutor) SetModels(models ModelCatalog) {
+	e.models = models
+}
+
 // AddProvider routes calls for a provider's workspace-specific tools.
 func (e *WorkspaceExecutor) AddProvider(p ToolProvider) {
 	e.providersMu.Lock()
@@ -82,12 +94,20 @@ func (e *WorkspaceExecutor) SetScopeResolver(r ScopeResolver) {
 	e.scopes = r
 }
 
+// retiredTools are tools no longer offered that the executor still runs,
+// for conversations whose models called them before: read_file takes a
+// range of lines, and read_command_output gives a command's status.
+var retiredTools = []string{"read_file_lines", "command_status"}
+
 // builtinTools names the tools the executor runs itself, which no provider
 // sees.
 var builtinTools = sync.OnceValue(func() map[string]bool {
 	names := map[string]bool{}
 	for _, d := range AgentTools() {
 		names[d.Function.Name] = true
+	}
+	for _, name := range retiredTools {
+		names[name] = true
 	}
 	return names
 })
@@ -171,9 +191,9 @@ func (e *WorkspaceExecutor) ExecuteTool(ctx context.Context, req ExecutionReques
 	case "stop_command":
 		return e.stopCommand(ctx, req.UserID, req.WorkspaceID, params)
 	case "edit_file":
-		return e.editFile(ctx, req.UserID, req.WorkspaceID, params)
+		return e.editFile(ctx, req)
 	case "read_file_lines":
-		return e.readFileLines(ctx, req.UserID, req.WorkspaceID, params)
+		return e.readFile(ctx, req, params)
 	case "update_plan":
 		return toolSuccess(req.ToolName, "Plan updated.")
 	case "list_available_agents":
@@ -196,36 +216,6 @@ func (e *WorkspaceExecutor) ExecuteTool(ctx context.Context, req ExecutionReques
 	}
 }
 
-func (e *WorkspaceExecutor) readFile(ctx context.Context, req ExecutionRequest, params map[string]any) domain.ToolResultPart {
-	path, _ := params["path"].(string)
-	if path == "" {
-		return toolFailure("read_file", "Error: path is required")
-	}
-	data, err := e.ws.ReadFile(ctx, req.UserID, req.WorkspaceID, path)
-	if err != nil {
-		return toolFailure("read_file", "Error: %v", err)
-	}
-	if width, height, ok := attachment.Probe(data); ok && e.images != nil {
-		if !req.Vision {
-			return toolSuccess("read_file", fmt.Sprintf("%s is a %d×%d image. This model can't view images, so it isn't shown.", path, width, height))
-		}
-		return e.readImage(ctx, req, path, data)
-	}
-
-	return toolSuccess("read_file", truncateToolText(string(data), maxToolTextBytes, truncationNoticeFormat))
-}
-
-// readImage returns an image file as an image the model can look at.
-func (e *WorkspaceExecutor) readImage(ctx context.Context, req ExecutionRequest, path string, data []byte) domain.ToolResultPart {
-	image, err := e.images.StoreToolImage(ctx, req.UserID, req.ConversationID, req.CurrentRunID, data)
-	if err != nil {
-		return toolFailure("read_file", "Error: %s is an image that can't be shown: %v", path, err)
-	}
-	result := toolSuccess("read_file", fmt.Sprintf("Image %s (%d×%d) is attached.", path, image.Width, image.Height))
-	result.Images = []domain.ImagePart{image}
-	return result
-}
-
 func (e *WorkspaceExecutor) writeFile(ctx context.Context, userID, workspaceID int64, params map[string]any) domain.ToolResultPart {
 	path, _ := params["path"].(string)
 	content, _ := params["content"].(string)
@@ -239,37 +229,6 @@ func (e *WorkspaceExecutor) writeFile(ctx context.Context, userID, workspaceID i
 	return toolSuccess("write_file", "File written successfully.")
 }
 
-func (e *WorkspaceExecutor) listFiles(ctx context.Context, userID, workspaceID int64, params map[string]any) domain.ToolResultPart {
-	path, _ := params["path"].(string)
-	opts := agent.ListFilesOptions{}
-	if value, ok := params["recursive"].(bool); ok {
-		opts.Recursive = value
-	}
-	if value, ok := params["max_depth"].(float64); ok {
-		opts.MaxDepth = clamp(int(value), 1, maxListFilesDepth)
-	}
-	if value, ok := params["max_entries"].(float64); ok {
-		opts.MaxEntries = clamp(int(value), 1, maxListFilesEntries)
-	}
-
-	list, err := e.ws.ListFiles(ctx, userID, workspaceID, path, opts)
-	if err != nil {
-		return toolFailure("list_files", "Error: %v", err)
-	}
-	if list == nil {
-		return toolFailure("list_files", "Error: empty file list response")
-	}
-	data, err := json.Marshal(map[string]any{
-		"entries":   formatFileEntries(list.Entries),
-		"truncated": list.Truncated,
-	})
-	if err != nil {
-		return toolFailure("list_files", "Error: %v", err)
-	}
-
-	return toolSuccess("list_files", string(data))
-}
-
 func (e *WorkspaceExecutor) deleteFile(ctx context.Context, userID, workspaceID int64, params map[string]any) domain.ToolResultPart {
 	path, _ := params["path"].(string)
 	if path == "" {
@@ -280,108 +239,6 @@ func (e *WorkspaceExecutor) deleteFile(ctx context.Context, userID, workspaceID 
 	}
 
 	return toolSuccess("delete_file", "Deleted successfully.")
-}
-
-func (e *WorkspaceExecutor) searchFiles(ctx context.Context, userID, workspaceID int64, params map[string]any) domain.ToolResultPart {
-	pattern, _ := params["pattern"].(string)
-	if pattern == "" {
-		return toolFailure("search_files", "Error: pattern is required")
-	}
-	pathFilter, _ := params["path_filter"].(string)
-	maxResults := 100
-	if value, ok := params["max_results"].(float64); ok {
-		maxResults = int(value)
-	}
-	maxResults = clamp(maxResults, 1, maxSearchFileResults)
-	results, err := e.ws.SearchFiles(ctx, userID, workspaceID, pattern, pathFilter, maxResults)
-	if err != nil {
-		return toolFailure("search_files", "Error: %v", err)
-	}
-	data, err := json.Marshal(results)
-	if err != nil {
-		return toolFailure("search_files", "Error: %v", err)
-	}
-
-	return toolSuccess("search_files", string(data))
-}
-
-func (e *WorkspaceExecutor) editFile(ctx context.Context, userID, workspaceID int64, params map[string]any) domain.ToolResultPart {
-	path, _ := params["path"].(string)
-	oldText, _ := params["old_text"].(string)
-	newText, _ := params["new_text"].(string)
-	if path == "" || oldText == "" {
-		return toolFailure("edit_file", "Error: path and old_text are required")
-	}
-
-	data, err := e.ws.ReadFile(ctx, userID, workspaceID, path)
-	if err != nil {
-		return toolFailure("edit_file", "Error reading file: %v", err)
-	}
-
-	content := string(data)
-	count := strings.Count(content, oldText)
-	if count == 0 {
-		return toolFailure("edit_file", "Error: old_text not found in file")
-	}
-	if count > 1 {
-		return toolFailure("edit_file", "Error: old_text found %d times, must appear exactly once", count)
-	}
-
-	newContent := strings.Replace(content, oldText, newText, 1)
-	if err := e.ws.WriteFile(ctx, userID, workspaceID, path, []byte(newContent)); err != nil {
-		return toolFailure("edit_file", "Error writing file: %v", err)
-	}
-
-	return toolSuccess("edit_file", "File edited successfully.")
-}
-
-func (e *WorkspaceExecutor) readFileLines(ctx context.Context, userID, workspaceID int64, params map[string]any) domain.ToolResultPart {
-	path, _ := params["path"].(string)
-	if path == "" {
-		return toolFailure("read_file_lines", "Error: path is required")
-	}
-	startLine := 1
-	endLine := -1
-	if value, ok := params["start_line"].(float64); ok {
-		startLine = int(value)
-	}
-	if value, ok := params["end_line"].(float64); ok {
-		endLine = int(value)
-	}
-
-	data, err := e.ws.ReadFile(ctx, userID, workspaceID, path)
-	if err != nil {
-		return toolFailure("read_file_lines", "Error: %v", err)
-	}
-
-	lines := strings.Split(string(data), "\n")
-	if startLine < 1 {
-		startLine = 1
-	}
-	if endLine < 0 || endLine > len(lines) {
-		endLine = len(lines)
-	}
-	if startLine > len(lines) {
-		return toolFailure("read_file_lines", "Error: start_line is beyond end of file")
-	}
-	if endLine < startLine {
-		return toolFailure("read_file_lines", "Error: end_line must be greater than or equal to start_line")
-	}
-	maxEndLine := startLine + maxReadFileLines - 1
-	if endLine > maxEndLine {
-		endLine = maxEndLine
-	}
-
-	selected := lines[startLine-1 : endLine]
-	var result strings.Builder
-	for i, line := range selected {
-		fmt.Fprintf(&result, "%d: %s", startLine+i, line)
-		if i < len(selected)-1 {
-			result.WriteString("\n")
-		}
-	}
-
-	return toolSuccess("read_file_lines", truncateToolText(result.String(), maxToolTextBytes, truncationNoticeFormat))
 }
 
 func marshalToolResponse(toolName string, response any) domain.ToolResultPart {
@@ -429,6 +286,26 @@ func cloneThinking(thinking *domain.ThinkingConfig) *domain.ThinkingConfig {
 	return clone
 }
 
+// plural writes a count with the noun that goes with it, such as "1 match"
+// or "3 matches".
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// countParam returns an optional count a call gives, such as a timeout or
+// a limit, and false when it gives none: a model that fills each optional
+// parameter sends one it leaves at its default as null or 0.
+func countParam(params map[string]any, name string) (int, bool) {
+	value, ok := params[name].(float64)
+	if !ok || value < 1 {
+		return 0, false
+	}
+	return int(min(value, math.MaxInt32)), true
+}
+
 func clamp(value, minValue, maxValue int) int {
 	if value < minValue {
 		return minValue
@@ -437,25 +314,4 @@ func clamp(value, minValue, maxValue int) int {
 		return maxValue
 	}
 	return value
-}
-
-func formatFileEntries(entries []agent.FileEntry) []map[string]any {
-	result := make([]map[string]any, 0, len(entries))
-	for _, entry := range entries {
-		result = append(result, map[string]any{
-			"name": entry.Name,
-			"path": trimWorkspacePath(entry.Path),
-			"type": entry.Type,
-			"size": entry.Size,
-		})
-	}
-
-	return result
-}
-
-func trimWorkspacePath(path string) string {
-	if path == "/workspace" {
-		return ""
-	}
-	return strings.TrimPrefix(path, "/workspace/")
 }

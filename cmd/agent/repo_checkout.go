@@ -7,24 +7,34 @@ import (
 	"strings"
 )
 
-type repoCheckoutResult struct {
-	Branch      string `json:"branch"`
-	SHA         string `json:"sha"`
+// projectCheckout is what a switch to a project branch brought into the
+// workspace repo.
+type projectCheckout struct {
+	Branch string `json:"branch"`
+	// Upstream is the project's copy of the branch here, devpad/<branch>,
+	// and UpstreamSHA its commit once the bundle is fetched.
 	Upstream    string `json:"upstream"`
-	UpstreamSHA string `json:"upstreamSha"`
-	Created     bool   `json:"created"`
+	UpstreamSHA string `json:"upstreamSha,omitempty"`
+	// Created is set when the workspace had no such branch, and got one
+	// from the project's.
+	Created bool `json:"created,omitempty"`
 }
 
-// handleRepoCheckout runs in a project workspace. It stores a bundle of a
-// canonical branch as devpad/<branch>, creates the local branch from it if
-// the workspace does not have one, tracking devpad/<branch>, and switches
-// to the local branch. An existing local branch is never moved, so local
-// commits survive; git switch refuses rather than overwrite uncommitted
-// changes.
+// handleRepoCheckout runs in a project workspace. It starts a switch to a
+// project branch, whose bundle is the request's body, as the job the request
+// names, and answers with the job, as starting any git action does. A request
+// that goes away before its bundle is here starts nothing; once it is, the
+// switch is the job's, and runs to its end. An agent from before jobs has no
+// such route, so devpad never has one switch with nothing to follow it by.
 func handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), repoTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), gitTimeout)
 	defer cancel()
 
+	id := r.URL.Query().Get("job")
+	if !gitJobIDRE.MatchString(id) {
+		writeErr(w, http.StatusBadRequest, "job must be 8 to 64 letters, digits, - or _")
+		return
+	}
 	branch := r.URL.Query().Get("branch")
 	if err := validateBranchName(ctx, branch, "branch"); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -39,46 +49,60 @@ func handleRepoCheckout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	defer cleanup()
+	req := gitActionRequest{
+		Action:   "checkout",
+		Branch:   branch,
+		bundle:   bundle,
+		checkout: &projectCheckout{Branch: branch, Upstream: sandboxBaseRemote + "/" + branch},
+	}
+	startGitJob(w, r, id, req, actionProjectCheckout, cleanup)
+}
 
-	result := repoCheckoutResult{Branch: branch, Upstream: sandboxBaseRemote + "/" + branch}
-	ref := "refs/remotes/" + result.Upstream
-	if out, err := gitOutput(ctx, "fetch", "--no-tags", "--no-write-fetch-head", "--force", "--", bundle, "refs/heads/"+branch+":"+ref); err != nil {
-		writeErr(w, http.StatusBadRequest, "fetching bundle: "+strings.TrimSpace(out))
-		return
+// actionProjectCheckout stores the bundle of a canonical branch as
+// devpad/<branch>, creates the local branch from it if the workspace does
+// not have one, tracking devpad/<branch>, and switches to the local branch.
+// An existing local branch is never moved, so local commits survive; git
+// switch refuses rather than overwrite uncommitted changes. It runs as the
+// checkout action does, under the same lock and guard, and what it did is
+// read from the repo in the same way: a post-checkout hook that fails leaves
+// the branch checked out, so it is said beside the switch, never as its
+// failure.
+func actionProjectCheckout(ctx context.Context, req gitActionRequest) (string, error) {
+	branch, co := req.Branch, req.checkout
+	ref := "refs/remotes/" + co.Upstream
+	if out, err := gitOutput(ctx, "fetch", "--no-tags", "--no-write-fetch-head", "--force", "--", req.bundle, "refs/heads/"+branch+":"+ref); err != nil {
+		return "fetching bundle: " + strings.TrimSpace(out), err
 	}
 	out, err := gitOutput(ctx, "rev-parse", ref)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "resolving "+ref)
-		return
+		return "resolving " + ref + ": " + strings.TrimSpace(out), err
 	}
-	result.UpstreamSHA = strings.TrimSpace(out)
+	co.UpstreamSHA = strings.TrimSpace(out)
 
 	if gitExec(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch) != nil {
 		if out, err := gitOutput(ctx, "branch", "--no-track", branch, ref); err != nil {
-			writeErr(w, http.StatusInternalServerError, "creating branch: "+strings.TrimSpace(out))
-			return
+			return "creating branch: " + strings.TrimSpace(out), err
 		}
 		// Set by hand, since git only tracks a ref of a configured remote and
 		// the devpad remote may not be set up yet.
 		if err := trackDevpad(ctx, branch); err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
+			return "", err
 		}
-		result.Created = true
+		co.Created = true
 	}
-	if out, err := gitOutput(ctx, "switch", "--no-guess", branch); err != nil {
-		writeErr(w, http.StatusConflict, "switching to "+branch+": "+strings.TrimSpace(out))
-		return
+	// On it already, there is nothing to switch. Git run anyway could fail
+	// for another reason, which HEAD couldn't tell from its hook's failure.
+	if headIsBranch(ctx, branch) {
+		return "", nil
 	}
+	// Quiet, so that where its hook fails, what it printed is the hook's.
+	return gitOutput(ctx, "switch", "--quiet", "--no-guess", branch)
+}
 
-	out, err = gitOutput(ctx, "rev-parse", "HEAD")
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "resolving HEAD: "+strings.TrimSpace(out))
-		return
-	}
-	result.SHA = strings.TrimSpace(out)
-	writeJSON(w, http.StatusOK, result)
+// headIsBranch reports whether branch is the one checked out.
+func headIsBranch(ctx context.Context, branch string) bool {
+	out, err := gitOutput(ctx, "symbolic-ref", "--quiet", "HEAD")
+	return err == nil && strings.TrimSpace(out) == "refs/heads/"+branch
 }
 
 type repoBranchStatus struct {

@@ -384,7 +384,7 @@ func serveGitBridgeSocket(b *gitBridge, path string) (*http.Server, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /request", b.handleHelperRequest)
-	srv := &http.Server{Handler: mux}
+	srv := &http.Server{Handler: mux, BaseContext: requestBaseContext}
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Printf("git bridge socket: %v", err)

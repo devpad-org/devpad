@@ -1,14 +1,20 @@
 import { computed, inject, ref, watch, type InjectionKey, type Ref } from 'vue'
-import { projectApi, type RepoDiff, type RepoDiffFile, type WorkspaceBranchStatus } from '@/api/projects'
+import { projectApi, type RepoDiffFile, type WorkspaceBranchStatus } from '@/api/projects'
 import {
+  gateConfirmation,
   mergeConflictsFromError,
   mergeRequestApi,
+  pipelineGateFromError,
   type Commit,
   type CommentInput,
   type CommitLog,
+  type LookClosely,
+  type MergeRequestChange,
   type MergeRequestDetail,
   type MergeStrategy,
+  type GateConfirmation,
   type NewComment,
+  type PipelineGateRefusal,
   type Push,
   type Review,
   type ReviewComment,
@@ -20,9 +26,16 @@ import { taskApi } from '@/api/tasks'
 import { branchActionError } from '@/components/project/branchErrors'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useAiModelStore } from '@/stores/aiModels'
-import { STRATEGIES, authorName, dirName, errorText, plural, type Author, type Tone } from './format'
+import { useToastStore } from '@/stores/toasts'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import type { Pipeline } from '@/api/pipelines'
+import { PIPELINE_COPY } from '@/components/pipeline/pipelineCopy'
+import { STRATEGIES, authorName, autoMergeReason, dirName, errorText, plural, type Author, type Tone } from './format'
+import { createMrPipelines } from './useMrPipelines'
 
-const NOTICE_MS = 6000
+// The key of the toast that says what an action here did, so only the
+// latest shows.
+const TOAST_KEY = 'merge-request'
 // Comparing the workspace's branch reads both repos, so polling does it at
 // most this often.
 const WORKSPACE_CHECK_MS = 15000
@@ -43,11 +56,13 @@ export interface PushEvent {
   commits: Commit[]
 }
 
-// An entry in the activity timeline: a review's verdict, a thread, or a push.
+// An entry in the activity timeline: a review's verdict, a thread, a push,
+// or a pipeline.
 export type TimelineItem =
   | { kind: 'review'; at: string; review: Review }
   | { kind: 'thread'; at: string; thread: Thread }
   | { kind: 'push'; at: string; event: PushEvent }
+  | { kind: 'pipeline'; at: string; pipeline: Pipeline }
 
 // What the activity shows: everything, or only the threads still open.
 export type ActivityFilter = 'all' | 'open'
@@ -74,16 +89,19 @@ export interface Check {
 // up its modal. The modal creates it and provides it to its children.
 export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number>) {
   const projectStore = useActiveProjectStore()
+  const git = useWorkspaceGitStore()
   const aiModelStore = useAiModelStore()
+  const toasts = useToastStore()
 
   const mr = ref<MergeRequestDetail | null>(null)
-  const diff = ref<RepoDiff | null>(null)
+  const diff = ref<MergeRequestChange | null>(null)
+  // The files of the change devpad marks for a closer look, which come with
+  // its diff.
+  const lookClosely = computed<LookClosely | null>(() => diff.value?.lookClosely ?? null)
   // The commits the merge request proposes, or null until they load or when
   // the repo can't list them.
   const commitLog = ref<CommitLog | null>(null)
   const loadError = ref('')
-  const actionError = ref('')
-  const notice = ref('')
   const busy = ref(false)
   const section = ref<Section>('overview')
 
@@ -135,10 +153,21 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
 
   const strategy = ref<MergeStrategy>('merge')
   const pushAfterMerge = ref(true)
-  const conflicts = ref<string[] | null>(null)
+  // The files a merge the repo refused found conflicting.
+  const mergeConflicts = ref<string[] | null>(null)
   const mergeError = ref('')
+  // The pipeline gate's state you are asked to confirm merging over, with
+  // why it is shut; null while not asking.
+  const overrideAsk = ref<PipelineGateRefusal | null>(null)
 
-  let noticeTimer: ReturnType<typeof setTimeout> | null = null
+  const pipelines = createMrPipelines(projectId, mrId, mr, () => void projectStore.refreshLatestPipelines())
+  // The files that keep the branch from merging onto its target: those a
+  // refused merge found, or else those the pipeline's trial merge found,
+  // which a merge would find too.
+  const conflicts = computed(() => mergeConflicts.value ?? pipelines.gateConflicts.value)
+  // The pipeline found the branch doesn't merge onto its target as it is
+  // now, so merging waits for the conflicts to be resolved.
+  const gateConflicted = computed(() => pipelines.gate.value?.state === 'conflict')
 
   const project = computed(() => projectStore.project)
   const isOpen = computed(() => mr.value?.status === 'open')
@@ -200,6 +229,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     for (const push of mr.value?.pushes ?? []) {
       items.push({ kind: 'push', at: push.createdAt, event: { push, commits: commitGroups.value.byPush.get(push.id) ?? [] } })
     }
+    for (const pipeline of pipelines.timelinePipelines.value) items.push({ kind: 'pipeline', at: pipeline.createdAt, pipeline })
     return items.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
   })
 
@@ -234,6 +264,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   // Publishing only fast-forwards, so a workspace branch that also lacks
   // some of the project's commits must merge them first.
   const workspaceDiverged = computed(() => unpublishedCommits.value > 0 && (workspaceBranch.value?.behind ?? 0) > 0)
+  // Why the workspace's commits can't be published now, or ''.
+  const publishBlocked = computed(() => git.whyNotPublish())
 
   // The task's budget, when its agent and the reviews of this merge request
   // have spent it.
@@ -408,6 +440,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     } else if (task.value?.status === 'failed') {
       list.push({ key: 'task', tone: 'error', icon: 'warning', title: 'The task agent stopped', detail: task.value.error || undefined })
     }
+    const pipeline = pipelines.check.value
+    if (pipeline) list.push(pipeline)
     if (conflicts.value) {
       list.push({
         key: 'branch',
@@ -427,7 +461,76 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     } else {
       list.push({ key: 'branch', tone: 'success', icon: 'branch', title: `Up to date with ${m.targetBranch}`, detail: `${plural(m.ahead, 'commit')} to merge.` })
     }
+    const auto = autoMergeCheck.value
+    if (auto) list.push(auto)
     return list
+  })
+
+  // A task's merge request into a branch the project merges into
+  // automatically merges once a review agent approves it and its run ends,
+  // and once its pipeline passes when one guards the branch. The check says
+  // so, that the latest approval is about to merge it or waits for its
+  // pipeline, or that it did not and why. Without a pipeline guarding the
+  // branch the approval is all that stands in the way, and the check warns.
+  const autoMerges = computed(() => {
+    const m = mr.value
+    return !!m && m.openedBy === 'task_agent' && (project.value?.autoMergeBranches ?? []).includes(m.targetBranch)
+  })
+  const autoMergeCheck = computed<Check | null>(() => {
+    const m = mr.value
+    if (!m || !autoMerges.value) return null
+    const latest = timelineReviews.value[timelineReviews.value.length - 1]
+    const notMerged = (why: string): Check => ({
+      key: 'auto-merge',
+      tone: 'warning',
+      icon: 'warning',
+      title: 'Not merged automatically',
+      detail: `The review agent's approval didn't merge it: ${why}. Merge it yourself, or have a review agent review it again.`,
+    })
+    if (latest?.autoMergeError) return notMerged(autoMergeReason(latest))
+    // A change to the pipeline file is the user's to merge, approved or not,
+    // as the server says of the change.
+    const pipelineFile = diff.value?.pipelineFile
+    if (pipelineFile) {
+      return { key: 'auto-merge', tone: 'warning', icon: 'warning', title: "Won't merge automatically", detail: PIPELINE_COPY.autoMergePipelineFile(pipelineFile) }
+    }
+    if ((diff.value?.mergeBases ?? 1) > 1) {
+      return {
+        key: 'auto-merge',
+        tone: 'warning',
+        icon: 'warning',
+        title: "Won't merge automatically",
+        detail: `It has more than one merge base with ${m.targetBranch}, so its review couldn't read just what merging it does: merge it yourself once you've looked at its changes.`,
+      }
+    }
+    const gate = pipelines.gate.value
+    if (latest?.author === 'agent' && latest.status === 'submitted' && latest.verdict === 'approve') {
+      if (latest.finishing) {
+        const waiting = !!gate?.guarded && !gate.clear && gate.waits
+        return {
+          key: 'auto-merge',
+          tone: 'active',
+          icon: 'merged',
+          title: waiting ? `Merging into ${m.targetBranch} once the pipeline passes` : `Merging into ${m.targetBranch} automatically`,
+          detail: waiting ? PIPELINE_COPY.autoMergeWaiting(m.targetBranch) : 'The review agent approved it; devpad merges it once the agent finishes.',
+          spin: true,
+        }
+      }
+      // Devpad settled its run without a merge or a reason: the target was
+      // not merged into automatically then.
+      return notMerged(`it came before ${m.targetBranch} was merged into automatically`)
+    }
+    const reviewer = project.value?.autoReview ? 'the automatic review' : 'a review agent you start'
+    // Until the server says how the gate stands, nothing claims a pipeline
+    // guards the branch.
+    const guarded = !!gate?.guarded && gate.state !== 'closed'
+    return {
+      key: 'auto-merge',
+      tone: guarded ? 'neutral' : 'warning',
+      icon: guarded ? 'merged' : 'warning',
+      title: `Merges into ${m.targetBranch} automatically`,
+      detail: guarded ? PIPELINE_COPY.autoMergeGuarded(reviewer, m.targetBranch) : PIPELINE_COPY.autoMergeUnguarded(reviewer, m.targetBranch),
+    }
   })
 
   const strategyHint = computed(() => {
@@ -454,10 +557,14 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     return (mr.value?.comments ?? []).filter((c) => c.reviewId === review.id).length
   }
 
+  // Says what an action did, as a toast.
   function showNotice(text: string) {
-    notice.value = text
-    if (noticeTimer !== null) clearTimeout(noticeTimer)
-    noticeTimer = setTimeout(() => (notice.value = ''), NOTICE_MS)
+    toasts.show({ tone: 'success', text, key: TOAST_KEY })
+  }
+
+  // Says what an action couldn't do, as a toast that stays until dismissed.
+  function showError(text: string) {
+    toasts.show({ tone: 'error', text, key: TOAST_KEY })
   }
 
   // Bumped whenever the modal switches to another merge request, so responses
@@ -496,6 +603,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
 
   async function refresh() {
     const gen = generation
+    void pipelines.load()
     try {
       await loadDetail(gen)
       if (gen === generation) loadError.value = ''
@@ -544,8 +652,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     fileLoading.value = true
     try {
       const [before, after] = await Promise.all([
-        file.status === 'A' ? Promise.resolve('') : fileAt(d.mergeBase, file.oldPath || file.path),
-        file.status === 'D' ? Promise.resolve('') : fileAt(d.headSha, file.path),
+        file.status === 'A' ? Promise.resolve('') : fileAt(d.from, file.oldPath || file.path),
+        file.status === 'D' ? Promise.resolve('') : fileAt(d.to, file.path),
       ])
       if (request !== fileRequest) return
       oldContent.value = before ?? ''
@@ -605,6 +713,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
 
   watch([projectId, mrId], () => {
     generation++
+    pipelines.reset()
     mr.value = null
     diff.value = null
     commitLog.value = null
@@ -613,7 +722,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     fileCache.clear()
     drafts.value = []
     reviewBody.value = ''
-    conflicts.value = null
+    mergeConflicts.value = null
+    overrideAsk.value = null
     reviewOpen.value = false
     sendBackOpen.value = false
     sendBackNote.value = ''
@@ -693,14 +803,19 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     await refresh()
   }
 
-  async function act(action: () => Promise<void>, error = actionError) {
+  // Runs an action. One with a form of its own says why it failed there, in
+  // error; any other says it in a toast, which goes as the action is tried
+  // again.
+  async function act(action: () => Promise<void>, error?: Ref<string>) {
     busy.value = true
-    error.value = ''
-    notice.value = ''
+    if (error) error.value = ''
+    else toasts.dismissKey(TOAST_KEY)
     try {
       await action()
     } catch (e) {
-      error.value = errorText(e, 'Request failed')
+      const text = errorText(e, 'Request failed')
+      if (error) error.value = text
+      else showError(text)
     } finally {
       busy.value = false
     }
@@ -801,6 +916,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     if (!branch) return
     void act(async () => {
       let sha: string
+      if (publishBlocked.value) throw new Error(publishBlocked.value)
       try {
         sha = (await projectApi.publishBranch(projectId.value, branch)).sha
       } catch (e) {
@@ -844,16 +960,27 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     }, sendBackError)
   }
 
-  function merge() {
+  // Merges the merge request. While its pipeline keeps it from merging,
+  // it asks first (overrideAsk), and merges over the gate only as you saw
+  // it, its state, pipeline, head and target, which the server refuses,
+  // asking again, once any of them has moved on.
+  function merge(override?: GateConfirmation) {
+    const gate = pipelines.gate.value
+    if (!override && gate && !gate.clear && gate.overridable) {
+      overrideAsk.value = { ...gateConfirmation(gate), reason: gate.reason, overridable: true, changed: false }
+      return
+    }
     void act(async () => {
-      conflicts.value = null
+      mergeConflicts.value = null
       try {
         const res = await mergeRequestApi.merge(projectId.value, mrId.value, {
           strategy: strategy.value,
           push: pushAfterMerge.value && Boolean(project.value?.upstreamUrl),
+          overridePipeline: override,
         })
+        overrideAsk.value = null
         if (res.pushError) {
-          actionError.value = `Merged, but the push failed: ${res.pushError}`
+          showError(`Merged, but the push failed: ${res.pushError}`)
         } else {
           showNotice(res.pushed ? 'Merged and pushed upstream.' : 'Merged.')
         }
@@ -861,19 +988,33 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
       } catch (e) {
         const files = mergeConflictsFromError(e)
         if (files) {
-          conflicts.value = files
+          overrideAsk.value = null
+          mergeConflicts.value = files
           return
+        }
+        const refusal = pipelineGateFromError(e)
+        if (refusal) {
+          void pipelines.load()
+          if (refusal.overridable) {
+            overrideAsk.value = { ...refusal, changed: refusal.changed || override !== undefined }
+            return
+          }
+          overrideAsk.value = null
         }
         throw e
       }
     }, mergeError)
   }
 
+  function cancelOverride() {
+    overrideAsk.value = null
+  }
+
   function resolveConflicts() {
     const files = conflicts.value ?? []
     void act(async () => {
       await mergeRequestApi.resolveConflicts(projectId.value, mrId.value, files)
-      conflicts.value = null
+      mergeConflicts.value = null
       showNotice(`The task agent is merging ${mr.value?.targetBranch ?? 'the target branch'} in and resolving the conflicts.`)
       await refreshAll()
     }, mergeError)
@@ -888,7 +1029,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
 
   function dispose() {
     generation++
-    if (noticeTimer !== null) clearTimeout(noticeTimer)
+    pipelines.reset()
   }
 
   return {
@@ -897,10 +1038,9 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     project,
     mr,
     diff,
+    lookClosely,
     commitLog,
     loadError,
-    actionError,
-    notice,
     busy,
     section,
     selectedPath,
@@ -934,6 +1074,9 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     pushAfterMerge,
     conflicts,
     mergeError,
+    overrideAsk,
+    cancelOverride,
+    gateConflicted,
     isOpen,
     files,
     pendingAgentReview,
@@ -947,6 +1090,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     canSendBack,
     sendBackReviews,
     workspaceBranch,
+    publishBlocked,
     unpublishedCommits,
     workspaceDiverged,
     latestAgentReview,
@@ -962,6 +1106,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     markedLines,
     latestReviews,
     checks,
+    pipelines,
     strategyHint,
     strategies,
     statusIcon,

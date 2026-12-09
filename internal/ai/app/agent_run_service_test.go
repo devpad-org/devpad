@@ -354,9 +354,45 @@ func newConversationRunner(t *testing.T, repo *fakeAgentRunRepository, streamAge
 	t.Helper()
 	conversations := newFakeConversationService()
 	conversations.addConversation(testConversationID, testUserID, testWorkspaceID, turns...)
-	service := NewAgentRunService(context.Background(), repo, fakeRunnerChatService{streamAgentFn: streamAgentFn}, conversations)
+	service := NewAgentRunService(context.Background(), repo, fakeRunnerChatService{streamAgentFn: streamAgentFn}, conversations).WithModels(testModels)
 	t.Cleanup(func() { shutdownRunner(t, service) })
 	return service, conversations
+}
+
+// providerModels maps each model ID a test knows to its provider.
+type providerModels map[string]string
+
+func (m providerModels) FindModel(id string) (domain.Model, error) {
+	provider, ok := m[id]
+	if !ok {
+		return domain.Model{}, domain.ErrModelNotFound
+	}
+	return domain.Model{ID: id, Name: id, ProviderID: provider}, nil
+}
+
+var testModels = providerModels{
+	testModel:       "openai",
+	"gpt-5.4-mini":  "openai",
+	"claude-sonnet": "anthropic",
+}
+
+// heldParentStream answers the first run it starts, a parent, with a stream
+// that stays open until the runner shuts down, so the parent stays active,
+// and each later one, its sub-agents, with child.
+func heldParentStream(child func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error)) func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
+	var mu sync.Mutex
+	started := false
+	parent := make(chan domain.ClientEvent)
+	return func(ctx context.Context, req AgentChatRequest) (<-chan domain.ClientEvent, error) {
+		mu.Lock()
+		first := !started
+		started = true
+		mu.Unlock()
+		if first {
+			return parent, nil
+		}
+		return child(ctx, req)
+	}
 }
 
 func streamFrom(events <-chan domain.ClientEvent) func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
@@ -679,6 +715,67 @@ func TestAgentRunService_FailsRunWhoseRunningStatusCannotBeSaved(t *testing.T) {
 	waitForRunStatus(t, repo, next.ID, domain.AgentRunCompleted)
 }
 
+// A run's context ends with the run, however the run ends, so the runner
+// keeps nothing of it and nothing still working for it waits on.
+func TestAgentRunService_EndsTheContextOfARunThatEnded(t *testing.T) {
+	tests := []struct {
+		name   string
+		status domain.AgentRunStatus
+		end    func(repo *fakeAgentRunRepository, events chan domain.ClientEvent)
+	}{
+		{
+			name:   "finished",
+			status: domain.AgentRunCompleted,
+			end: func(_ *fakeAgentRunRepository, events chan domain.ClientEvent) {
+				events <- domain.ClientEvent{TextDelta: "done"}
+				events <- domain.ClientEvent{Done: true}
+			},
+		},
+		{
+			name:   "stream closed",
+			status: domain.AgentRunCompleted,
+			end: func(_ *fakeAgentRunRepository, events chan domain.ClientEvent) {
+				close(events)
+			},
+		},
+		{
+			// The stream's sender is still going and, unread, would wait
+			// on the context for ever.
+			name:   "event not saved",
+			status: domain.AgentRunFailed,
+			end: func(repo *fakeAgentRunRepository, events chan domain.ClientEvent) {
+				repo.failAppends(errors.New("disk full"))
+				events <- domain.ClientEvent{TextDelta: "lost"}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newFakeAgentRunRepository()
+			events := make(chan domain.ClientEvent, 2)
+			runCtx := make(chan context.Context, 1)
+			service, _ := newConversationRunner(t, repo, func(ctx context.Context, _ AgentChatRequest) (<-chan domain.ClientEvent, error) {
+				runCtx <- ctx
+				return events, nil
+			})
+
+			run := startTestRun(t, service, "build it")
+			ctx := <-runCtx
+			tt.end(repo, events)
+
+			waitForRunStatus(t, repo, run.ID, tt.status)
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("expected the run's context to end with the run")
+			}
+			if service.isActive(run.ID) {
+				t.Fatal("expected the runner to forget the run")
+			}
+		})
+	}
+}
+
 func TestAgentRunService_RejectsSecondRunWhileConversationIsActive(t *testing.T) {
 	repo := newFakeAgentRunRepository()
 	first := make(chan domain.ClientEvent, 1)
@@ -897,18 +994,16 @@ func TestAgentRunService_RepairsToolCallsMissingFromSavedHistory(t *testing.T) {
 
 func TestAgentRunService_DoesNotPersistChildRunConversation(t *testing.T) {
 	repo := newFakeAgentRunRepository()
-	service, conversations := newConversationRunner(t, repo, func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
+	service, conversations := newConversationRunner(t, repo, heldParentStream(func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
 		ch := make(chan domain.ClientEvent, 2)
 		ch <- domain.ClientEvent{TextDelta: "child output"}
 		ch <- domain.ClientEvent{Done: true}
 		close(ch)
 		return ch, nil
-	})
+	}))
 
-	parent := &domain.AgentRun{UserID: testUserID, WorkspaceID: testWorkspaceID, ConversationID: testConversationID, Model: "gpt-5.4", Status: domain.AgentRunRunning}
-	if err := repo.CreateRun(context.Background(), parent); err != nil {
-		t.Fatalf("create parent: %v", err)
-	}
+	parent := startTestRun(t, service, "parent")
+	parentAppends := conversations.appendCount()
 
 	child, err := service.StartChildRun(context.Background(), parent.ID, StartChildAgentRunRequest{
 		UserID:         testUserID,
@@ -922,7 +1017,7 @@ func TestAgentRunService_DoesNotPersistChildRunConversation(t *testing.T) {
 	}
 	waitForRunStatus(t, repo, child.ID, domain.AgentRunCompleted)
 
-	if n := conversations.appendCount(); n != 0 {
+	if n := conversations.appendCount() - parentAppends; n != 0 {
 		t.Fatalf("expected child run not to write to the conversation, got %d appends", n)
 	}
 }
@@ -1002,12 +1097,12 @@ func TestAgentRunService_CancelRunCancelsActiveRun(t *testing.T) {
 
 func TestAgentRunService_StartChildRunPersistsParentRun(t *testing.T) {
 	repo := newFakeAgentRunRepository()
-	service, _ := newConversationRunner(t, repo, func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
+	service, _ := newConversationRunner(t, repo, heldParentStream(func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
 		ch := make(chan domain.ClientEvent, 1)
 		ch <- domain.ClientEvent{Done: true}
 		close(ch)
 		return ch, nil
-	})
+	}))
 
 	parent := startTestRun(t, service, "parent")
 	child, err := service.StartChildRun(context.Background(), parent.ID, StartChildAgentRunRequest{
@@ -1027,28 +1122,75 @@ func TestAgentRunService_StartChildRunPersistsParentRun(t *testing.T) {
 	}
 }
 
+// A sub-agent runs on a model of its parent's provider: another provider's
+// model is refused before the run is made.
+func TestAgentRunService_StartChildRunKeepsTheParentsProvider(t *testing.T) {
+	repo := newFakeAgentRunRepository()
+	var started []string
+	service, _ := newConversationRunner(t, repo, heldParentStream(func(_ context.Context, req AgentChatRequest) (<-chan domain.ClientEvent, error) {
+		started = append(started, req.Model)
+		ch := make(chan domain.ClientEvent, 1)
+		ch <- domain.ClientEvent{Done: true}
+		close(ch)
+		return ch, nil
+	}))
+
+	parent := startTestRun(t, service, "parent")
+	start := func(model string) error {
+		_, err := service.StartChildRun(context.Background(), parent.ID, StartChildAgentRunRequest{
+			UserID:      testUserID,
+			WorkspaceID: testWorkspaceID,
+			Model:       model,
+			Prompt:      "child",
+		})
+		return err
+	}
+
+	if err := start("gpt-5.4-mini"); err != nil {
+		t.Fatalf("expected a child on the parent's provider to start, got %v", err)
+	}
+	if err := start("claude-sonnet"); !errors.Is(err, domain.ErrSubAgentProvider) {
+		t.Fatalf("expected another provider's model to be refused, got %v", err)
+	}
+	if err := start("unknown-model"); !errors.Is(err, domain.ErrModelNotFound) {
+		t.Fatalf("expected an unknown model to be refused, got %v", err)
+	}
+	_, err := service.StartChildRun(context.Background(), parent.ID, StartChildAgentRunRequest{
+		UserID:      testUserID,
+		WorkspaceID: testWorkspaceID,
+		Model:       "gpt-5.4-mini",
+		Prompt:      "child",
+		Thinking:    &domain.ThinkingConfig{Effort: "high"},
+	})
+	if !errors.Is(err, domain.ErrThinkingEffortNotSupported) {
+		t.Fatalf("expected an effort the model does not support to be refused, got %v", err)
+	}
+
+	if len(started) != 1 || started[0] != "gpt-5.4-mini" {
+		t.Fatalf("expected only the same-provider child to start, got %v", started)
+	}
+	runs, err := repo.ListRuns(context.Background(), testUserID, testWorkspaceID)
+	if err != nil {
+		t.Fatalf("list runs: %v", err)
+	}
+	if len(runs) != 2 {
+		t.Fatalf("expected no run to be made for a refused child, got %d runs", len(runs))
+	}
+}
+
 func TestAgentRunService_StartChildRunLimitsActiveChildren(t *testing.T) {
 	repo := newFakeAgentRunRepository()
-	service, _ := newConversationRunner(t, repo, func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
-		t.Fatal("child run should not start when active child limit is reached")
-		return nil, nil
-	})
+	service, _ := newConversationRunner(t, repo, heldParentStream(func(context.Context, AgentChatRequest) (<-chan domain.ClientEvent, error) {
+		t.Error("child run should not start when active child limit is reached")
+		return nil, errors.New("not started")
+	}))
 
-	parent := &domain.AgentRun{
-		UserID:      8,
-		WorkspaceID: 3,
-		Model:       "gpt-5.4",
-		Status:      domain.AgentRunRunning,
-		InputTurns:  []domain.Turn{domain.NewTextTurn(domain.RoleUser, "parent")},
-	}
-	if err := repo.CreateRun(context.Background(), parent); err != nil {
-		t.Fatalf("create parent: %v", err)
-	}
+	parent := startTestRun(t, service, "parent")
 	for i := 0; i < maxActiveChildRunsPerParent; i++ {
 		child := &domain.AgentRun{
 			ParentRunID: parent.ID,
-			UserID:      8,
-			WorkspaceID: 3,
+			UserID:      testUserID,
+			WorkspaceID: testWorkspaceID,
 			Model:       "gpt-5.4",
 			Status:      domain.AgentRunRunning,
 			InputTurns:  []domain.Turn{domain.NewTextTurn(domain.RoleUser, "child")},
@@ -1059,8 +1201,8 @@ func TestAgentRunService_StartChildRunLimitsActiveChildren(t *testing.T) {
 	}
 
 	_, err := service.StartChildRun(context.Background(), parent.ID, StartChildAgentRunRequest{
-		UserID:      8,
-		WorkspaceID: 3,
+		UserID:      testUserID,
+		WorkspaceID: testWorkspaceID,
 		Model:       "gpt-5.4",
 		Prompt:      "another child",
 	})

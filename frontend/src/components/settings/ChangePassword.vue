@@ -2,17 +2,24 @@
 import { ref } from 'vue'
 import { settingsApi } from '@/api/settings'
 import { passwordProblem } from '@/utils/password'
+import { useToastStore } from '@/stores/toasts'
+
+// The key of the toast that says the password was changed.
+const TOAST_KEY = 'settings-password'
+
+const toasts = useToastStore()
 
 const currentPassword = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
+// Why the password couldn't be changed, beside the button. That it was is
+// said in a toast.
 const error = ref('')
-const success = ref('')
 const submitting = ref(false)
 
 async function save() {
   error.value = ''
-  success.value = ''
+  toasts.dismissKey(TOAST_KEY)
 
   if (!currentPassword.value || !newPassword.value || !confirmPassword.value) {
     error.value = 'All fields are required'
@@ -31,7 +38,7 @@ async function save() {
   submitting.value = true
   try {
     await settingsApi.changePassword(currentPassword.value, newPassword.value)
-    success.value = 'Password changed successfully'
+    toasts.show({ tone: 'success', text: 'Password changed', key: TOAST_KEY })
     currentPassword.value = ''
     newPassword.value = ''
     confirmPassword.value = ''
@@ -49,9 +56,6 @@ async function save() {
       <h3 class="card-name">Password</h3>
     </div>
     <p class="card-desc">Update your account password. It must be at least 8 characters.</p>
-
-    <div v-if="error" class="alert alert-error">{{ error }}</div>
-    <div v-if="success" class="alert alert-success">{{ success }}</div>
 
     <form @submit.prevent="save">
       <div class="form-field">
@@ -90,6 +94,7 @@ async function save() {
         </div>
       </div>
       <div class="card-actions">
+        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
         <div class="card-buttons">
           <button type="submit" class="btn-primary" :disabled="submitting">
             {{ submitting ? 'Changing...' : 'Change password' }}

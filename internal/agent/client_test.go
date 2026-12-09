@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -175,14 +176,77 @@ func TestReadCommandOutputRefusesOversizedResponses(t *testing.T) {
 	defer srv.Close()
 	c := &Client{baseURL: srv.URL, http: srv.Client()}
 
-	got, err := c.ReadCommandOutput(context.Background(), "cmd", 0, 64*1024, 0)
+	got, err := c.ReadCommandOutput(context.Background(), "cmd", CommandOutputOptions{MaxBytes: 64 * 1024})
 	if err != nil || got.Output != "ok" {
 		t.Fatalf("read: %+v %v", got, err)
 	}
 	// A workspace that ignores max_bytes.
 	output = strings.Repeat("x", maxCommandOutputResponse+1)
-	if _, err := c.ReadCommandOutput(context.Background(), "cmd", 0, 64*1024, 0); err == nil {
+	if _, err := c.ReadCommandOutput(context.Background(), "cmd", CommandOutputOptions{MaxBytes: 64 * 1024}); err == nil {
 		t.Fatal("expected an oversized response refused")
+	}
+}
+
+func TestWaitCommandAsksTheAgentToWait(t *testing.T) {
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
+		json.NewEncoder(w).Encode(ManagedCommand{CommandID: "cmd_1", Status: "exited"})
+	}))
+	defer srv.Close()
+	c := &Client{baseURL: srv.URL, http: srv.Client()}
+
+	if got, err := c.WaitCommand(context.Background(), "cmd_1", 90*time.Second); err != nil || got.Status != "exited" {
+		t.Fatalf("wait: %+v %v", got, err)
+	}
+	if _, err := c.CommandStatus(context.Background(), "cmd_1"); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	want := []string{"GET /api/commands/cmd_1?wait_ms=90000", "GET /api/commands/cmd_1?"}
+	if strings.Join(asked, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("asked %q, want %q", asked, want)
+	}
+}
+
+func TestCommandCallsRefuseOversizedResponses(t *testing.T) {
+	command, status := "make", http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		if status != http.StatusOK {
+			json.NewEncoder(w).Encode(map[string]string{"error": command})
+			return
+		}
+		json.NewEncoder(w).Encode(ManagedCommand{CommandID: "cmd_1", Command: command, Status: "running"})
+	}))
+	defer srv.Close()
+	c := &Client{baseURL: srv.URL, http: srv.Client()}
+	calls := map[string]func() (*ManagedCommand, error){
+		"start": func() (*ManagedCommand, error) {
+			return c.StartCommand(context.Background(), CommandSourceAgent, "make", "")
+		},
+		"foreground": func() (*ManagedCommand, error) {
+			return c.StartForegroundCommand(context.Background(), "make", "", time.Minute)
+		},
+		"wait": func() (*ManagedCommand, error) { return c.WaitCommand(context.Background(), "cmd_1", time.Second) },
+		"stop": func() (*ManagedCommand, error) { return c.StopCommand(context.Background(), "cmd_1") },
+	}
+	for name, call := range calls {
+		if got, err := call(); err != nil || got.Command != "make" {
+			t.Fatalf("%s: %+v %v", name, got, err)
+		}
+	}
+	// A workspace that answers with more than any status holds.
+	command = strings.Repeat("x", maxCommandStatusResponse)
+	for name, call := range calls {
+		if _, err := call(); err == nil || !strings.Contains(err.Error(), "decoding response") {
+			t.Fatalf("%s: expected an oversized status refused, got %v", name, err)
+		}
+	}
+	// Or with an error larger than any it sends.
+	command, status = strings.Repeat("x", maxErrorResponse), http.StatusInternalServerError
+	var agentErr *AgentError
+	if _, err := c.WaitCommand(context.Background(), "cmd_1", 0); !errors.As(err, &agentErr) || agentErr.Message != "unexpected status 500" {
+		t.Fatalf("expected an oversized error refused, got %v", err)
 	}
 }
 
@@ -226,6 +290,85 @@ func TestRepoReadRefusesAnAnswerToAnotherRequest(t *testing.T) {
 		answer = bad
 		if _, err := c.RepoRead(context.Background(), in); err == nil {
 			t.Errorf("expected %s refused", bad)
+		}
+	}
+}
+
+func TestStartForegroundCommandSendsItsTimeout(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = nil
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		json.NewEncoder(w).Encode(ManagedCommand{CommandID: "cmd_1", Status: "running"})
+	}))
+	defer srv.Close()
+	c := &Client{baseURL: srv.URL, http: srv.Client()}
+
+	if _, err := c.StartForegroundCommand(context.Background(), "make", "", 90*time.Second); err != nil {
+		t.Fatalf("start foreground: %v", err)
+	}
+	if got["foreground"] != true || got["timeout_ms"] != float64(90000) {
+		t.Fatalf("sent %v, want foreground with timeout_ms 90000", got)
+	}
+	if _, err := c.StartCommand(context.Background(), CommandSourceAgent, "npm run dev", ""); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if _, ok := got["timeout_ms"]; ok || got["foreground"] != nil {
+		t.Fatalf("sent %v for a long-running command, want neither foreground nor timeout_ms", got)
+	}
+}
+
+func TestParseErrorKeepsHowManyConflictsTheAgentLeftOut(t *testing.T) {
+	body := `{"error":"task/1 conflicts with main","conflicts":["a.go","b.go"],"conflict_count":5}`
+	err := parseError(&http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(body))})
+	var agentErr *AgentError
+	if !errors.As(err, &agentErr) || agentErr.ConflictCount != 5 || agentErr.ConflictsLeftOut() != 3 {
+		t.Fatalf("expected 3 of 5 conflicts left out, got %+v", err)
+	}
+	// An agent that names every conflict leaves none out.
+	all := &AgentError{Conflicts: []string{"a.go"}}
+	if all.ConflictsLeftOut() != 0 {
+		t.Fatalf("expected none left out, got %d", all.ConflictsLeftOut())
+	}
+}
+
+// A switch to a project branch that git failed part-way may have rewritten
+// files, which a 409 that turned it down before git ran hasn't.
+func TestParseErrorSaysWhereGitFailedPartWay(t *testing.T) {
+	for _, tc := range []struct {
+		body        string
+		reloadFiles bool
+	}{
+		{`{"error":"switching to x: fatal: z.bin: smudge filter lfs failed","reloadFiles":true}`, true},
+		{`{"error":"Git is busy with stage. Try again once it finishes.","reason":"busy"}`, false},
+	} {
+		err := parseError(&http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(tc.body))})
+		var agentErr *AgentError
+		if !errors.As(err, &agentErr) || agentErr.ReloadFiles != tc.reloadFiles {
+			t.Fatalf("%s: reloadFiles = %v, want %v", tc.body, agentErr.ReloadFiles, tc.reloadFiles)
+		}
+	}
+}
+
+// A workspace agent refuses a repo route with 409 both when other git work
+// holds the repo, which is worth trying again, and for the route's own
+// reasons, which are not; only the reason tells them apart.
+func TestParseErrorTellsABusyRepoFromOtherConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		busy bool
+	}{
+		{`{"error":"Git is busy with stage. Try again once it finishes.","reason":"busy"}`, true},
+		{`{"error":"A merge is stopped part-way. Finish or abort it first.","reason":"operation_in_progress"}`, false},
+		{`{"error":"the repository has changed since devpad made it; it was left in place"}`, false},
+	} {
+		err := parseError(&http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(tc.body))})
+		var agentErr *AgentError
+		if !errors.As(err, &agentErr) || agentErr.Busy() != tc.busy {
+			t.Fatalf("%s: busy = %v, want %v", tc.body, agentErr.Busy(), tc.busy)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package minimax
 
 import (
 	"io"
+	"math"
 	"strings"
 	"testing"
 
@@ -66,9 +67,13 @@ func TestAdapterModelsArePriced(t *testing.T) {
 		}
 	}
 
-	m3, _ := domain.ModelByID(NewAdapter().Models(), "MiniMax-M3")
 	long := domain.Usage{InputTokens: 600_000, OutputTokens: 1_000_000}
+	m3, _ := domain.ModelByID(NewAdapter().Models(), "MiniMax-M3")
 	if got := m3.Pricing.Cost(long); got != 0.36+2.40 {
-		t.Fatalf("long-context cost = %v, want %v", got, 0.36+2.40)
+		t.Fatalf("M3 long-context cost = %v, want %v", got, 0.36+2.40)
+	}
+	m4, _ := domain.ModelByID(NewAdapter().Models(), "MiniMax-M4")
+	if got, want := m4.Pricing.Cost(long), 0.48+3.10; math.Abs(got-want) > 1e-9 {
+		t.Fatalf("M4 cost of a long prompt = %v, want %v at its only prices", got, want)
 	}
 }

@@ -33,10 +33,62 @@ export interface Task {
   // means no limit. costUsd counts only models with known prices.
   budgetUsd: number
   costUsd: number
+  // Links to the project's other tasks, by id. A task waits for those it is
+  // blockedBy; blocked says one of them is not merged yet, and
+  // startWhenUnblocked that its agent starts once none is.
+  blockedBy: number[]
+  blocks: number[]
+  related: number[]
+  blocked: boolean
+  startWhenUnblocked: boolean
   error: string
+  // How many times in a row devpad sent the task back because its merge
+  // request's pipeline failed, and why the latest failure waits for you.
+  pipelineRounds: PipelineRounds
   createdAt: string
   updatedAt: string
 }
+
+// Why a task's latest pipeline failure waits for you rather than going back
+// to its agent: it already had its automatic rounds, its last round failed
+// the same way as the one before or brought nothing new, its budget is
+// spent, or devpad couldn't start the agent. Empty when it doesn't wait. As
+// the server's PipelineHolds.
+export type PipelineHold = '' | 'limit' | 'stuck' | 'budget' | 'not_started'
+
+// A task's automatic pipeline rounds: count of limit sent in a row since you
+// last stepped in or the pipeline last passed.
+export interface PipelineRounds {
+  count: number
+  limit: number
+  held: PipelineHold
+}
+
+// Who wrote a task comment: the user, the agent working on the task, or the
+// assistant in the project workspace.
+export type TaskCommentAuthor = 'user' | 'task_agent' | 'assistant'
+
+// A comment on a task. Its author can edit it, and every version is kept:
+// body is the latest, revisions counts them all, the first included.
+export interface TaskComment {
+  id: number
+  taskId: number
+  author: TaskCommentAuthor
+  body: string
+  revisions: number
+  createdAt: string
+  // When the latest version was written.
+  updatedAt: string
+}
+
+export interface TaskCommentRevision {
+  id: number
+  body: string
+  createdAt: string
+}
+
+// How a task is linked to another, from the first task's side.
+export type TaskLinkKind = 'blocked_by' | 'blocks' | 'related'
 
 export interface AgentSettings {
   agentId?: string
@@ -52,7 +104,15 @@ export const taskApi = {
   // Without budgetUsd the task gets the user's default budget; zero means no limit.
   create(
     projectId: number,
-    input: { title: string; body: string; start: boolean; baseBranch?: string; budgetUsd?: number } & AgentSettings,
+    input: {
+      title: string
+      body: string
+      start: boolean
+      baseBranch?: string
+      budgetUsd?: number
+      blockedBy?: number[]
+      related?: number[]
+    } & AgentSettings,
   ): Promise<{ task: Task }> {
     return apiClient.post(`/api/projects/${projectId}/tasks`, input)
   },
@@ -85,5 +145,39 @@ export const taskApi = {
 
   cancel(projectId: number, id: number): Promise<{ task: Task }> {
     return apiClient.post(`/api/projects/${projectId}/tasks/${id}/cancel`, {})
+  },
+
+  // Drops a blocked task's request to start when unblocked.
+  cancelStart(projectId: number, id: number): Promise<{ task: Task }> {
+    return apiClient.post(`/api/projects/${projectId}/tasks/${id}/cancel-start`, {})
+  },
+
+  link(projectId: number, id: number, kind: TaskLinkKind, otherId: number): Promise<{ task: Task }> {
+    return apiClient.post(`/api/projects/${projectId}/tasks/${id}/links`, { kind, taskId: otherId })
+  },
+
+  // Removes the link between two tasks, whichever kind it is. Both tasks'
+  // links change, and a task the link held back may start, so reload the list.
+  unlink(projectId: number, id: number, otherId: number): Promise<void> {
+    return apiClient.delete(`/api/projects/${projectId}/tasks/${id}/links/${otherId}`)
+  },
+
+  comments(projectId: number, id: number): Promise<{ comments: TaskComment[] }> {
+    return apiClient.get(`/api/projects/${projectId}/tasks/${id}/comments`)
+  },
+
+  addComment(projectId: number, id: number, body: string): Promise<{ comment: TaskComment }> {
+    return apiClient.post(`/api/projects/${projectId}/tasks/${id}/comments`, { body })
+  },
+
+  // Replaces the text of one of the user's own comments; the earlier
+  // versions are kept.
+  editComment(projectId: number, id: number, commentId: number, body: string): Promise<{ comment: TaskComment }> {
+    return apiClient.put(`/api/projects/${projectId}/tasks/${id}/comments/${commentId}`, { body })
+  },
+
+  // Every version of a comment, oldest first.
+  commentRevisions(projectId: number, id: number, commentId: number): Promise<{ revisions: TaskCommentRevision[] }> {
+    return apiClient.get(`/api/projects/${projectId}/tasks/${id}/comments/${commentId}/revisions`)
   },
 }

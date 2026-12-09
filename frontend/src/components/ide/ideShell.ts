@@ -1,13 +1,9 @@
 import type { InjectionKey, Ref } from 'vue'
 
 // Asks the user before an action throws away unsaved editor changes. It
-// resolves true when there are none, or when the user agrees to lose them.
+// resolves true when there are none, or when the user agrees to lose them
+// and the IDE still shows the workspace it asked about.
 export const confirmDiscardKey: InjectionKey<(message: string) => Promise<boolean>> = Symbol('confirmDiscard')
-
-// How the project workspace's git state moved. A checkout changes the
-// files; a commit or a new branch ("head") moves HEAD but leaves them as they
-// are; publish and sync move only refs.
-export type BranchChange = 'checkout' | 'head' | 'publish' | 'sync'
 
 // What the project shell offers the panels and modals inside it.
 export interface IdeShell {

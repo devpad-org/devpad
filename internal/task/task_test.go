@@ -26,6 +26,9 @@ type memRepo struct {
 	mu     sync.Mutex
 	nextID int64
 	tasks  map[int64]Task
+	// links are stored as the SQLite repository stores them, with the
+	// project of each.
+	links []memLink
 	// costErr fails RecordCost when set.
 	costErr error
 }
@@ -104,11 +107,98 @@ func (r *memRepo) RecordCost(_ context.Context, id int64, spentUSD float64) erro
 	return nil
 }
 
+// Delete removes the task's links with it, as the foreign keys do.
 func (r *memRepo) Delete(_ context.Context, id int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.tasks, id)
+	kept := r.links[:0]
+	for _, l := range r.links {
+		if l.From != id && l.To != id {
+			kept = append(kept, l)
+		}
+	}
+	r.links = kept
 	return nil
+}
+
+type memLink struct {
+	Link
+	projectID int64
+}
+
+func (r *memRepo) CreateLink(_ context.Context, projectID int64, link Link) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, l := range r.links {
+		if min(l.From, l.To) == min(link.From, link.To) && max(l.From, l.To) == max(link.From, link.To) {
+			return ErrAlreadyLinked
+		}
+	}
+	r.links = append(r.links, memLink{Link: Link{From: link.From, To: link.To, Blocks: link.Blocks}, projectID: projectID})
+	return nil
+}
+
+func (r *memRepo) DeleteLink(_ context.Context, a, b int64) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, l := range r.links {
+		if (l.From == a && l.To == b) || (l.From == b && l.To == a) {
+			r.links = append(r.links[:i], r.links[i+1:]...)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *memRepo) ListLinks(_ context.Context, projectID int64) ([]Link, error) {
+	return r.linksWhere(func(l memLink) bool { return l.projectID == projectID }), nil
+}
+
+func (r *memRepo) LinksOf(_ context.Context, taskID int64) ([]Link, error) {
+	return r.linksWhere(func(l memLink) bool { return l.From == taskID || l.To == taskID }), nil
+}
+
+func (r *memRepo) GetByWorkspaceID(_ context.Context, workspaceID int64) (*Task, error) {
+	var found *Task
+	for _, t := range r.filter(func(t Task) bool { return t.WorkspaceID == workspaceID }) {
+		if found == nil || t.ID > found.ID {
+			found = t
+		}
+	}
+	return found, nil
+}
+
+// Comments live in SQLite, whose triggers keep their history, so they are
+// tested against it (comments_test.go) rather than here.
+var errNoMemComments = errors.New("memRepo does not store comments")
+
+func (r *memRepo) CreateComment(context.Context, *Comment, int) error { return errNoMemComments }
+func (r *memRepo) GetComment(context.Context, int64) (*Comment, error) {
+	return nil, errNoMemComments
+}
+func (r *memRepo) ListComments(context.Context, int64) ([]*Comment, error) {
+	return nil, errNoMemComments
+}
+func (r *memRepo) EditComment(context.Context, int64, Author, string) (*Comment, error) {
+	return nil, errNoMemComments
+}
+func (r *memRepo) ListCommentRevisions(context.Context, int64) ([]*CommentRevision, error) {
+	return nil, errNoMemComments
+}
+
+func (r *memRepo) linksWhere(keep func(memLink) bool) []Link {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []Link
+	for _, l := range r.links {
+		if keep(l) {
+			link := l.Link
+			link.FromStatus = r.tasks[l.From].Status
+			out = append(out, link)
+		}
+	}
+	return out
 }
 
 // fakeSandboxes plays both the project service and the workspace lifecycle.
@@ -591,7 +681,15 @@ func setup(t *testing.T) *env {
 		defaults:  fakeDefaults{},
 		budgets:   &fakeBudgets{},
 	}
-	e.svc = NewService(e.repo, e.sandboxes, workspaceLifecycle{e.sandboxes}, e.runs, e.convs, e.defaults, e.budgets).(*service)
+	e.svc = NewService(Deps{
+		Repo:          e.repo,
+		Projects:      e.sandboxes,
+		Workspaces:    workspaceLifecycle{e.sandboxes},
+		Runs:          e.runs,
+		Conversations: e.convs,
+		Defaults:      e.defaults,
+		Budgets:       e.budgets,
+	}).(*service)
 	e.runs.onFinish = e.svc.RunFinished
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1844,6 +1942,24 @@ func TestRepositoryAgainstMigratedSchema(t *testing.T) {
 	}
 	if _, err := conn.Exec(`UPDATE tasks SET status = 'bogus' WHERE id = ?`, task.ID); err == nil {
 		t.Fatal("expected the status CHECK constraint to reject an unknown status")
+	}
+	// The database keeps every hold devpad has, and only those.
+	for _, held := range PipelineHolds() {
+		task.PipelineRounds.Held = held
+		if err := repo.Update(ctx, task); err != nil {
+			t.Fatalf("holding %q: %v", held, err)
+		}
+	}
+	task.PipelineRounds.Held = "nonsense"
+	if err := repo.Update(ctx, task); err == nil {
+		t.Fatal("expected an unknown hold refused")
+	}
+	if _, err := conn.Exec(`INSERT INTO tasks (project_id, user_id, title, body, status, pipeline_held) VALUES (?, ?, 't', 'b', 'todo', 'nonsense')`, projectID, userID); err == nil {
+		t.Fatal("expected a task inserted with an unknown hold refused")
+	}
+	task.PipelineRounds.Held = HoldNone
+	if err := repo.Update(ctx, task); err != nil {
+		t.Fatalf("holding nothing: %v", err)
 	}
 
 	// Deleting the sandbox clears the links but keeps the task.

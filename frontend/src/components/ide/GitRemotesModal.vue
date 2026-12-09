@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { gitApi, type GitRemote } from '@/api/git'
+import { gitApi, type GitAction, type GitActionOptions, type GitRemote } from '@/api/git'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 
+// Lists the workspace repo's remotes, to add, rename, repoint or remove
+// them. Its actions run through the workspace git store, and it says how
+// they went itself.
 const props = defineProps<{
   show: boolean
   workspaceId: number
@@ -9,8 +13,9 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  updated: []
 }>()
+
+const git = useWorkspaceGitStore()
 
 const remotes = ref<GitRemote[]>([])
 const loading = ref(false)
@@ -59,48 +64,39 @@ async function fetchRemotes() {
   }
 }
 
+// Runs a remote action, saying how it went in the dialog.
+async function remoteAction(action: GitAction, opts: GitActionOptions, done: string, failed: string): Promise<boolean> {
+  error.value = ''
+  actionMessage.value = ''
+  const { read, notice } = await git.run(action, opts, { done, failed }, { quiet: true })
+  if (read.outcome === 'done') {
+    actionMessage.value = done
+    await fetchRemotes()
+    return true
+  }
+  if (notice) error.value = notice.detail ? `${notice.text}: ${notice.detail}` : notice.text
+  return false
+}
+
 async function addRemote() {
   const name = addName.value.trim()
   const url = addUrl.value.trim()
   if (!name || !url) return
 
   addLoading.value = true
-  error.value = ''
-  actionMessage.value = ''
   try {
-    const result = await gitApi.action(props.workspaceId, 'remote-add', { remote: name, url })
-    if (result.success) {
-      actionMessage.value = `Added remote "${name}"`
+    if (await remoteAction('remote-add', { remote: name, url }, `Added remote "${name}"`, "Couldn't add the remote")) {
       addName.value = ''
       addUrl.value = ''
       showAddForm.value = false
-      await fetchRemotes()
-      emit('updated')
-    } else {
-      error.value = result.error || result.output || 'Failed to add remote'
     }
-  } catch (e: any) {
-    error.value = e.message || 'Failed to add remote'
   } finally {
     addLoading.value = false
   }
 }
 
-async function removeRemote(name: string) {
-  error.value = ''
-  actionMessage.value = ''
-  try {
-    const result = await gitApi.action(props.workspaceId, 'remote-remove', { remote: name })
-    if (result.success) {
-      actionMessage.value = `Removed remote "${name}"`
-      await fetchRemotes()
-      emit('updated')
-    } else {
-      error.value = result.error || result.output || 'Failed to remove remote'
-    }
-  } catch (e: any) {
-    error.value = e.message || 'Failed to remove remote'
-  }
+function removeRemote(name: string) {
+  return remoteAction('remote-remove', { remote: name }, `Removed remote "${name}"`, "Couldn't remove the remote")
 }
 
 function startEdit(remote: GitRemote) {
@@ -119,20 +115,10 @@ async function saveUrl(name: string) {
   if (!url) return
 
   editLoading.value = true
-  error.value = ''
-  actionMessage.value = ''
   try {
-    const result = await gitApi.action(props.workspaceId, 'remote-set-url', { remote: name, url })
-    if (result.success) {
-      actionMessage.value = `Updated URL for "${name}"`
+    if (await remoteAction('remote-set-url', { remote: name, url }, `Updated URL for "${name}"`, "Couldn't update the URL")) {
       editingRemote.value = null
-      await fetchRemotes()
-      emit('updated')
-    } else {
-      error.value = result.error || result.output || 'Failed to update URL'
     }
-  } catch (e: any) {
-    error.value = e.message || 'Failed to update URL'
   } finally {
     editLoading.value = false
   }
@@ -157,23 +143,10 @@ async function saveRename(oldName: string) {
   }
 
   renameLoading.value = true
-  error.value = ''
-  actionMessage.value = ''
   try {
-    const result = await gitApi.action(props.workspaceId, 'remote-rename', {
-      remote: oldName,
-      newName,
-    })
-    if (result.success) {
-      actionMessage.value = `Renamed "${oldName}" to "${newName}"`
+    if (await remoteAction('remote-rename', { remote: oldName, newName }, `Renamed "${oldName}" to "${newName}"`, "Couldn't rename the remote")) {
       renamingRemote.value = null
-      await fetchRemotes()
-      emit('updated')
-    } else {
-      error.value = result.error || result.output || 'Failed to rename remote'
     }
-  } catch (e: any) {
-    error.value = e.message || 'Failed to rename remote'
   } finally {
     renameLoading.value = false
   }

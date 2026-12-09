@@ -3,10 +3,12 @@ package project
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
 	"github.com/devpad-org/devpad/internal/auth"
@@ -33,7 +35,7 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]map[string]any, 0, len(projects))
 	for _, p := range projects {
-		items = append(items, projectResponse(p))
+		items = append(items, Response(p))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": items})
 }
@@ -94,7 +96,7 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		handleServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"project": projectResponse(p)})
+	writeJSON(w, http.StatusCreated, map[string]any{"project": Response(p)})
 }
 
 // HandleGet returns a single project.
@@ -109,7 +111,7 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 		handleServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"project": projectResponse(p)})
+	writeJSON(w, http.StatusOK, map[string]any{"project": Response(p)})
 }
 
 // HandleUpdate updates a project's editable fields.
@@ -136,7 +138,7 @@ func (h *Handler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 		handleServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"project": projectResponse(p)})
+	writeJSON(w, http.StatusOK, map[string]any{"project": Response(p)})
 }
 
 // HandleSetBranches changes a project's default branch and the other
@@ -148,8 +150,10 @@ func (h *Handler) HandleSetBranches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		DefaultBranch     string   `json:"defaultBranch"`
-		ProtectedBranches []string `json:"protectedBranches"`
+		DefaultBranch     string    `json:"defaultBranch"`
+		ProtectedBranches []string  `json:"protectedBranches"`
+		AutoMergeBranches *[]string `json:"autoMergeBranches"`
+		PipelineBranches  *[]string `json:"pipelineBranches"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -160,7 +164,7 @@ func (h *Handler) HandleSetBranches(w http.ResponseWriter, r *http.Request) {
 		handleServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"project": projectResponse(p)})
+	writeJSON(w, http.StatusOK, map[string]any{"project": Response(p)})
 }
 
 // HandleDeleteBranch deletes a branch of the project, only while it points
@@ -388,7 +392,7 @@ func (h *Handler) HandleSetUpstream(w http.ResponseWriter, r *http.Request) {
 		handleServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"project": projectResponse(p)})
+	writeJSON(w, http.StatusOK, map[string]any{"project": Response(p)})
 }
 
 // HandleSyncUpstream fetches the upstream and fast-forwards the protected
@@ -462,20 +466,39 @@ func (h *Handler) HandleOpenWorkspace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, map[string]any{"workspace": sandboxResponse(ws)})
 }
 
-// HandleCheckoutWorkspaceBranch checks out a canonical branch in the
-// project workspace.
+// HandleCheckoutWorkspaceBranch starts checking out a canonical branch in
+// the project workspace, as the git job the request names, and answers with
+// the job, once it has ended if that is within wait_ms. The job is read, and
+// stopped, as any of the workspace's git jobs is.
 func (h *Handler) HandleCheckoutWorkspaceBranch(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
-	id, branch, ok := workspaceBranchRequest(w, r)
+	id, ok := pathID(w, r, "id")
 	if !ok {
 		return
 	}
-	result, err := h.service.CheckoutWorkspaceBranch(r.Context(), user.ID, id, branch)
+	var req struct {
+		Branch string `json:"branch"`
+		Job    string `json:"job"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	var wait time.Duration
+	if raw := r.URL.Query().Get("wait_ms"); raw != "" {
+		ms, err := strconv.Atoi(raw)
+		if err != nil || ms < 0 {
+			writeError(w, http.StatusBadRequest, "invalid wait_ms")
+			return
+		}
+		wait = min(time.Duration(ms)*time.Millisecond, agent.MaxGitJobWait)
+	}
+	job, err := h.service.CheckoutWorkspaceBranch(r.Context(), user.ID, id, req.Job, req.Branch, wait)
 	if err != nil {
 		handleServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, job)
 }
 
 // HandleWorkspaceBranchStatus compares a branch of the project workspace
@@ -696,6 +719,9 @@ func handleServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrProtectedBranch), errors.Is(err, ErrPublishProtected), errors.Is(err, ErrDeleteProtected):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, workspace.ErrGitJobStopped):
+		// Says why, as the agent does of a job stopped before git ran.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": workspace.GitJobStoppedText, "reason": workspace.GitJobStoppedReason})
 	case errors.Is(err, workspace.ErrNotStandalone), errors.Is(err, workspace.ErrConverting), errors.Is(err, workspace.ErrRebuilding),
 		errors.Is(err, workspace.ErrAgentOutdated), errors.Is(err, workspace.ErrLifecycleBusy):
 		writeError(w, http.StatusConflict, err.Error())
@@ -716,13 +742,21 @@ func handleServiceError(w http.ResponseWriter, err error) {
 }
 
 // WriteAgentError passes on a repo agent's refusal, such as a merge conflict
-// or a missing file, with its status; anything else is a bad gateway.
+// or a missing file, with its status, and says where a workspace agent's git
+// failed part-way, which may have rewritten files; anything else is a bad
+// gateway.
 func WriteAgentError(w http.ResponseWriter, err *agent.AgentError) {
 	switch err.StatusCode {
 	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge:
 		body := map[string]any{"error": err.Message}
 		if len(err.Conflicts) > 0 {
 			body["conflicts"] = err.Conflicts
+			if err.ConflictsLeftOut() > 0 {
+				body["error"] = fmt.Sprintf("%s in %d files, of which the first %d are listed", err.Message, err.ConflictCount, len(err.Conflicts))
+			}
+		}
+		if err.ReloadFiles {
+			body["reloadFiles"] = true
 		}
 		writeJSON(w, err.StatusCode, body)
 	default:
@@ -730,7 +764,9 @@ func WriteAgentError(w http.ResponseWriter, err *agent.AgentError) {
 	}
 }
 
-func projectResponse(p *Project) map[string]any {
+// Response is a project as the API returns it, for every endpoint that
+// answers with a project, including those of other packages.
+func Response(p *Project) map[string]any {
 	return map[string]any{
 		"id":            p.ID,
 		"name":          p.Name,
@@ -738,15 +774,23 @@ func projectResponse(p *Project) map[string]any {
 		"defaultBranch": p.DefaultBranch,
 		// Every protected branch, the default first.
 		"protectedBranches": p.Protected(),
-		"upstreamUrl":       p.UpstreamURL,
-		"setupScript":       p.SetupScript,
-		"environment":       p.Environment,
-		"maxSandboxes":      p.MaxSandboxes,
-		"autoReview":        p.AutoReview,
-		"status":            p.Status,
-		"error":             p.Error,
-		"createdAt":         p.CreatedAt,
-		"updatedAt":         p.UpdatedAt,
+		// The protected branches a task's merge request merges into once a
+		// review agent approves it.
+		"autoMergeBranches": nonNil(p.AutoMergeBranches),
+		// The protected branches that run the pipeline on each new commit
+		// and on each merge request into them.
+		"pipelineBranches": nonNil(p.PipelineBranches),
+		// The pipeline for commits without a pipeline file.
+		"pipelineConfig": p.PipelineConfig,
+		"upstreamUrl":    p.UpstreamURL,
+		"setupScript":    p.SetupScript,
+		"environment":    p.Environment,
+		"maxSandboxes":   p.MaxSandboxes,
+		"autoReview":     p.AutoReview,
+		"status":         p.Status,
+		"error":          p.Error,
+		"createdAt":      p.CreatedAt,
+		"updatedAt":      p.UpdatedAt,
 	}
 }
 
@@ -831,7 +875,7 @@ func (h *Handler) HandleConvertWorkspace(w http.ResponseWriter, r *http.Request)
 		stripped = []agent.CredentialItem{}
 	}
 	body := map[string]any{
-		"project":       projectResponse(result.Project),
+		"project":       Response(result.Project),
 		"inPlace":       result.InPlace,
 		"workspace":     nil,
 		"ssh":           result.SSH,
@@ -900,4 +944,12 @@ func (h *Handler) HandleDismissConversionNotice(w http.ResponseWriter, r *http.R
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"dismissed": true})
+}
+
+// nonNil keeps an empty list a list in JSON.
+func nonNil(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
 }

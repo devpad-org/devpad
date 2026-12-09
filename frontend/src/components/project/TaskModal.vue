@@ -1,18 +1,23 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { taskApi, type Task } from '@/api/tasks'
-import { projectApi } from '@/api/projects'
 import type { MergeRequest } from '@/api/mergeRequests'
+import DocLink from '@/components/DocLink.vue'
 import MarkdownMessage from '@/components/ide/MarkdownMessage.vue'
 import { confirmDiscardKey } from '@/components/ide/ideShell'
+import { pipelineRoundsText } from '@/components/pipeline/pipelineCopy'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import { branchActionError } from './branchErrors'
 import AgentModelPicker from './AgentModelPicker.vue'
 import BudgetReached, { type SpentBudget } from './BudgetReached.vue'
 import MrIcon, { type MrIconName } from './MrIcon.vue'
 import StatusBadge from './StatusBadge.vue'
+import TaskComments from './TaskComments.vue'
+import TaskLinks from './TaskLinks.vue'
 import { TASK_STAGES, TASK_STATUS } from './taskStatus'
 import { formatUsd } from '@/utils/cost'
+import { agentCheckoutNotice } from '@/utils/gitResult'
 import { fullTime, timeAgo } from '@/utils/time'
 
 const props = defineProps<{
@@ -55,16 +60,15 @@ const error = ref('')
 const titleInput = ref<HTMLInputElement | null>(null)
 
 const projectStore = useActiveProjectStore()
+const git = useWorkspaceGitStore()
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 const checkingOut = ref(false)
-const checkoutNotice = ref('')
 
 // The agent's branch reaches the project when a round of its work is
 // collected, so it can only be checked out after that.
 const branchPublished = computed(() => !!props.task?.branch && projectStore.branchNames.has(props.task.branch))
 
 watch(() => props.task?.id, (id) => {
-  checkoutNotice.value = ''
   if (id !== undefined) {
     projectStore.refreshBranches().catch(() => {
       // Keep the last known branches; checking out reports a missing one.
@@ -77,24 +81,36 @@ async function checkoutBranch() {
   if (!branch || !props.workspaceLive || checkingOut.value) return
   if (!(await confirmDiscard('Checking out this branch reloads your open files from it, so their unsaved changes will be lost.'))) return
   checkingOut.value = true
-  error.value = ''
-  checkoutNotice.value = ''
   try {
-    const res = await projectApi.checkoutBranch(props.projectId, branch)
-    checkoutNotice.value = res.created
-      ? `Checked out ${res.branch} in your workspace.`
-      : res.sha === res.upstreamSha
-        ? `Switched your workspace to ${res.branch}.`
-        : `Switched to ${res.branch}. Your copy differs from the agent's; merge ${res.upstream} to pick up its latest work.`
+    const res = await git.checkoutProjectBranch(props.projectId, branch, 'task-checkout')
+    git.notify(agentCheckoutNotice(res))
     emit('checked-out', res.branch)
   } catch (e) {
-    error.value = branchActionError(e, 'Failed to check out the branch')
+    git.notify({ tone: 'error', text: branchActionError(e, 'Failed to check out the branch') })
   } finally {
     checkingOut.value = false
   }
 }
 
 const info = computed(() => TASK_STATUS[props.task?.status ?? 'todo'])
+// The tasks this one waits for that are not merged yet.
+const waitingOn = computed(() => {
+  const t = props.task
+  if (!t?.blocked) return []
+  const merged = new Set(projectStore.tasks.filter((other) => other.status === 'merged').map((other) => other.id))
+  return t.blockedBy.filter((id) => !merged.has(id))
+})
+// "#3 is" or "#3 and #5 are", for the status hint. The board may not have
+// caught up with the task, so it falls back to naming none.
+const waitingPhrase = computed(() => {
+  const ids = waitingOn.value.map((id) => `#${id}`)
+  if (ids.length === 0) return "the tasks it's blocked by are"
+  if (ids.length === 1) return `${ids[0]} is`
+  return `${ids.slice(0, -1).join(', ')} and ${ids[ids.length - 1]} are`
+})
+// The agent starts by itself once nothing blocks the task, so there is
+// nothing to start until the user changes their mind.
+const waitingToStart = computed(() => props.task?.status === 'todo' && props.task.startWhenUnblocked)
 const canStart = computed(() => props.task !== null && STARTABLE.has(props.task.status))
 const canCancel = computed(() => props.task !== null && props.task.status !== 'merged' && props.task.status !== 'cancelled')
 const canEdit = computed(() => props.task !== null && !ACTIVE.has(props.task.status) && props.task.status !== 'merged')
@@ -137,6 +153,8 @@ const statusHint = computed(() => {
   if (!t) return ''
   switch (t.status) {
     case 'todo':
+      if (t.startWhenUnblocked) return `The agent starts once ${waitingPhrase.value} merged.`
+      if (t.blocked) return `Blocked until ${waitingPhrase.value} merged. Starting the agent now leaves it to start then.`
       return 'Not started. Hand it to an agent once the description says what you want.'
     case 'queued':
       return t.error || 'Waiting for a free sandbox.'
@@ -149,6 +167,9 @@ const statusHint = computed(() => {
       return props.mergeRequest ? 'The agent is done. Review the merge request.' : 'The agent is done and waiting for review.'
     case 'changes_requested':
       if (agentReviewing.value) return 'Changes were requested. A review agent is reviewing the merge request.'
+      if (t.pipelineRounds?.held && t.pipelineRounds.held !== 'budget') {
+        return "The pipeline failed, and devpad stopped sending it back by itself. Send the failure back to the agent, or look at the merge request."
+      }
       return 'Changes were requested. Send the feedback back to the agent.'
     case 'merged':
       return props.mergeRequest ? `Merged into ${props.mergeRequest.targetBranch}.` : 'Merged.'
@@ -157,6 +178,15 @@ const statusHint = computed(() => {
   }
   return ''
 })
+
+// How its automatic pipeline rounds stand: sent back after the pipeline
+// failed, or the failure waiting for you. The budget says for itself when
+// it is spent.
+const roundsText = computed(() => {
+  const t = props.task
+  return t && t.status !== 'merged' && t.status !== 'cancelled' ? pipelineRoundsText(t.pipelineRounds) : ''
+})
+const roundsHeld = computed(() => !!props.task?.pipelineRounds?.held)
 
 // Errors the banner doesn't already show, e.g. a warning left on a task in review.
 const extraWarning = computed(() => {
@@ -167,6 +197,15 @@ const extraWarning = computed(() => {
 const composer = computed(() => {
   switch (props.task?.status) {
     case 'todo':
+      if (props.task?.blocked) {
+        return {
+          title: 'Start an agent when unblocked',
+          hint: 'It starts by itself once every task this one is blocked by is merged.',
+          label: 'Extra instructions',
+          action: 'Start when unblocked',
+          icon: 'play' as MrIconName,
+        }
+      }
       return {
         title: 'Start an agent',
         hint: 'It works on its own branch in a sandbox and opens a merge request when done.',
@@ -294,6 +333,15 @@ function start() {
   })
 }
 
+function cancelStart() {
+  if (!props.task) return
+  const id = props.task.id
+  void run(async () => {
+    const res = await taskApi.cancelStart(props.projectId, id)
+    emit('changed', res.task)
+  })
+}
+
 function cancel() {
   if (!props.task) return
   const id = props.task.id
@@ -370,7 +418,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             </li>
           </ol>
           <div class="status-banner">
-            <MrIcon :name="info.icon" :size="15" class="banner-icon" />
+            <MrIcon :name="task.status === 'todo' && task.blocked ? 'lock' : info.icon" :size="15" class="banner-icon" />
             <p class="banner-text">{{ statusHint }}</p>
             <div class="banner-actions">
               <RouterLink
@@ -381,6 +429,10 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                 <MrIcon name="terminal" :size="13" />
                 Watch in sandbox
               </RouterLink>
+              <button v-if="waitingToStart" class="btn btn-secondary btn-sm" :disabled="busy" @click="cancelStart">
+                <MrIcon name="stop" :size="13" />
+                Don't start
+              </button>
               <button
                 v-if="mergeRequest && (task.status === 'in_review' || task.status === 'changes_requested')"
                 class="btn btn-primary btn-sm"
@@ -398,6 +450,11 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
             <p v-if="extraWarning" class="notice notice-warning notice-row">
               <MrIcon name="warning" :size="14" />
               {{ extraWarning }}
+            </p>
+            <p v-if="roundsText && !editing" class="notice notice-row" :class="roundsHeld ? 'notice-warning' : 'notice-info'">
+              <MrIcon :name="roundsHeld ? 'warning' : 'retry'" :size="14" />
+              <span class="rounds-text">{{ roundsText }}</span>
+              <DocLink topic="pipelineFailures" label="When a pipeline fails" />
             </p>
 
             <form v-if="editing" class="edit-form" @submit.prevent="save">
@@ -451,7 +508,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                 </span>
               </div>
               <div class="description">
-                <MarkdownMessage v-if="task.body" :content="task.body" />
+                <MarkdownMessage v-if="task.body" :content="task.body" literal-html />
                 <div v-else class="empty-description">
                   <p class="muted">No description yet.</p>
                   <button v-if="canEdit" class="text-button" @click="startEditing()">Add one so the agent knows what to do</button>
@@ -465,7 +522,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                 <h3 class="form-label">Feedback for the next run</h3>
               </div>
               <div class="feedback">
-                <MarkdownMessage :content="task.pendingMessage" />
+                <MarkdownMessage :content="task.pendingMessage" literal-html />
               </div>
             </section>
 
@@ -478,7 +535,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
               @raise="raiseBudget"
             />
 
-            <section v-if="canStart && !editing" class="composer">
+            <section v-if="canStart && !editing && !waitingToStart" class="composer">
               <button v-if="!composerOpen" class="composer-toggle" @click="composerOpen = true">
                 <span class="avatar avatar-agent"><MrIcon name="bot" :size="13" /></span>
                 <span class="composer-toggle-text">
@@ -522,6 +579,8 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
               <MrIcon name="alert" :size="14" />
               {{ error }}
             </p>
+
+            <TaskComments v-show="!editing" :task="task" :project-id="projectId" />
           </div>
 
           <aside class="side-col">
@@ -565,8 +624,10 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
               </dl>
             </section>
 
+            <TaskLinks :task="task" :project-id="projectId" />
+
             <section v-if="task.workspaceId || mergeRequest || branchPublished" class="side-section">
-              <h3 class="side-title">Linked</h3>
+              <h3 class="side-title">Shortcuts</h3>
               <div class="links">
                 <button
                   v-if="branchPublished"
@@ -583,7 +644,6 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                   </span>
                   <MrIcon name="chevron-right" :size="13" class="link-go" />
                 </button>
-                <p v-if="checkoutNotice" class="checkout-notice">{{ checkoutNotice }}</p>
                 <RouterLink v-if="task.workspaceId" class="link-row" :to="{ name: 'ide', params: { id: task.workspaceId } }">
                   <span class="link-icon"><MrIcon name="terminal" :size="13" /></span>
                   <span class="link-text">
@@ -644,6 +704,11 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 <style scoped src="./shared.css"></style>
 <style scoped src="./taskModal.css"></style>
 <style scoped>
+.rounds-text {
+  flex: 1;
+  min-width: 0;
+}
+
 .modal-title {
   margin: var(--space-1) 0 var(--space-2);
   font-size: 1.1rem;
@@ -665,7 +730,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .summary-item .mr-icon {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .branch-chip {
@@ -676,7 +741,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
   background: var(--bg-raised);
-  border: 0.5px solid var(--border-default);
+  border: 0.5px solid var(--border-subtle);
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 0.72rem;
@@ -686,28 +751,28 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .branch-chip .mr-icon {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 /* Lifecycle: stepper plus a banner with what's next */
 .lifecycle {
   --tone: var(--text-secondary);
   --tone-bg: var(--bg-neutral);
-  --tone-border: var(--border-default);
+  --tone-border: var(--border-subtle);
   padding: var(--space-4) var(--space-5);
-  border-bottom: 0.5px solid var(--border-default);
+  border-bottom: 0.5px solid var(--border-subtle);
 }
 
 .tone-active {
-  --tone: var(--accent-blue);
-  --tone-bg: color-mix(in srgb, var(--accent-blue) 12%, transparent);
-  --tone-border: color-mix(in srgb, var(--accent-blue) 30%, transparent);
+  --tone: var(--hue-blue);
+  --tone-bg: color-mix(in srgb, var(--hue-blue) 12%, transparent);
+  --tone-border: color-mix(in srgb, var(--hue-blue) 30%, transparent);
 }
 
 .tone-review {
-  --tone: var(--accent-purple);
-  --tone-bg: color-mix(in srgb, var(--accent-purple) 12%, transparent);
-  --tone-border: color-mix(in srgb, var(--accent-purple) 30%, transparent);
+  --tone: var(--hue-purple);
+  --tone-bg: color-mix(in srgb, var(--hue-purple) 12%, transparent);
+  --tone-border: color-mix(in srgb, var(--hue-purple) 30%, transparent);
 }
 
 .tone-attention {
@@ -754,7 +819,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   left: calc(-50% + 18px);
   height: 2px;
   border-radius: 1px;
-  background: var(--border-default);
+  background: var(--border-subtle);
 }
 
 .step-done + .step::before {
@@ -768,7 +833,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--border-subtle);
   background: var(--bg-base);
   color: var(--text-dim);
   transition: all var(--transition-normal);
@@ -804,7 +869,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .step-label {
   max-width: 100%;
   font-size: 0.72rem;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -878,7 +943,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .text-button {
-  color: var(--accent-blue);
+  color: var(--accent);
   font-size: 0.8rem;
 }
 
@@ -939,8 +1004,8 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .avatar-agent {
-  color: var(--accent-purple);
-  background: color-mix(in srgb, var(--accent-purple) 16%, transparent);
+  color: var(--hue-purple);
+  background: color-mix(in srgb, var(--hue-purple) 16%, transparent);
 }
 
 .composer-head {
@@ -1001,7 +1066,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .details dt {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .details dd {
@@ -1057,12 +1122,6 @@ button.link-row:disabled {
   cursor: not-allowed;
 }
 
-.checkout-notice {
-  margin: 2px var(--space-2) 4px;
-  font-size: 0.75rem;
-  color: var(--text-secondary);
-}
-
 .link-row:hover {
   color: var(--text-primary);
   background: var(--bg-hover);
@@ -1081,8 +1140,8 @@ button.link-row:disabled {
 }
 
 .mr-open {
-  color: var(--accent-blue);
-  background: color-mix(in srgb, var(--accent-blue) 14%, transparent);
+  color: var(--hue-blue);
+  background: color-mix(in srgb, var(--hue-blue) 14%, transparent);
 }
 
 .mr-merged {
@@ -1104,7 +1163,7 @@ button.link-row:disabled {
 
 .link-sub {
   font-size: 0.7rem;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

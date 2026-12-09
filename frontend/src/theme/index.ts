@@ -11,12 +11,16 @@ import type { ITheme } from '@xterm/xterm'
 // chosen by. The server keeps the same list (settings.Themes); a Go test and
 // `npm run check-themes` fail when the three disagree.
 export const THEMES = [
+  { id: 'firefly-dark', label: 'Firefly Dark', description: "Devpad's own: a deep forest at dusk, lit by fireflies." },
+  { id: 'firefly-light', label: 'Firefly Light', description: 'The same forest by morning, in pine ink and evergreen.' },
   { id: 'gruvbox-dark', label: 'Gruvbox Dark', description: 'Warm, retro and easy on the eyes.' },
   { id: 'gruvbox-light', label: 'Gruvbox Light', description: 'The same warm palette on cream paper.' },
   { id: 'modern-dark', label: 'Modern Dark', description: 'Cool, neutral surfaces with a blue accent. The default.' },
   { id: 'modern-light', label: 'Modern Light', description: 'Clean and bright, with a blue accent.' },
   { id: 'nord-dark', label: 'Nord Dark', description: 'Arctic Polar Night blues with a frosty accent.' },
   { id: 'nord-light', label: 'Nord Light', description: 'Crisp Snow Storm whites with deep frost blues.' },
+  { id: 'peony-dark', label: 'Peony Dark', description: "Devpad's own: deep plum with peony pinks and orchid." },
+  { id: 'peony-light', label: 'Peony Light', description: 'Blush paper with raspberry, orchid and plum ink.' },
 ] as const satisfies readonly { id: string; label: string; description: string }[]
 
 export type ThemeId = (typeof THEMES)[number]['id']
@@ -397,7 +401,8 @@ export function registerDevpadTheme(m: typeof MonacoType) {
 // The tab icon and the browser's own chrome follow the theme too.
 function applyDocumentChrome() {
   const t = tokens()
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', tokenHex(t, '--bg-elevated'))
+  // The top of every page is the desk: the app's header or the IDE's title bar.
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', tokenHex(t, '--bg-desk'))
 
   const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
   if (icon) {

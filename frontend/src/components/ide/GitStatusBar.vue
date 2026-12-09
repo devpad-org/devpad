@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { gitApi, type GitStatus } from '@/api/git'
-import { useFileWatcher } from '@/composables/useFileWatcher'
+import { computed, ref } from 'vue'
+import { useGitJobClock } from '@/composables/useGitJobClock'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { actionDoingText, elapsedText, headLabel } from '@/utils/gitCopy'
 import GitRemotesModal from './GitRemotesModal.vue'
 
-const props = defineProps<{
+// The bar along the IDE's foot: the branch, its changes and how it stands
+// against its upstream, as the workspace git store last read them.
+defineProps<{
   workspaceId: number
 }>()
 
@@ -12,15 +15,11 @@ const emit = defineEmits<{
   (e: 'open-git'): void
 }>()
 
-const status = ref<GitStatus | null>(null)
-const loading = ref(false)
-const error = ref('')
+const git = useWorkspaceGitStore()
+const status = computed(() => git.status)
+const loading = computed(() => git.loading)
+const error = computed(() => git.error)
 const showRemotes = ref(false)
-
-const { connect: connectWatcher, disconnect: disconnectWatcher, onEvent, onResync } = useFileWatcher(
-  () => props.workspaceId
-)
-let refreshTimer: ReturnType<typeof setTimeout> | null = null
 
 const stagedCount = computed(() => (status.value?.files ?? []).filter((file) => file.staged).length)
 const unstagedCount = computed(() => (status.value?.files ?? []).filter((file) => !file.staged).length)
@@ -31,7 +30,7 @@ const branchLabel = computed(() => {
   if (!status.value) return loading.value ? 'Loading git...' : 'Git status'
   if (!status.value.isRepo) return 'No git repository'
   if (!status.value.branch) return 'Unknown branch'
-  return status.value.branch === 'HEAD' ? 'Detached HEAD' : status.value.branch
+  return headLabel(status.value)
 })
 
 const changeLabel = computed(() => {
@@ -60,72 +59,19 @@ const statusTone = computed(() => {
   return changeCount.value > 0 ? 'warning' : 'success'
 })
 
-function getErrorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : 'Failed to load git status'
-}
-
-async function refresh(showLoading = false) {
-  if (!props.workspaceId) return
-
-  const currentWorkspaceId = props.workspaceId
-  if (showLoading) loading.value = true
-  error.value = ''
-
-  try {
-    const nextStatus = await gitApi.status(currentWorkspaceId)
-    if (props.workspaceId === currentWorkspaceId) {
-      status.value = nextStatus
-    }
-  } catch (err) {
-    if (props.workspaceId === currentWorkspaceId) {
-      error.value = getErrorMessage(err)
-    }
-  } finally {
-    if (props.workspaceId === currentWorkspaceId) {
-      loading.value = false
-    }
-  }
-}
-
-function debouncedRefresh() {
-  if (refreshTimer) clearTimeout(refreshTimer)
-  refreshTimer = setTimeout(() => {
-    void refresh()
-  }, 1000)
-}
+// Git taking its time, wherever in the IDE the user is: Source Control
+// shows each such action, with a way to stop it.
+const { now, slow } = useGitJobClock()
+const jobLabel = computed(() => {
+  const job = slow.value[0]
+  if (!job) return ''
+  const more = slow.value.length > 1 ? ` and ${slow.value.length - 1} more` : ''
+  return `${actionDoingText(job.action)}${more}… ${elapsedText(now.value - job.startedAt)}`
+})
 
 function openGitPanel() {
   emit('open-git')
 }
-
-onEvent(() => {
-  debouncedRefresh()
-})
-onResync(debouncedRefresh)
-
-watch(
-  () => props.workspaceId,
-  (workspaceId) => {
-    status.value = null
-    error.value = ''
-    if (workspaceId) {
-      connectWatcher()
-      void refresh(true)
-    } else {
-      disconnectWatcher()
-    }
-  }
-)
-
-onMounted(() => {
-  if (!props.workspaceId) return
-  connectWatcher()
-  void refresh(true)
-})
-
-onUnmounted(() => {
-  if (refreshTimer) clearTimeout(refreshTimer)
-})
 </script>
 
 <template>
@@ -167,6 +113,17 @@ onUnmounted(() => {
       <span class="git-status-label">{{ syncLabel }}</span>
     </button>
 
+    <button
+      v-if="jobLabel"
+      type="button"
+      class="git-status-item git-status-job"
+      title="Open source control to see it, or stop it"
+      @click="openGitPanel"
+    >
+      <span class="job-spinner" aria-hidden="true" />
+      <span class="git-status-label" role="status">{{ jobLabel }}</span>
+    </button>
+
     <span v-if="error" class="git-status-message" role="status">{{ error }}</span>
 
     <div class="git-status-end">
@@ -191,7 +148,6 @@ onUnmounted(() => {
     :show="showRemotes"
     :workspace-id="workspaceId"
     @close="showRemotes = false"
-    @updated="refresh()"
   />
 </template>
 
@@ -200,10 +156,9 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 2px;
-  min-height: 26px;
+  /* Drawn straight on the desk the panels above float on. */
+  min-height: 30px;
   padding: 0 var(--space-2);
-  background: color-mix(in srgb, var(--bg-elevated) 88%, var(--bg-base));
-  border-top: 0.5px solid var(--border-subtle);
   color: var(--text-secondary);
   font-family: var(--font-sans);
   font-size: 0.72rem;
@@ -252,6 +207,20 @@ onUnmounted(() => {
   font-weight: 500;
 }
 
+.git-status-job {
+  font-variant-numeric: tabular-nums;
+}
+
+.job-spinner {
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+  border: 1.5px solid var(--spinner-track);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
+}
+
 .git-status-end {
   margin-left: auto;
   display: flex;
@@ -284,5 +253,15 @@ onUnmounted(() => {
 
 .tone-muted {
   color: var(--text-tertiary);
+}
+
+/* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts. A phone has no desk: the
+   bar is a strip under the edge-to-edge panels. */
+@media (max-width: 768px), (pointer: coarse) and (max-height: 500px) {
+  .git-status-bar {
+    min-height: 26px;
+    background: var(--bg-elevated);
+    border-top: 0.5px solid var(--border-subtle);
+  }
 }
 </style>

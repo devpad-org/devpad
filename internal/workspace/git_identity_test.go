@@ -13,7 +13,9 @@ import (
 	"github.com/devpad-org/devpad/internal/agent"
 )
 
-const gitActionPath = "/api/git/action?"
+// A git action devpad runs itself waits for its job as long as one request
+// may.
+const gitActionPath = "/api/git/jobs?wait_ms=300000"
 
 func gitActions(ra *recordingAgent) int {
 	n := 0
@@ -55,7 +57,7 @@ func sentGitIdentity(t *testing.T, ra *recordingAgent) agent.GitActionRequest {
 	ra.mu.Lock()
 	defer ra.mu.Unlock()
 	var req agent.GitActionRequest
-	if err := json.Unmarshal([]byte(ra.bodies["/api/git/action"]), &req); err != nil {
+	if err := json.Unmarshal([]byte(ra.bodies["/api/git/jobs"]), &req); err != nil {
 		t.Fatalf("decoding git action: %v", err)
 	}
 	return req
@@ -171,7 +173,7 @@ func TestRestartConvertedSyncsGitIdentity(t *testing.T) {
 	if err := svc.RestartConverted(ctx, 1, ws.ID); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
-	if !slices.Contains(ca.paths(), "/api/git/action") {
+	if !slices.Contains(ca.paths(), "/api/git/jobs") {
 		t.Fatalf("requests after the restart = %v, want a git action", ca.paths())
 	}
 }
@@ -217,7 +219,7 @@ func TestSyncGitIdentityContainsAgentErrors(t *testing.T) {
 		answer http.HandlerFunc
 	}{
 		{"failed action", func(w http.ResponseWriter, _ *http.Request) {
-			json.NewEncoder(w).Encode(map[string]any{"success": false, "error": hostile})
+			json.NewEncoder(w).Encode(doneGitJob(map[string]any{"success": false, "error": hostile}))
 		}},
 		{"error status", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)

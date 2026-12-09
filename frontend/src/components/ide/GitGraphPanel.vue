@@ -1,21 +1,32 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, ref, toRef, watch } from 'vue'
 import {
   gitApi,
+  gitSshHostKeyFromError,
   type GitBranch,
   type GitCommit,
   type GitCommitFile,
   type GitFileDiff,
-  type GitStatus,
 } from '@/api/git'
-import { useFileWatcher } from '@/composables/useFileWatcher'
-import { useGitSshHostKey } from '@/composables/useGitSshHostKey'
+import { useCommitPipelines } from '@/composables/useCommitPipelines'
 import { useUserPreferences } from '@/composables/useUserPreferences'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { headLabel } from '@/utils/gitCopy'
+import { fullTime, timeAgo, unixSecondsToIso } from '@/utils/time'
+import PipelineStatusIcon from '@/components/pipeline/PipelineStatusIcon.vue'
+import { PIPELINE_STATUS, commitPipelineLabel } from '@/components/pipeline/pipelineFormat'
 import MonacoDiffViewer from './MonacoDiffViewer.vue'
-import GitSshHostKeyModal from './GitSshHostKeyModal.vue'
+import { confirmDiscardKey } from './ideShell'
 
+// The Git Graph: the workspace's history across branches, Push, Pull and
+// Fetch, and the diff of a file picked in Source Control. It reads history
+// again whenever the workspace git store reads status, and its actions run
+// through the store, whose notice says how they went.
 const props = defineProps<{
   workspaceId: number
+  // The project the workspace belongs to, whose branch pipelines show
+  // beside the commits they tested; null for a workspace without one.
+  projectId: number | null
   active: boolean
   selectedCommitHash: string | null
   diffRequest: GitDiffRequest | null
@@ -42,15 +53,15 @@ interface GitWorkingDiffRequest {
 
 type GitDiffRequest = GitCommitDiffRequest | GitWorkingDiffRequest
 
-const status = ref<GitStatus | null>(null)
+const git = useWorkspaceGitStore()
+// Asks before reloading files loses unsaved editor changes.
+const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
+const status = computed(() => git.status)
 const commits = ref<GitCommit[]>([])
 const branches = ref<GitBranch[]>([])
 const selectedHash = ref<string | null>(null)
 const loading = ref(false)
 const error = ref('')
-const actionLoading = ref(false)
-// The git action running, shown on its button.
-const runningAction = ref('')
 const showPullMenu = ref(false)
 const diff = ref<GitFileDiff | null>(null)
 const diffLoading = ref(false)
@@ -99,26 +110,11 @@ interface DiffBreadcrumb {
   variant: 'current' | 'previous'
 }
 
-const { connect: connectWatcher, disconnect: disconnectWatcher, onEvent, onResync } = useFileWatcher(
-  () => props.workspaceId
-)
-const {
-  hostKey: sshHostKey,
-  accepting: acceptingSshHostKey,
-  error: sshHostKeyError,
-  promptFromActionResult,
-  promptFromError,
-  accept: acceptSshHostKey,
-  cancel: cancelSshHostKey,
-} = useGitSshHostKey(() => props.workspaceId)
-
-let refreshTimer: ReturnType<typeof setTimeout> | null = null
 let loadVersion = 0
 
 const currentBranch = computed(() => {
   if (!status.value?.isRepo) return 'No repository'
-  if (!status.value.branch || status.value.branch === 'HEAD') return 'Detached HEAD'
-  return status.value.branch
+  return headLabel(status.value)
 })
 
 const hasWorkingChanges = computed(() => (status.value?.files.length ?? 0) > 0)
@@ -152,34 +148,51 @@ const graphSubtitle = computed(() => {
   return currentBranch.value
 })
 
-async function doAction(action: string) {
-  if (!props.workspaceId) return
-  actionLoading.value = true
-  runningAction.value = action
-  error.value = ''
-  showPullMenu.value = false
-  try {
-    const result = await gitApi.action(props.workspaceId, action)
-    if (promptFromActionResult(result, () => doAction(action))) return
-    if (!result.success) {
-      error.value = result.output || result.error || `${action} failed`
-    } else {
-      await refresh(false)
-    }
-  } catch (err) {
-    if (promptFromError(err, () => doAction(action))) return
-    error.value = getErrorMessage(err)
-  } finally {
-    actionLoading.value = false
-    runningAction.value = ''
-  }
+type SyncAction = 'push' | 'pull' | 'fetch'
+
+const SYNC_WORDS = {
+  push: { done: 'Pushed', failed: "Couldn't push" },
+  pull: { done: 'Pulled', unchanged: 'Already up to date', failed: "Couldn't pull" },
+  fetch: { done: 'Fetched', failed: "Couldn't fetch" },
 }
 
+const syncing = computed(() => git.running('push') || git.running('pull') || git.running('fetch'))
+
+// Why an action's button is greyed, or '' when it can run.
+function syncBlocked(action: SyncAction): string {
+  if (!status.value?.isRepo) return 'No repository here yet'
+  return syncing.value ? '' : git.whyNot(action)
+}
+
+const PULL_WARNING = 'Pulling reloads your open files from disk, so their unsaved changes will be lost.'
+
+// A pull the repo's state blocks is refused before anything is asked.
+async function doAction(action: SyncAction) {
+  showPullMenu.value = false
+  if (action === 'pull' && !git.whyNot('pull') && !(await confirmDiscard(PULL_WARNING))) return
+  await git.run(action, {}, SYNC_WORDS[action], { key: action })
+}
 
 const graphLayout = computed(() => buildCommitGraph(commits.value))
 
+const commitHashes = computed(() => commits.value.map((commit) => commit.hash))
+const { byCommit: commitPipelines } = useCommitPipelines(toRef(props, 'projectId'), commitHashes, toRef(props, 'active'))
+
+// Room beside the hash for the most statuses any commit shows, given to
+// every row so that each row's message starts in line; none when no commit
+// shows one.
+const pipelineIconSize = 16
+// As .commit-pipelines' gap between statuses and .commit-id's before them.
+const pipelineIconGap = 3
+const commitIdGap = 5
+const commitPipelinesWidth = computed(() => {
+  const most = Math.max(0, ...commits.value.map((commit) => commitPipelines.value[commit.hash]?.length ?? 0))
+  return most === 0 ? 0 : commitIdGap + most * pipelineIconSize + (most - 1) * pipelineIconGap
+})
+
 const graphTimelineStyle = computed(() => ({
   '--graph-column-width': `${graphLayout.value.width}px`,
+  '--commit-pipelines-width': `${commitPipelinesWidth.value}px`,
 }))
 
 function branchNamesForCommit(commit: GitCommit): string[] {
@@ -209,7 +222,12 @@ function buildCommitGraph(commitList: GitCommit[]): CommitGraphLayout {
 
     const nextLanes = [...activeLanes]
     nextLanes[nodeLane] = ''
-    const connectorTargetLanes = new Set<number>()
+    // Lanes a connector opens below this commit, with no line coming down
+    // them from above: the connector reaches the row's bottom there, so no
+    // straight line is drawn from the middle. A lane already carrying the
+    // parent down, as where a release merge's second parent is on another
+    // branch's line, keeps its line through the row.
+    const openedLanes = new Set<number>()
 
     const parents = normalizedParents(commit)
     const connectorPaths = parents.flatMap((parent, parentIndex) => {
@@ -219,12 +237,10 @@ function buildCommitGraph(commitList: GitCommit[]): CommitGraphLayout {
           ? nodeLane
           : firstAvailableLane(nextLanes, nodeLane + 1)
         nextLanes[targetLane] = parent
+        if (targetLane !== nodeLane) openedLanes.add(targetLane)
       }
 
       if (targetLane === nodeLane) return []
-      if (parents.length > 1 && parentIndex > 0) {
-        connectorTargetLanes.add(targetLane)
-      }
       return [{
         id: `connector-${laneKey}-${parentIndex}-${targetLane}`,
         d: makeConnectorPath(nodeLane, targetLane),
@@ -236,7 +252,7 @@ function buildCommitGraph(commitList: GitCommit[]): CommitGraphLayout {
     activeLanes.splice(0, activeLanes.length, ...nextLanes)
 
     const bottomPaths = activeLanes
-      .map((hash, lane) => hash && !connectorTargetLanes.has(lane)
+      .map((hash, lane) => hash && !openedLanes.has(lane)
         ? makePath(`bottom-${laneKey}-${lane}`, lane, graphMiddle, graphRowHeight)
         : null)
       .filter((path): path is GraphPath => path !== null)
@@ -321,8 +337,15 @@ function toDiffBreadcrumb(path: string, variant: DiffBreadcrumb['variant']): Dif
   }
 }
 
+// Reads history and branches again, keeping only the latest read.
 async function refresh(showLoading = true) {
-  if (!props.workspaceId) return
+  if (!props.workspaceId || !status.value?.isRepo) {
+    loadVersion++
+    commits.value = []
+    branches.value = []
+    loading.value = false
+    return
+  }
 
   const currentWorkspaceId = props.workspaceId
   const currentLoad = ++loadVersion
@@ -330,46 +353,32 @@ async function refresh(showLoading = true) {
   error.value = ''
 
   try {
-    const nextStatus = await gitApi.status(currentWorkspaceId)
-    let nextCommits: GitCommit[] = []
-    let nextBranches: GitBranch[] = []
-
-    if (nextStatus.isRepo) {
-      const [logResult, branchResult] = await Promise.all([
-        gitApi.log(currentWorkspaceId, 200, { allBranches: true }),
-        gitApi.branches(currentWorkspaceId),
-      ])
-      nextCommits = logResult.commits
-      nextBranches = branchResult.branches
-    }
+    const [logResult, branchResult] = await Promise.all([
+      gitApi.log(currentWorkspaceId, 200, { allBranches: true }),
+      gitApi.branches(currentWorkspaceId),
+    ])
 
     if (props.workspaceId !== currentWorkspaceId || currentLoad !== loadVersion) return
 
-    status.value = nextStatus
-    commits.value = nextCommits
-    branches.value = nextBranches
+    commits.value = logResult.commits
+    branches.value = branchResult.branches
 
-    if (!nextCommits.some((commit) => commit.hash === selectedHash.value)) {
-      selectedHash.value = nextCommits[0]?.hash ?? null
+    if (!logResult.commits.some((commit) => commit.hash === selectedHash.value)) {
+      selectedHash.value = logResult.commits[0]?.hash ?? null
     }
   } catch (err) {
-    if (props.workspaceId === currentWorkspaceId && currentLoad === loadVersion) {
-      if (promptFromError(err, () => refresh(showLoading))) return
-      error.value = getErrorMessage(err)
+    if (props.workspaceId !== currentWorkspaceId || currentLoad !== loadVersion) return
+    const hostKey = gitSshHostKeyFromError(err)
+    if (hostKey) {
+      if (await git.askHostKey(hostKey)) void refresh(showLoading)
+      return
     }
+    error.value = getErrorMessage(err)
   } finally {
     if (props.workspaceId === currentWorkspaceId && currentLoad === loadVersion) {
       loading.value = false
     }
   }
-}
-
-function debouncedRefresh() {
-  if (!props.active) return
-  if (refreshTimer) clearTimeout(refreshTimer)
-  refreshTimer = setTimeout(() => {
-    void refresh(false)
-  }, 1000)
 }
 
 function selectCommit(commit: GitCommit) {
@@ -421,42 +430,23 @@ async function loadDiff(request: GitDiffRequest) {
   }
 }
 
-function formatTime(timestamp: string): string {
-  const date = new Date(Number.parseInt(timestamp, 10) * 1000)
-  if (Number.isNaN(date.getTime())) return 'unknown'
-
-  const diff = Date.now() - date.getTime()
-  if (diff < 60_000) return 'just now'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`
-  if (diff < 604_800_000) return `${Math.floor(diff / 86_400_000)}d ago`
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-}
-
-onEvent(() => {
-  debouncedRefresh()
-})
-onResync(debouncedRefresh)
-
 onMounted(() => {
   void loadPreferences()
 })
 
+// Status is read again whenever the repo changes, by an action here or in a
+// terminal, so history is read with it while the graph shows.
 watch(
   () => [props.workspaceId, props.active] as const,
   ([workspaceId, active]) => {
-    if (refreshTimer) clearTimeout(refreshTimer)
-
-    if (!workspaceId || !active) {
-      disconnectWatcher()
-      return
-    }
-
-    connectWatcher()
-    void refresh()
+    if (workspaceId && active) void refresh()
   },
   { immediate: true }
 )
+watch(status, (next, prev) => {
+  if (!props.active) return
+  void refresh(!prev || prev.isRepo !== next?.isRepo)
+})
 
 watch(
   () => props.selectedCommitHash,
@@ -479,11 +469,6 @@ watch(
   },
   { immediate: true }
 )
-
-onUnmounted(() => {
-  if (refreshTimer) clearTimeout(refreshTimer)
-  disconnectWatcher()
-})
 </script>
 
 <template>
@@ -553,11 +538,11 @@ onUnmounted(() => {
         <button
           class="graph-action-btn"
           type="button"
-          title="Push"
-          :disabled="actionLoading || loading || !status?.isRepo"
+          :title="syncBlocked('push') || 'Push'"
+          :disabled="syncing || !!syncBlocked('push')"
           @click="doAction('push')"
         >
-          <span v-if="runningAction === 'push'" class="action-spinner" aria-hidden="true" />
+          <span v-if="git.running('push')" class="action-spinner" aria-hidden="true" />
           <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 19V5M5 12l7-7 7 7" />
           </svg>
@@ -570,11 +555,11 @@ onUnmounted(() => {
             <button
               class="graph-action-btn pull-main-btn"
               type="button"
-              title="Pull"
-              :disabled="actionLoading || loading || !status?.isRepo"
+              :title="syncBlocked('pull') || 'Pull'"
+              :disabled="syncing || !!syncBlocked('pull')"
               @click="doAction('pull')"
             >
-              <span v-if="runningAction === 'pull' || runningAction === 'fetch'" class="action-spinner" aria-hidden="true" />
+              <span v-if="git.running('pull') || git.running('fetch')" class="action-spinner" aria-hidden="true" />
               <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 5v14M5 12l7 7 7-7" />
               </svg>
@@ -585,7 +570,7 @@ onUnmounted(() => {
               class="graph-action-btn pull-chevron-btn"
               type="button"
               title="Pull options"
-              :disabled="actionLoading || loading || !status?.isRepo"
+              :disabled="syncing || !!syncBlocked('fetch')"
               @click.stop="showPullMenu = !showPullMenu"
             >
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -626,9 +611,9 @@ onUnmounted(() => {
       />
     </div>
 
-    <div v-else-if="error" class="graph-state graph-state--error" role="status">{{ error }}</div>
+    <div v-else-if="error || (!status && git.error)" class="graph-state graph-state--error" role="status">{{ error || git.error }}</div>
 
-    <div v-else-if="loading && commits.length === 0" class="graph-state" role="status">
+    <div v-else-if="(loading || !status) && commits.length === 0" class="graph-state" role="status">
       <span class="graph-loader" />
       Painting git graph…
     </div>
@@ -724,8 +709,19 @@ onUnmounted(() => {
 
           <span class="commit-card">
             <span class="commit-topline">
-              <code>{{ row.commit.shortHash }}</code>
-              <span>{{ formatTime(row.commit.timestamp) }}</span>
+              <span class="commit-id">
+                <code>{{ row.commit.shortHash }}</code>
+                <span v-if="commitPipelines[row.commit.hash]" class="commit-pipelines">
+                  <PipelineStatusIcon
+                    v-for="pipeline in commitPipelines[row.commit.hash]"
+                    :key="pipeline.id"
+                    :look="PIPELINE_STATUS[pipeline.status]"
+                    :size="pipelineIconSize"
+                    :title="commitPipelineLabel(pipeline)"
+                  />
+                </span>
+              </span>
+              <span :title="fullTime(unixSecondsToIso(row.commit.timestamp))">{{ timeAgo(unixSecondsToIso(row.commit.timestamp)) }}</span>
             </span>
             <strong>{{ row.commit.message }}</strong>
             <span class="commit-meta">
@@ -739,15 +735,6 @@ onUnmounted(() => {
       </div>
     </div>
   </section>
-
-  <GitSshHostKeyModal
-    :show="sshHostKey !== null"
-    :host-key="sshHostKey"
-    :loading="acceptingSshHostKey"
-    :error="sshHostKeyError"
-    @accept="acceptSshHostKey"
-    @cancel="cancelSshHostKey"
-  />
 </template>
 
 <style src="../../assets/styles/git-graph.css" scoped></style>

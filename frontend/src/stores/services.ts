@@ -13,9 +13,11 @@ import {
 export const useServiceStore = defineStore('services', () => {
   const services = ref<WorkspaceService[]>([])
   const catalog = ref<ServiceCatalogEntry[]>([])
-  const loading = ref(false)
+  // Why the last read failed, kept until one succeeds, so a panel polling
+  // while reads fail doesn't flicker between the error and loading.
   const error = ref<string | null>(null)
   // The workspace whose services were last loaded, null before any are.
+  // Panels show they are loading only until then, never while polling.
   const loadedFor = ref<number | null>(null)
   // The services each new workspace of a project gets a copy of, shared by
   // the project panel and the project workspace's services panel.
@@ -26,17 +28,14 @@ export const useServiceStore = defineStore('services', () => {
   let projectSeq = 0
 
   async function fetchServices(workspaceId: number) {
-    loading.value = true
-    error.value = null
     try {
       const response = await serviceApi.list(workspaceId)
       services.value = response.services
       catalog.value = response.catalog ?? []
       loadedFor.value = workspaceId
+      error.value = null
     } catch {
       error.value = 'Failed to load services'
-    } finally {
-      loading.value = false
     }
   }
 
@@ -97,7 +96,6 @@ export const useServiceStore = defineStore('services', () => {
   function $reset() {
     services.value = []
     catalog.value = []
-    loading.value = false
     error.value = null
     loadedFor.value = null
     projectServices.value = []
@@ -108,7 +106,6 @@ export const useServiceStore = defineStore('services', () => {
   return {
     services,
     catalog,
-    loading,
     error,
     loadedFor,
     projectServices,

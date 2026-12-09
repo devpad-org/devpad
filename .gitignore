@@ -47,5 +47,5 @@ temp/
 
 # Claude
 .claude/
-# Local notes
-ISSUES.md
+# Local issue tracking for multi-step plans
+/issues/

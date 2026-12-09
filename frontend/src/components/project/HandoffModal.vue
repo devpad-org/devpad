@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue'
-import { gitApi, type GitActionResult } from '@/api/git'
+import { computed, inject, ref, shallowRef, watch } from 'vue'
+import type { GitAction, GitActionOptions, GitStatus } from '@/api/git'
 import { projectApi, type WorkspaceBranchStatus } from '@/api/projects'
 import { taskApi, type Task } from '@/api/tasks'
 import { useActiveProjectStore } from '@/stores/activeProject'
-import { ideShellKey, type BranchChange } from '@/components/ide/ideShell'
+import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { GIT_REASON_TEXT } from '@/utils/gitCopy'
+import type { GitWords } from '@/utils/gitResult'
+import { ideShellKey } from '@/components/ide/ideShell'
 import AgentModelPicker from './AgentModelPicker.vue'
 import { branchActionError } from './branchErrors'
 
 // Hands the assistant conversation off to a background task. The agent's
 // sandbox starts from a project branch, so work that only exists in the
-// project workspace is committed and published first, with the user's say.
+// project workspace is committed and published first, with the user's say,
+// through the workspace git store.
 const props = defineProps<{
   show: boolean
   projectId: number
@@ -24,12 +28,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   created: [task: Task]
-  // The workspace's git state moved: a new branch or a commit ("head"),
-  // or only a publish.
-  'branch-changed': [kind: BranchChange]
 }>()
 
 const store = useActiveProjectStore()
+const git = useWorkspaceGitStore()
 const shell = inject(ideShellKey, null)
 
 const title = ref('')
@@ -41,13 +43,25 @@ const commitMessage = ref('')
 const newBranch = ref('')
 
 const loading = ref(false)
+// Handing off is under way: reading the workspace again, then the plan.
 const busy = ref(false)
+// The plan's own steps are running.
+const running = ref(false)
 const saving = ref(false)
 const step = ref('')
+// Why handing off failed, which stays while the workspace is read again.
 const error = ref('')
+// Why the workspace couldn't be read.
+const readError = ref('')
+// Drops a read of the workspace that ends after a later one has begun.
+let loadSeq = 0
 
-const currentBranch = ref('')
-const changedFiles = ref(0)
+// git's status as handing off began. The plan is worked out from it until
+// that ends, so it doesn't change as its own steps run.
+const startStatus = shallowRef<GitStatus | null>(null)
+const gitStatus = computed(() => (busy.value ? startStatus.value : git.status))
+const currentBranch = computed(() => branchOf(gitStatus.value))
+const changedFiles = computed(() => gitStatus.value?.files.length ?? 0)
 const status = ref<WorkspaceBranchStatus | null>(null)
 
 const defaultBranch = computed(() => store.project?.defaultBranch ?? 'main')
@@ -62,8 +76,9 @@ const ahead = computed(() => status.value?.ahead ?? 0)
 const behind = computed(() => status.value?.behind ?? 0)
 const published = computed(() => status.value?.published ?? false)
 const sandboxOwned = computed(() => status.value?.sandboxOwned ?? false)
-const diverged = computed(() => published.value && ahead.value > 0 && behind.value > 0)
 const localWork = computed(() => dirty.value || ahead.value > 0)
+// Work still to be committed counts: its commit is one the project lacks.
+const diverged = computed(() => published.value && localWork.value && behind.value > 0)
 const unsaved = computed(() => !!shell?.unsavedFiles.value)
 
 // Work that can't be published to the branch it's on moves to a new one:
@@ -117,7 +132,41 @@ const notes = computed(() => {
   return out
 })
 
+// What the dialog says handing off does, to tell whether it has changed.
+const shownPlan = computed(() => [...plan.value, ...notes.value].join('\n'))
+
+// The git actions the plan runs in the workspace.
+const gitSteps = computed<GitAction[]>(() => [
+  ...(needsNewBranch.value ? ['checkout-new' as const] : []),
+  ...(needsCommit.value ? ['stage' as const, 'commit' as const] : []),
+])
+
+// Why git won't do the plan's steps now, which the dialog says. Its own
+// steps hold git while they run.
+const gitBlocked = computed(() => {
+  if (running.value) return ''
+  // A commit would finish a stopped merge with whatever is staged, or
+  // commit over a stopped rebase.
+  const operation = git.status?.operation
+  if (base.value === 'current' && operation) {
+    return `${GIT_REASON_TEXT.operation_in_progress({ operation })} Or start from the project's ${defaultBranch.value}.`
+  }
+  // Whatever the plan publishes, an action running here may be about to
+  // replace, such as a rebase, and the dialog reads the workspace again
+  // once it has.
+  if (base.value === 'current') {
+    const why = git.whyNotPublish()
+    if (why) return why
+  }
+  for (const action of gitSteps.value) {
+    const why = git.whyNot(action)
+    if (why) return why
+  }
+  return ''
+})
+
 const blocked = computed(() => {
+  if (gitBlocked.value) return gitBlocked.value
   if (base.value === 'current' && detached.value && !localWork.value) return "Your workspace isn't on a branch. Start from the project's branch instead."
   if (needsNewBranch.value && !newBranch.value.trim()) return 'Name the branch for your work'
   if (!handoffBranch.value) return 'Pick the branch to start from'
@@ -128,23 +177,60 @@ function slug(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'work'
 }
 
+// The branch git is on; it reports HEAD when none is checked out.
+function branchOf(s: GitStatus | null): string {
+  return !s || s.branch === 'HEAD' ? '' : s.branch
+}
+
+// Reads git's status, which the store keeps, and the project's branches, and
+// resolves to how the branch stands against the project's copy, or null when
+// none is checked out.
+async function readWorkspace(): Promise<WorkspaceBranchStatus | null> {
+  await Promise.all([git.refresh(), store.refreshBranches()])
+  if (!git.status || git.error) throw new Error(git.error || 'Failed to read your workspace')
+  const branch = branchOf(git.status)
+  return branch ? projectApi.workspaceBranchStatus(props.projectId, branch) : null
+}
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
-  error.value = ''
+  readError.value = ''
   status.value = null
   try {
-    const [git] = await Promise.all([gitApi.status(props.workspaceId), store.refreshBranches()])
-    // git reports HEAD when no branch is checked out.
-    currentBranch.value = git.branch === 'HEAD' ? '' : git.branch
-    changedFiles.value = git.files.length
-    if (currentBranch.value) {
-      status.value = await projectApi.workspaceBranchStatus(props.projectId, currentBranch.value)
+    const res = await readWorkspace()
+    if (seq === loadSeq) status.value = res
+  } catch (e) {
+    if (seq === loadSeq) readError.value = branchActionError(e, 'Failed to read your workspace')
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
+}
+
+// Reads the workspace again as handing off begins, since something in a
+// terminal, or another window, may have changed it since the dialog read it.
+// Resolves to whether the plan is still the one shown and nothing blocks it.
+// Otherwise the dialog now shows the plan as it has become, or why the
+// workspace couldn't be read, and the user decides.
+async function stillPlanned(): Promise<boolean> {
+  const shown = shownPlan.value
+  const seq = ++loadSeq
+  readError.value = ''
+  try {
+    const res = await readWorkspace()
+    if (seq === loadSeq) {
+      startStatus.value = git.status
+      status.value = res
+      if (shownPlan.value === shown) return !blocked.value
     }
   } catch (e) {
-    error.value = branchActionError(e, 'Failed to read your workspace')
-  } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      readError.value = branchActionError(e, 'Failed to read your workspace')
+      return false
+    }
   }
+  error.value = 'Your workspace or the project has changed, and so has what handing off does. Look it over, then hand off again.'
+  return false
 }
 
 async function saveFiles() {
@@ -175,13 +261,29 @@ watch(
     commitMessage.value = `WIP: ${props.defaultTitle}`
     newBranch.value = `handoff/${slug(props.defaultTitle)}`
     step.value = ''
+    error.value = ''
     void load()
   },
   { immediate: true },
 )
 
-function checkGit(result: GitActionResult, what: string) {
-  if (!result.success) throw new Error(`${what}: ${result.output || result.error || 'git failed'}`)
+// An action that moved HEAD has ended, and the workspace isn't as the dialog
+// read it: the commits a rebase made are not those it found. The plan's own
+// steps are left to the plan.
+watch(
+  () => git.headRun,
+  (run) => {
+    if (!run && props.show && !running.value) void load()
+  },
+)
+
+// Runs one of the plan's git steps, throwing what stopped it. A step done
+// with something to say, as a branch created whose post-checkout hook
+// failed, says it in a toast, as the hand off goes on.
+async function gitStep(action: GitAction, opts: GitActionOptions, words: GitWords) {
+  const { read, notice } = await git.run(action, opts, words, { quiet: true, key: 'handoff' })
+  if (read.outcome !== 'done') throw new Error(notice ? (notice.detail ? `${notice.text}: ${notice.detail}` : notice.text) : words.failed)
+  if (notice?.tone === 'error') git.notify(notice)
 }
 
 async function handoff() {
@@ -202,32 +304,45 @@ async function handoff() {
     error.value = 'A commit message is required'
     return
   }
+  startStatus.value = git.status
   busy.value = true
   error.value = ''
-  const branch = handoffBranch.value
-  // Neither a new branch nor a commit changes the files on disk, so open
-  // editors stay as they are; only the git panels need to catch up.
-  let moved: BranchChange | null = null
   try {
-    if (needsNewBranch.value) {
+    if (base.value === 'current') {
+      step.value = 'Reading your workspace…'
+      if (!(await stillPlanned())) return
+    }
+    running.value = true
+    // The plan as it is now: a step that has run leaves nothing to say the
+    // next is needed, as a commit does of publishing it.
+    const branch = handoffBranch.value
+    const create = needsNewBranch.value
+    const commit = needsCommit.value
+    const publish = needsPublish.value
+    const message = commitMessage.value.trim()
+    // Each git step runs only at HEAD as the plan was read: a new branch
+    // starts there, and only the plan's own commit moves it. The agent
+    // refuses one once HEAD has moved, as a commit in a terminal moves it,
+    // and the dialog reads the workspace again.
+    const head = startStatus.value?.head
+    if (create) {
       step.value = `Creating ${branch}…`
-      checkGit(await gitApi.action(props.workspaceId, 'checkout-new', { branch }), 'Creating the branch')
-      moved = 'head'
+      await gitStep('checkout-new', { branch, onBranch: startStatus.value?.branch, expectedHead: head }, { done: `Created ${branch}`, failed: "Couldn't create the branch" })
     }
-    if (needsCommit.value) {
+    if (commit) {
       step.value = 'Committing your changes…'
-      checkGit(await gitApi.action(props.workspaceId, 'stage'), 'Staging your changes')
-      checkGit(await gitApi.action(props.workspaceId, 'commit', { message: commitMessage.value.trim() }), 'Committing')
-      moved = 'head'
+      await gitStep('stage', { onBranch: branch, expectedHead: head }, { failed: "Couldn't stage your changes" })
+      await gitStep('commit', { message, onBranch: branch, expectedHead: head }, { failed: "Couldn't commit your changes" })
     }
-    if (needsPublish.value) {
+    if (publish) {
       step.value = `Publishing ${branch}…`
+      const why = git.whyNotPublish()
+      if (why) throw new Error(why)
       try {
         await projectApi.publishBranch(props.projectId, branch)
       } catch (e) {
         throw new Error(branchActionError(e, `Failed to publish ${branch}`))
       }
-      moved ??= 'publish'
     }
     step.value = 'Starting the agent…'
     const res = await taskApi.handoff(props.projectId, {
@@ -243,10 +358,10 @@ async function handoff() {
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to hand off'
     // Whatever finished stays done; going again picks up from there.
-    if (moved) void load()
+    void load()
   } finally {
-    if (moved) emit('branch-changed', moved)
     busy.value = false
+    running.value = false
     step.value = ''
   }
 }
@@ -257,12 +372,12 @@ async function handoff() {
     <div v-if="show" class="modal-overlay" @click.self="!busy && emit('close')">
       <div class="modal">
         <div class="modal-header">
-          <h2 class="modal-title">Continue in background</h2>
+          <h2 class="modal-title">Hand off as a task</h2>
           <button class="modal-close" aria-label="Close" :disabled="busy" @click="emit('close')">&times;</button>
         </div>
         <form class="modal-body" @submit.prevent="handoff">
           <p class="form-hint intro">
-            A background agent picks this conversation up as a new task, in its own sandbox. It opens a merge request when it's done.
+            A new task's agent picks this conversation up and finishes the work in its own sandbox, on a branch of its own, then opens a merge request for you to review. This chat stays here, and you can keep using it.
           </p>
           <div class="form-group">
             <label class="form-label" for="handoff-title">Task title</label>
@@ -283,7 +398,7 @@ async function handoff() {
             <p v-if="loading" class="form-hint">Reading your workspace…</p>
             <template v-else>
               <label class="form-check">
-                <input v-model="base" type="radio" value="current" />
+                <input v-model="base" type="radio" value="current" :disabled="busy" />
                 <template v-if="currentBranch">Your work on <span class="mono">{{ currentBranch }}</span></template>
                 <template v-else>Your work in this checkout</template>
                 <span v-if="dirty" class="badge">{{ changedFiles }} uncommitted</span>
@@ -291,7 +406,7 @@ async function handoff() {
                 <span v-else-if="status && !status.published && currentBranch" class="badge">not published</span>
               </label>
               <label class="form-check">
-                <input v-model="base" type="radio" value="default" />
+                <input v-model="base" type="radio" value="default" :disabled="busy" />
                 The project's latest <span class="mono">{{ defaultBranch }}</span>
               </label>
             </template>
@@ -306,11 +421,11 @@ async function handoff() {
 
           <div v-if="needsNewBranch" class="form-group">
             <label class="form-label" for="handoff-branch">New branch for your work</label>
-            <input id="handoff-branch" v-model="newBranch" class="form-input form-mono" type="text" autocomplete="off" />
+            <input id="handoff-branch" v-model="newBranch" class="form-input form-mono" type="text" autocomplete="off" :disabled="busy" />
           </div>
           <div v-if="needsCommit" class="form-group">
             <label class="form-label" for="handoff-commit">Commit message</label>
-            <input id="handoff-commit" v-model="commitMessage" class="form-input" type="text" autocomplete="off" />
+            <input id="handoff-commit" v-model="commitMessage" class="form-input" type="text" autocomplete="off" :disabled="busy" />
             <p class="form-hint">All {{ changedFiles }} changed {{ changedFiles === 1 ? 'file is' : 'files are' }} committed, including new ones, so the agent sees them.</p>
           </div>
 
@@ -320,13 +435,15 @@ async function handoff() {
               <li v-for="item in plan" :key="item">{{ item }}</li>
             </ol>
             <p v-for="note in notes" :key="note" class="form-hint">{{ note }}</p>
+            <p v-if="gitBlocked" class="form-error">{{ gitBlocked }}</p>
           </div>
 
           <p v-if="error" class="form-error">{{ error }}</p>
+          <p v-if="readError" class="form-error">{{ readError }}</p>
           <div class="modal-actions">
             <span v-if="step" class="step">{{ step }}</span>
             <button type="button" class="btn btn-secondary" :disabled="busy" @click="emit('close')">Cancel</button>
-            <button type="submit" class="btn btn-primary" :disabled="busy || !ready || saving || !!blocked">
+            <button type="submit" class="btn btn-primary" :disabled="busy || !ready || saving || !!blocked" :title="blocked || undefined">
               {{ busy ? 'Working…' : needsCommit ? 'Commit and hand off' : 'Hand off' }}
             </button>
           </div>

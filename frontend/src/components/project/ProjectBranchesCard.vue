@@ -2,18 +2,25 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { projectApi, type UpstreamBranch, type UpstreamStatus } from '@/api/projects'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useToastStore } from '@/stores/toasts'
 import { fullTime, timeAgo } from '@/utils/time'
+import PipelineStatusIcon from '@/components/pipeline/PipelineStatusIcon.vue'
+import { PIPELINE_OUT_OF_DATE, PIPELINE_STATUS, noResultLook, shownOf, staleIn } from '@/components/pipeline/pipelineFormat'
+import { shortSha } from '@/components/mergerequest/format'
 import ProjectBranchesModal from './ProjectBranchesModal.vue'
 import ProjectCard from './ProjectCard.vue'
 import type { CardStatus } from './card'
 
 const POLL_INTERVAL_MS = 3000
+// The key of the toast that says what a sync or a push here did.
+const TOAST_KEY = 'project-branches'
 
 // The project's protected branches and, with an upstream, how each stands
 // against it, with a way to sync from it and to push each branch to it.
 // Syncing fast-forwards a protected branch the project has not moved past;
 // one that diverged is brought in through a merge request.
 const store = useActiveProjectStore()
+const toasts = useToastStore()
 
 const showBranches = ref(false)
 
@@ -21,8 +28,9 @@ const status = ref<UpstreamStatus | null>(null)
 const syncing = ref(false)
 // The branch being pushed upstream, if any.
 const pushing = ref('')
+// Why the upstream couldn't be read or last synced. What a sync or a push
+// pressed here did, or couldn't, is said in a toast.
 const error = ref('')
-const notice = ref('')
 
 let timer: ReturnType<typeof setInterval> | null = null
 // Bumped for each load, so a slow response can't overwrite a newer one.
@@ -49,9 +57,28 @@ const rows = computed(() => {
   const byName = new Map((status.value?.branches ?? []).map((b) => [b.branch, b]))
   return store.protectedBranches.map((name, i) => {
     const upstream = byName.get(name)
-    return { name, isDefault: i === 0, upstream, state: upstream ? branchState(upstream) : null }
+    const runsPipelines = store.project?.pipelineBranches?.includes(name) ?? false
+    return { name, isDefault: i === 0, upstream, state: upstream ? branchState(upstream) : null, runsPipelines, pipeline: pipelineBadge(name) }
   })
 })
+
+// A ticked branch's pipeline as the server says it stands: the one of its
+// commit and jobs as they are now, or one of them that was cancelled or
+// couldn't run, with why, or else its latest, out of date once the server
+// could read the branch's pipeline and found it moved on.
+function pipelineBadge(name: string) {
+  const st = store.pipelineBranchStandings[name]
+  const p = shownOf(st)
+  if (!st || !p) return null
+  const noResult = st.noResult
+  if (noResult && p.id === noResult.pipeline.id) return { look: noResultLook(noResult), title: noResult.reason }
+  const status = PIPELINE_STATUS[p.status]
+  if (st.configured !== null && staleIn(st, p.id)) {
+    const why = st.tip !== p.headSha ? 'an older commit' : 'with jobs the branch no longer has'
+    return { look: PIPELINE_OUT_OF_DATE, title: `Latest pipeline #${p.id} ${status.label.toLowerCase()} on ${shortSha(p.headSha)}, ${why}` }
+  }
+  return { look: status, title: `Latest pipeline #${p.id}: ${status.label.toLowerCase()} on ${shortSha(p.headSha)}, ${timeAgo(p.createdAt)}` }
+}
 
 type BranchState = { text: string; tone: 'ok' | 'pending' | 'attention' | 'muted'; push: boolean; hint?: string }
 
@@ -95,15 +122,18 @@ async function sync() {
   if (id === null) return
   syncing.value = true
   error.value = ''
-  notice.value = ''
+  toasts.dismissKey(TOAST_KEY)
   try {
     const res = await projectApi.syncUpstream(id)
     seq++
     status.value = res
     const moved = res.branches.filter((b) => b.fastForwarded).map((b) => b.branch)
-    notice.value = moved.length ? `Fast-forwarded ${moved.join(', ')} from the upstream.` : ''
+    if (moved.length) toasts.show({ tone: 'success', text: `Fast-forwarded ${moved.join(', ')} from the upstream.`, key: TOAST_KEY })
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Sync failed'
+    toasts.show({ tone: 'error', text: e instanceof Error ? e.message : 'Sync failed', key: TOAST_KEY })
+    // The card says how the upstream stands now, such as that its last sync
+    // failed.
+    void load()
   } finally {
     syncing.value = false
   }
@@ -113,14 +143,13 @@ async function push(branch: string) {
   const id = store.projectId
   if (id === null) return
   pushing.value = branch
-  error.value = ''
-  notice.value = ''
+  toasts.dismissKey(TOAST_KEY)
   try {
     const res = await projectApi.push(id, branch)
-    notice.value = `Pushed ${res.branch} (${res.sha.slice(0, 8)}) upstream.`
+    toasts.show({ tone: 'success', text: `Pushed ${res.branch} (${res.sha.slice(0, 8)}) upstream.`, key: TOAST_KEY })
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Push failed'
+    toasts.show({ tone: 'error', text: e instanceof Error ? e.message : 'Push failed', key: TOAST_KEY })
   } finally {
     pushing.value = ''
   }
@@ -143,7 +172,6 @@ watch(
   () => [store.projectId, shown.value, store.project?.upstreamUrl, store.protectedBranches.join(',')],
   () => {
     status.value = null
-    notice.value = ''
     error.value = ''
     void load()
   },
@@ -185,6 +213,14 @@ onUnmounted(() => {
           </svg>
           <span class="mono branch-name" :title="row.name">{{ row.name }}</span>
           <span v-if="row.isDefault" class="branch-tag">default</span>
+          <span
+            v-if="row.runsPipelines"
+            class="branch-pipeline"
+            :title="row.pipeline ? row.pipeline.title : 'No pipeline has run on this branch yet'"
+          >
+            <PipelineStatusIcon v-if="row.pipeline" :look="row.pipeline.look" :size="16" :title="row.pipeline.title" />
+            <span class="branch-pipeline-text">{{ row.pipeline ? row.pipeline.look.label : 'no pipeline yet' }}</span>
+          </span>
           <span v-if="row.state" class="branch-state" :class="`state-${row.state.tone}`">{{ row.state.text }}</span>
           <button
             v-if="row.state?.push"
@@ -208,7 +244,6 @@ onUnmounted(() => {
     </template>
     <p v-else class="card-note">The project has no upstream: its branches live only in devpad. You can add one in the project's settings.</p>
 
-    <p v-if="notice" class="notice notice-success card-message">{{ notice }}</p>
     <p v-if="error" class="notice notice-error card-message">{{ error }}</p>
 
     <template #actions>
@@ -279,6 +314,15 @@ onUnmounted(() => {
   color: var(--accent);
   font-size: 0.68rem;
   font-weight: 500;
+}
+
+.branch-pipeline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  color: var(--text-tertiary);
 }
 
 .branch-state {
