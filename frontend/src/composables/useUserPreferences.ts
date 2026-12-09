@@ -7,10 +7,11 @@ type Preferences = Omit<UserPreferences, 'theme'>
 
 const defaultPreferences: Preferences = {
   diffViewSideBySide: true,
+  editorWordWrap: false,
 }
 
 function fromResponse(response: UserPreferences): Preferences {
-  return { diffViewSideBySide: response.diffViewSideBySide }
+  return { diffViewSideBySide: response.diffViewSideBySide, editorWordWrap: response.editorWordWrap }
 }
 
 export function useUserPreferences() {
@@ -31,19 +32,31 @@ export function useUserPreferences() {
     }
   }
 
-  async function setDiffViewSideBySide(sideBySide: boolean) {
+  // Shows a change straight away and saves it, going back to what was
+  // before if it can't be saved. Returns whether it was saved.
+  async function update(change: Partial<Preferences>): Promise<boolean> {
     const previous = preferences.value
-    preferences.value = { ...preferences.value, diffViewSideBySide: sideBySide }
+    preferences.value = { ...preferences.value, ...change }
     saving.value = true
     error.value = ''
     try {
-      preferences.value = fromResponse(await settingsApi.updatePreferences({ diffViewSideBySide: sideBySide }))
+      preferences.value = fromResponse(await settingsApi.updatePreferences(change))
+      return true
     } catch (e) {
       preferences.value = previous
       error.value = e instanceof Error ? e.message : 'Failed to save preferences'
+      return false
     } finally {
       saving.value = false
     }
+  }
+
+  async function setDiffViewSideBySide(sideBySide: boolean) {
+    await update({ diffViewSideBySide: sideBySide })
+  }
+
+  function setEditorWordWrap(wrap: boolean): Promise<boolean> {
+    return update({ editorWordWrap: wrap })
   }
 
   return {
@@ -53,5 +66,6 @@ export function useUserPreferences() {
     error,
     loadPreferences,
     setDiffViewSideBySide,
+    setEditorWordWrap,
   }
 }

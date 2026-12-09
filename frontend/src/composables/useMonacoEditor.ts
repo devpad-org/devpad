@@ -101,6 +101,8 @@ export function useMonacoEditor(
   options?: {
     readOnly?: boolean
     minimap?: MaybeRefOrGetter<boolean>
+    // Wraps long lines to the editor's width.
+    wordWrap?: MaybeRefOrGetter<boolean>
   },
 ) {
   const editorInstance = shallowRef<MonacoType.editor.IStandaloneCodeEditor | null>(null)
@@ -170,7 +172,7 @@ export function useMonacoEditor(
       hideCursorInOverviewRuler: true,
       renderLineHighlight: 'line',
       contextmenu: true,
-      wordWrap: 'off',
+      wordWrap: toValue(options?.wordWrap ?? false) ? 'on' : 'off',
       scrollbar: {
         verticalScrollbarSize: 8,
         horizontalScrollbarSize: 8,
@@ -363,6 +365,11 @@ export function useMonacoEditor(
   watch(
     () => toValue(options?.minimap ?? true),
     (enabled) => editorInstance.value?.updateOptions({ minimap: { enabled } }),
+  )
+
+  watch(
+    () => toValue(options?.wordWrap ?? false),
+    (wrap) => editorInstance.value?.updateOptions({ wordWrap: wrap ? 'on' : 'off' }),
   )
 
   onBeforeUnmount(() => {

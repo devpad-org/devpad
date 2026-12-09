@@ -10,6 +10,8 @@ import (
 // UserPreferences stores per-user UI preferences.
 type UserPreferences struct {
 	DiffViewSideBySide bool `json:"diffViewSideBySide"`
+	// EditorWordWrap wraps long lines to the editor's width.
+	EditorWordWrap bool `json:"editorWordWrap"`
 	// Theme is one of Themes.
 	Theme string `json:"theme"`
 }
@@ -25,6 +27,7 @@ var Themes = []string{"firefly-dark", "firefly-light", "gruvbox-dark", "gruvbox-
 // the preference as it is.
 type PreferencesUpdate struct {
 	DiffViewSideBySide *bool
+	EditorWordWrap     *bool
 	Theme              *string
 }
 
@@ -47,16 +50,16 @@ func NewPreferencesRepository(db *sql.DB) PreferencesRepository {
 }
 
 func DefaultUserPreferences() UserPreferences {
-	return UserPreferences{DiffViewSideBySide: true, Theme: DefaultTheme}
+	return UserPreferences{DiffViewSideBySide: true, EditorWordWrap: false, Theme: DefaultTheme}
 }
 
 func (r *preferencesRepository) Get(ctx context.Context, userID int64) (UserPreferences, error) {
 	preferences := DefaultUserPreferences()
 	// A NULL theme was never chosen, so it is whatever the default is now.
 	err := r.db.QueryRowContext(ctx,
-		`SELECT diff_view_side_by_side, COALESCE(theme, ?) FROM user_preferences WHERE user_id = ?`,
+		`SELECT diff_view_side_by_side, editor_word_wrap, COALESCE(theme, ?) FROM user_preferences WHERE user_id = ?`,
 		DefaultTheme, userID,
-	).Scan(&preferences.DiffViewSideBySide, &preferences.Theme)
+	).Scan(&preferences.DiffViewSideBySide, &preferences.EditorWordWrap, &preferences.Theme)
 	if err == sql.ErrNoRows {
 		return preferences, nil
 	}
@@ -70,18 +73,21 @@ func (r *preferencesRepository) Update(ctx context.Context, userID int64, update
 	defaults := DefaultUserPreferences()
 	now := time.Now()
 	var preferences UserPreferences
-	// ?2 and ?3 are the changes, NULL for a preference that keeps its value.
-	// A theme that was never chosen stays NULL, so it follows the default.
+	// ?2, ?3 and ?7 are the changes, NULL for a preference that keeps its
+	// value. A theme that was never chosen stays NULL, so it follows the
+	// default.
 	err := r.db.QueryRowContext(ctx,
-		`INSERT INTO user_preferences (user_id, diff_view_side_by_side, theme, created_at, updated_at)
-		 VALUES (?1, COALESCE(?2, ?4), ?3, ?6, ?6)
+		`INSERT INTO user_preferences (user_id, diff_view_side_by_side, editor_word_wrap, theme, created_at, updated_at)
+		 VALUES (?1, COALESCE(?2, ?4), COALESCE(?7, ?8), ?3, ?6, ?6)
 		 ON CONFLICT(user_id) DO UPDATE SET
 		   diff_view_side_by_side = COALESCE(?2, diff_view_side_by_side),
+		   editor_word_wrap = COALESCE(?7, editor_word_wrap),
 		   theme = COALESCE(?3, theme),
 		   updated_at = excluded.updated_at
-		 RETURNING diff_view_side_by_side, COALESCE(theme, ?5)`,
+		 RETURNING diff_view_side_by_side, editor_word_wrap, COALESCE(theme, ?5)`,
 		userID, update.DiffViewSideBySide, update.Theme, defaults.DiffViewSideBySide, defaults.Theme, now,
-	).Scan(&preferences.DiffViewSideBySide, &preferences.Theme)
+		update.EditorWordWrap, defaults.EditorWordWrap,
+	).Scan(&preferences.DiffViewSideBySide, &preferences.EditorWordWrap, &preferences.Theme)
 	if err != nil {
 		return UserPreferences{}, fmt.Errorf("upserting user preferences: %w", err)
 	}

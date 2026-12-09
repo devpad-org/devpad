@@ -4,6 +4,8 @@ import { ApiError } from '@/api/client'
 import { workspaceApi } from '@/api/workspaces'
 import { useMonacoEditor } from '@/composables/useMonacoEditor'
 import { useIsMobile } from '@/composables/useMediaQuery'
+import { useUserPreferences } from '@/composables/useUserPreferences'
+import { useToastStore } from '@/stores/toasts'
 import type { FilesRewrite } from '@/stores/workspaceGit'
 import { confirmDiscardKey } from './ideShell'
 
@@ -67,6 +69,16 @@ const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 const outdated = reactive(new Map<string, Outdated>())
 // The files the user is having reloaded.
 const reloading = reactive(new Set<string>())
+const toasts = useToastStore()
+const {
+  preferences,
+  loading: preferencesLoading,
+  saving: preferencesSaving,
+  error: preferencesError,
+  loadPreferences,
+  setEditorWordWrap,
+} = useUserPreferences()
+const wordWrap = computed(() => preferences.value.editorWordWrap)
 
 const {
   editor,
@@ -83,7 +95,23 @@ const {
   getContent,
   getFileContent,
   getDirtyFiles,
-} = useMonacoEditor(editorContainer, { minimap: () => !isMobile.value })
+} = useMonacoEditor(editorContainer, {
+  minimap: () => !isMobile.value,
+  wordWrap: () => wordWrap.value,
+})
+
+void loadPreferences()
+
+// Wraps long lines or stops wrapping them, for every file and workspace.
+// The editor changes at once, and changes back if it can't be saved.
+async function toggleWordWrap() {
+  if (preferencesLoading.value || preferencesSaving.value) return
+  if (await setEditorWordWrap(!wordWrap.value)) {
+    toasts.dismissKey('editor-word-wrap')
+    return
+  }
+  toasts.show({ tone: 'error', key: 'editor-word-wrap', text: `Couldn't save word wrap: ${preferencesError.value}` })
+}
 
 function tabName(path: string): string {
   return path.split('/').pop() ?? path
@@ -257,12 +285,16 @@ defineExpose({
   hasDirtyFiles,
 })
 
-// Register Ctrl+S keybinding once editor is available
+// Register Ctrl+S and Alt+Z keybindings once editor is available
 watch(editor, (ed) => {
   if (!ed) return
   ed.addCommand(
     2048 | 49, // CtrlCmd + S
     () => saveActiveFile(),
+  )
+  ed.addCommand(
+    512 | 56, // Alt + Z, as in VS Code
+    () => void toggleWordWrap(),
   )
 })
 
@@ -314,25 +346,45 @@ onUnmounted(() => {
   <div class="editor-panel">
     <!-- Tab bar -->
     <div class="editor-tabs">
-      <div
-        v-for="tab in openTabs"
-        :key="tab.id"
-        class="editor-tab"
-        :class="{ active: tab.id === activeTab, outdated: outdated.has(tab.id) }"
-        :title="outdatedText(tab.id)?.title"
-        @click="selectTab(tab.id)"
-      >
-        <span class="tab-icon">
-          <span v-if="isFileDirty(tab.id)" class="dot-modified" />
-        </span>
-        <span class="tab-name">{{ tab.name }}</span>
-        <button
-          class="tab-close"
-          title="Close"
-          @click="closeTab(tab, $event)"
-        >×</button>
+      <div class="editor-tab-list">
+        <div
+          v-for="tab in openTabs"
+          :key="tab.id"
+          class="editor-tab"
+          :class="{ active: tab.id === activeTab, outdated: outdated.has(tab.id) }"
+          :title="outdatedText(tab.id)?.title"
+          @click="selectTab(tab.id)"
+        >
+          <span class="tab-icon">
+            <span v-if="isFileDirty(tab.id)" class="dot-modified" />
+          </span>
+          <span class="tab-name">{{ tab.name }}</span>
+          <button
+            class="tab-close"
+            title="Close"
+            @click="closeTab(tab, $event)"
+          >×</button>
+        </div>
+        <div v-if="openTabs.length === 0" class="editor-tab-empty" />
       </div>
-      <div v-if="openTabs.length === 0" class="editor-tab-empty" />
+      <button
+        v-if="openTabs.length > 0"
+        type="button"
+        class="editor-action"
+        :class="{ on: wordWrap }"
+        :title="wordWrap ? 'Stop wrapping lines (Alt+Z)' : 'Wrap lines (Alt+Z)'"
+        aria-label="Word wrap"
+        :aria-pressed="wordWrap"
+        :disabled="preferencesLoading || preferencesSaving"
+        @click="toggleWordWrap"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6h18" />
+          <path d="M3 12h15a3 3 0 0 1 0 6h-4" />
+          <path d="m16 16-2 2 2 2" />
+          <path d="M3 18h7" />
+        </svg>
+      </button>
     </div>
 
     <div v-if="activeOutdated && !loading && !error" class="editor-outdated" role="status">
@@ -381,6 +433,10 @@ onUnmounted(() => {
           <kbd>Ctrl</kbd> + <kbd>`</kbd>
           <span class="shortcut-label">Toggle Terminal</span>
         </div>
+        <div class="shortcut-row">
+          <kbd>Alt</kbd> + <kbd>Z</kbd>
+          <span class="shortcut-label">Toggle Word Wrap</span>
+        </div>
       </div>
     </div>
   </div>
@@ -394,22 +450,59 @@ onUnmounted(() => {
   background: var(--ide-surface-bg);
 }
 
-/* Tabs: each floats in the bar, clear of the panel's rounded corners. */
+/* Tabs: each floats in the bar, clear of the panel's rounded corners. The
+   tabs scroll; the editor's actions stay at the bar's end. */
 .editor-tabs {
   display: flex;
   align-items: stretch;
-  gap: 2px;
+  gap: var(--space-1);
   padding: 5px;
   background: var(--ide-header-bg);
   border-bottom: 0.5px solid var(--border-hairline);
   height: 38px;
   flex-shrink: 0;
+}
+
+.editor-tab-list {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
 }
 
-.editor-tabs::-webkit-scrollbar {
+.editor-tab-list::-webkit-scrollbar {
   height: 0;
+}
+
+.editor-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  color: var(--text-tertiary);
+  border: 0.5px solid transparent;
+  border-radius: var(--radius-md);
+  transition: color var(--transition-fast), background var(--transition-fast);
+}
+
+.editor-action:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.editor-action.on {
+  color: var(--accent);
+  background: var(--accent-glow);
+  border-color: var(--accent-border);
+}
+
+.editor-action:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .editor-tab {
