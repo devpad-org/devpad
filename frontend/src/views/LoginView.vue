@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore, TOTPRequiredError } from '@/stores/auth'
+import AuthPanel from '@/components/auth/AuthPanel.vue'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -13,6 +14,20 @@ const error = ref('')
 const submitting = ref(false)
 const needsTOTP = ref(false)
 
+const passwordInput = ref<HTMLInputElement | null>(null)
+const codeInput = ref<HTMLInputElement | null>(null)
+
+// autofocus only works for what the page loads with, so each step focuses
+// its field as it appears.
+async function showStep(totp: boolean) {
+  needsTOTP.value = totp
+  totpCode.value = ''
+  error.value = ''
+  await nextTick()
+  const field = totp ? codeInput.value : passwordInput.value
+  field?.focus()
+}
+
 async function handleSubmit() {
   error.value = ''
   submitting.value = true
@@ -21,7 +36,7 @@ async function handleSubmit() {
     router.push({ name: 'home' })
   } catch (e) {
     if (e instanceof TOTPRequiredError) {
-      needsTOTP.value = true
+      await showStep(true)
     } else {
       error.value = e instanceof Error ? e.message : 'Login failed'
     }
@@ -32,15 +47,8 @@ async function handleSubmit() {
 </script>
 
 <template>
-  <div class="login-page">
-    <form class="login-form" @submit.prevent="handleSubmit">
-      <div class="form-header">
-        <h1 class="form-title">Devpad</h1>
-        <p class="form-subtitle">Sign in to your account</p>
-      </div>
-
-      <div v-if="error" class="form-error">{{ error }}</div>
-
+  <AuthPanel :heading="needsTOTP ? 'Two-factor authentication' : 'Sign in to your account'">
+    <form @submit.prevent="handleSubmit">
       <template v-if="!needsTOTP">
         <div class="form-field">
           <label for="username">Username</label>
@@ -59,6 +67,7 @@ async function handleSubmit() {
           <label for="password">Password</label>
           <input
             id="password"
+            ref="passwordInput"
             v-model="password"
             type="password"
             autocomplete="current-password"
@@ -69,160 +78,35 @@ async function handleSubmit() {
       </template>
 
       <template v-else>
+        <p class="auth-text">Enter the 6-digit code from your authenticator app.</p>
         <div class="form-field">
-          <label for="totp">Authentication Code</label>
+          <label for="totp">Authentication code</label>
           <input
             id="totp"
+            ref="codeInput"
             v-model="totpCode"
+            class="code-input"
             type="text"
             inputmode="numeric"
             autocomplete="one-time-code"
             required
-            autofocus
-            placeholder="Enter 6-digit code"
+            placeholder="000000"
             maxlength="6"
           />
-          <p class="field-hint">Enter the code from your authenticator app</p>
         </div>
       </template>
 
-      <button type="submit" class="btn-primary" :disabled="submitting">
-        {{ submitting ? 'Signing in...' : 'Sign in' }}
-      </button>
-
-      <button v-if="needsTOTP" type="button" class="btn-back" @click="needsTOTP = false; totpCode = ''; error = ''">
-        Back to login
-      </button>
+      <div class="form-actions">
+        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+        <div class="form-buttons">
+          <button v-if="needsTOTP" type="button" class="btn-secondary" @click="showStep(false)">Back</button>
+          <button type="submit" class="btn-primary" :disabled="submitting">
+            {{ submitting ? 'Signing in…' : 'Sign in' }}
+          </button>
+        </div>
+      </div>
     </form>
-  </div>
+  </AuthPanel>
 </template>
 
-<style scoped>
-.login-page {
-  display: flex;
-  justify-content: center;
-  min-height: 100%;
-  padding: var(--space-4);
-}
-
-.login-form {
-  margin: auto 0;
-  width: 100%;
-  max-width: 380px;
-  padding: var(--space-8);
-  background: var(--bg-surface);
-  border: 0.5px solid var(--border-default);
-  border-radius: var(--radius-lg);
-}
-
-.form-header {
-  text-align: center;
-  margin-bottom: var(--space-6);
-}
-
-.form-title {
-  font-size: 1.5rem;
-  font-weight: 500;
-  color: var(--text-primary);
-  margin-bottom: var(--space-1);
-}
-
-.form-subtitle {
-  color: var(--text-secondary);
-  font-size: 0.9rem;
-}
-
-.form-error {
-  padding: var(--space-3);
-  margin-bottom: var(--space-4);
-  background: var(--error-bg);
-  border: 0.5px solid var(--error-border);
-  border-radius: var(--radius-md);
-  color: var(--accent-rose);
-  font-size: 0.85rem;
-}
-
-.form-field {
-  margin-bottom: var(--space-4);
-}
-
-.form-field label {
-  display: block;
-  margin-bottom: var(--space-1);
-  font-size: 0.85rem;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.form-field input {
-  width: 100%;
-  padding: var(--space-2) var(--space-3);
-  background: var(--bg-primary);
-  border: 0.5px solid var(--border-default);
-  border-radius: var(--radius-md);
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: 0.9rem;
-  transition: border-color var(--transition-fast);
-}
-
-.form-field input:focus {
-  outline: none;
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 3px var(--accent-glow);
-}
-
-.form-field input::placeholder {
-  color: var(--text-muted);
-}
-
-.btn-primary {
-  width: 100%;
-  padding: var(--space-2) var(--space-4);
-  margin-top: var(--space-2);
-  background: var(--accent);
-  color: var(--text-on-accent);
-  font-weight: 500;
-  font-size: 0.85rem;
-  border-radius: var(--radius-lg);
-  transition: opacity var(--transition-fast);
-}
-
-.btn-primary:hover:not(:disabled) {
-  opacity: 0.9;
-}
-
-.btn-primary:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.btn-back {
-  width: 100%;
-  padding: var(--space-2) var(--space-4);
-  margin-top: var(--space-2);
-  font-size: 0.85rem;
-  color: var(--text-secondary);
-  border: 0.5px solid var(--border-default);
-  border-radius: var(--radius-md);
-  transition: all var(--transition-fast);
-}
-
-.btn-back:hover {
-  color: var(--text-primary);
-  border-color: var(--border-active);
-  background: var(--bg-hover);
-}
-
-.field-hint {
-  margin-top: var(--space-1);
-  font-size: 0.75rem;
-  color: var(--text-muted);
-}
-
-@media (max-width: 480px) {
-  .login-form {
-    padding: var(--space-6) var(--space-4);
-  }
-}
-</style>
+<style scoped src="@/components/auth/auth.css"></style>

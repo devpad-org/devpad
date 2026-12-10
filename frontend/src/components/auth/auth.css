@@ -1,0 +1,136 @@
+/* Shared by the pages shown before signing in (LoginView, SetupView and
+   InviteView) for what they put in AuthPanel; each scopes it with
+   <style scoped src>. */
+.auth-text {
+  margin-bottom: var(--space-5);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.auth-text strong {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.form-field {
+  margin-bottom: var(--space-4);
+}
+
+.form-field label {
+  display: block;
+  margin-bottom: var(--space-1);
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.form-field input {
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-void);
+  border: 0.5px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.9rem;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.form-field input:hover {
+  border-color: var(--border-strong);
+}
+
+.form-field input:focus {
+  outline: none;
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+.form-field input::placeholder {
+  color: var(--text-dim);
+}
+
+/* A one-time code, read and typed digit by digit. The indent balances the
+   spacing letter-spacing leaves after the last digit, so the code sits in
+   the middle. */
+.form-field .code-input {
+  padding-block: var(--space-3);
+  font-family: var(--font-mono);
+  font-size: 1.25rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.4em;
+  text-indent: 0.4em;
+  text-align: center;
+}
+
+/* Why the form couldn't be sent, beside its buttons: it takes the room left
+   of them, so they stay where they were. */
+.form-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-5);
+}
+
+.form-error {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--error);
+  overflow-wrap: anywhere;
+}
+
+.form-buttons {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.btn-primary,
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-2) var(--space-4);
+  font-size: 0.85rem;
+  font-weight: 500;
+  white-space: nowrap;
+  border-radius: var(--radius-md);
+  transition: all var(--transition-fast);
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 85%, var(--fill-hover-mix));
+}
+
+.btn-secondary {
+  color: var(--text-secondary);
+  border: 0.5px solid var(--border-subtle);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.btn-primary:disabled,
+.btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (pointer: coarse) {
+  .btn-primary,
+  .btn-secondary {
+    min-height: 40px;
+  }
+}
