@@ -297,15 +297,22 @@ func TestTheLookCloselyMarkFollowsTheHead(t *testing.T) {
 	e.projects.files = []agent.RepoDiffFile{{Path: "cart.go", Status: "M"}}
 	e.projects.mu.Unlock()
 	change, err := e.svc.Diff(ctx, e.owner, e.pid(), mr.ID)
-	if err != nil || change.LookClosely.Marked() || len(change.Files) != 1 || change.LookClosely.Files == nil || change.PipelineFile != "" {
+	if err != nil || change.LookClosely.Marked() || len(change.Files) != 1 || change.LookClosely.Files == nil || change.PipelineFile != "" || change.InstructionsFile != "" {
 		t.Fatalf("the change: %+v %v", change, err)
 	}
 	// It names the pipeline file it touches, by its new path or its old.
 	e.projects.mu.Lock()
 	e.projects.files = []agent.RepoDiffFile{{Path: "cart.go", Status: "M"}, {Path: "ci.yml", OldPath: ".devpad/pipeline.yml", Status: "R"}}
 	e.projects.mu.Unlock()
-	if change, err := e.svc.Diff(ctx, e.owner, e.pid(), mr.ID); err != nil || change.PipelineFile != ".devpad/pipeline.yml" {
+	if change, err := e.svc.Diff(ctx, e.owner, e.pid(), mr.ID); err != nil || change.PipelineFile != ".devpad/pipeline.yml" || change.InstructionsFile != "" {
 		t.Fatalf("a change renaming the pipeline file: %+v %v", change, err)
+	}
+	// And the agents' instructions it touches.
+	e.projects.mu.Lock()
+	e.projects.files = []agent.RepoDiffFile{{Path: "cart.go", Status: "M"}, {Path: "AGENTS.md", Status: "M"}}
+	e.projects.mu.Unlock()
+	if change, err := e.svc.Diff(ctx, e.owner, e.pid(), mr.ID); err != nil || change.InstructionsFile != "AGENTS.md" || change.PipelineFile != "" {
+		t.Fatalf("a change to AGENTS.md: %+v %v", change, err)
 	}
 	e.projects.mu.Lock()
 	e.projects.files = []agent.RepoDiffFile{{Path: "cart.go", Status: "M"}}

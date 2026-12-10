@@ -1375,8 +1375,8 @@ func (s *service) Merge(ctx context.Context, userID, projectID int64, in MergeIn
 	}
 	name, email := user.GitIdentity()
 	var unchanged []string
-	if in.KeepPipelineFiles {
-		unchanged = PipelineFiles()
+	if in.KeepSteeringPaths {
+		unchanged = SteeringPaths()
 	}
 	c, err := s.repoAgent(ctx, p)
 	if err != nil {

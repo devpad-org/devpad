@@ -772,7 +772,7 @@ func TestAssistantCommentsOnTheProjectsMergeRequests(t *testing.T) {
 func TestPromptNamesTheProjectAndBranch(t *testing.T) {
 	e := setup()
 	prompt := e.contribution(owner, 10).Prompt
-	for _, want := range []string{`"shop"`, "`main`", "`feature/cart`", "git push devpad", "Push only when the user asks", "commit only when they ask", "not one of the project's background agents", commentTool} {
+	for _, want := range []string{`"shop"`, "`main`", "`feature/cart`", "git push devpad", "Push only when the user asks", "commit only when they ask", "not one of the project's background agents", commentTool, "`AGENTS.md` at the repo root", "edit the file when the user agrees"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt missing %q:\n%s", want, prompt)
 		}

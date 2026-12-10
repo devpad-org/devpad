@@ -3,6 +3,7 @@ package project
 import (
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
@@ -149,14 +150,62 @@ func IsPipelineFile(path string) bool {
 // target's, which an automatic merge never takes and devpad runs for
 // information.
 func ChangedPipelineFile(files []agent.RepoDiffFile) string {
+	return changedPath(files, IsPipelineFile)
+}
+
+// AgentsFile is the file, at the repo root, whose instructions every agent
+// run gets: internal/skills reads it.
+const AgentsFile = "AGENTS.md"
+
+// SkillRoots are the directories, relative to the repo root, that
+// internal/skills finds skills in, a skill shadowing one of the same name
+// in a later root.
+func SkillRoots() []string {
+	return []string{".devpad/skills", ".claude/skills"}
+}
+
+// IsInstructionPath reports whether path is agent instructions: AgentsFile,
+// or one of SkillRoots or a path inside one.
+func IsInstructionPath(path string) bool {
+	if path == AgentsFile {
+		return true
+	}
+	return slices.ContainsFunc(SkillRoots(), func(root string) bool {
+		return path == root || strings.HasPrefix(path, root+"/")
+	})
+}
+
+// ChangedInstructions names the first file of agent instructions
+// (IsInstructionPath) a change adds, changes, renames or deletes, as its
+// diff lists them, or "" when it touches none: the rule by which an
+// automatic merge never takes a change to them. A review agent reads them
+// from the branch the change would merge into, so, merged on a review
+// agent's approval, a change to them would tell every later reviewer how
+// to review.
+func ChangedInstructions(files []agent.RepoDiffFile) string {
+	return changedPath(files, IsInstructionPath)
+}
+
+// changedPath is the first path of a change's files, new or old, that is
+// one of those wanted, or "".
+func changedPath(files []agent.RepoDiffFile, wanted func(string) bool) string {
 	for _, f := range files {
 		for _, path := range []string{f.Path, f.OldPath} {
-			if path != "" && IsPipelineFile(path) {
+			if path != "" && wanted(path) {
 				return path
 			}
 		}
 	}
 	return ""
+}
+
+// SteeringPaths are the paths whose version on a protected branch decides
+// how devpad handles each change into it: PipelineFiles, whose jobs grade
+// the change, and the agent instructions (IsInstructionPath), which the
+// agents that write and review it read. An automatic merge leaves them as
+// its target has them (MergeInput.KeepSteeringPaths).
+func SteeringPaths() []string {
+	return slices.Concat(PipelineFiles(), []string{AgentsFile}, SkillRoots())
 }
 
 // Protected lists every protected branch, the default branch first.
@@ -230,10 +279,11 @@ type MergeInput struct {
 	// ExpectedTree, when set, refuses the merge unless it lands this tree:
 	// the one the pipeline that let it through tested.
 	ExpectedTree string
-	// KeepPipelineFiles refuses the merge if the tree it lands has any of
-	// PipelineFiles otherwise than Target has it, which the repo checks on
-	// that very tree: an automatic merge never changes the pipeline.
-	KeepPipelineFiles bool
+	// KeepSteeringPaths refuses the merge if the tree it lands has any of
+	// SteeringPaths, or anything inside one, otherwise than Target has it,
+	// which the repo checks on that very tree: an automatic merge never
+	// changes the pipeline or the agents' instructions.
+	KeepSteeringPaths bool
 }
 
 // WorkspaceBranchStatus says how a branch of the project workspace compares

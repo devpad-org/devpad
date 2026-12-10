@@ -7,13 +7,14 @@ import (
 	"strings"
 
 	"github.com/devpad-org/devpad/internal/ai/domain"
+	"github.com/devpad-org/devpad/internal/project"
 	"github.com/devpad-org/devpad/internal/workspace"
 )
 
 const (
 	// agentsFile is the file, at the repo root, whose instructions every run
 	// gets.
-	agentsFile = "AGENTS.md"
+	agentsFile = project.AgentsFile
 	// maxAgentsBytes is the most of an AGENTS.md a run's prompt takes.
 	maxAgentsBytes = 16 * 1024
 )

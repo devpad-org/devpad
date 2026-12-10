@@ -378,8 +378,9 @@ type repoMergeRequest struct {
 	// ExpectedTree, when set, is the tree the merge must land: the one the
 	// pipeline that let it through tested.
 	ExpectedTree string `json:"expectedTree"`
-	// UnchangedPaths are paths the merge must land as the target has them:
-	// devpad names the pipeline files for a merge it makes by itself.
+	// UnchangedPaths are paths the merge must land as the target has them,
+	// a directory with everything inside it: devpad names the pipeline
+	// files and the agents' instructions for a merge it makes by itself.
 	UnchangedPaths []string `json:"unchangedPaths,omitempty"`
 	Name           string   `json:"name"`
 	Email          string   `json:"email"`

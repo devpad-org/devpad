@@ -2952,7 +2952,7 @@ func TestAutoMergeMergesWhatTheReviewApproved(t *testing.T) {
 	want := project.MergeInput{
 		Source: "task/1", Target: "main", ExpectedSourceSHA: "head1", ExpectedTargetSHA: mainTip,
 		Message:           "Merge !1: Add a cart\n\nMerged automatically by devpad after a review agent approved it.",
-		KeepPipelineFiles: true,
+		KeepSteeringPaths: true,
 	}
 	if e.projects.merges[0] != want {
 		t.Fatalf("merge input = %+v", e.projects.merges[0])

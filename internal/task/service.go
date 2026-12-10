@@ -1351,7 +1351,8 @@ func implementPrompt(in implementInput) string {
 - Commit your work to %[1]s with clear commit messages. Do not switch branches: only commits on %[1]s are collected.
 - The checkout has no remote and no credentials. Do not try to push; devpad collects the branch when you finish.
 - Leave nothing uncommitted when you finish.
-- When you are done, reply with a short summary of what you changed and anything a reviewer should check.`, "`"+t.Branch+"`", start, "`"+p.DefaultBranch+"`", "`devpad/"+p.DefaultBranch+"`")
+- %[5]s at the repo root is what the project's agents know about it. If you learn something later agents will need and can't quickly see from the code, such as a command its tests need, a step its build takes or a convention nobody wrote down, add it there briefly and commit it with your work; and fix or remove a line your work proves wrong. Write only lasting facts about the project, never notes on this task. Devpad never merges a change to %[5]s by itself, so it makes your work the user's to merge: add only what is worth that.
+- When you are done, reply with a short summary of what you changed and anything a reviewer should check.`, "`"+t.Branch+"`", start, "`"+p.DefaultBranch+"`", "`devpad/"+p.DefaultBranch+"`", "`"+project.AgentsFile+"`")
 	return b.String()
 }
 

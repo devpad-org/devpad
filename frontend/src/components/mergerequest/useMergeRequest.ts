@@ -494,6 +494,19 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     if (pipelineFile) {
       return { key: 'auto-merge', tone: 'warning', icon: 'warning', title: "Won't merge automatically", detail: PIPELINE_COPY.autoMergePipelineFile(pipelineFile) }
     }
+    // So is a change to the agents' instructions, which review agents read
+    // from the target: merged on one's approval, it would instruct every
+    // later reviewer.
+    const instructionsFile = diff.value?.instructionsFile
+    if (instructionsFile) {
+      return {
+        key: 'auto-merge',
+        tone: 'warning',
+        icon: 'warning',
+        title: "Won't merge automatically",
+        detail: `It changes ${instructionsFile}, part of what every agent is told, reviewers included, which devpad never merges by itself: merge it yourself once you've read what it tells them.`,
+      }
+    }
     if ((diff.value?.mergeBases ?? 1) > 1) {
       return {
         key: 'auto-merge',
