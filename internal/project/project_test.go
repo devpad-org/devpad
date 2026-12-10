@@ -1325,13 +1325,14 @@ func TestMergeCommitsAsUserIntoDefaultBranch(t *testing.T) {
 	if got := e.repoAgent.merges[1]; got.Name != "Owner Name" || got.Email != "owner@example.com" || got.UnchangedPaths != nil {
 		t.Fatalf("merge identity = %q <%s>, unchanged paths %v", got.Name, got.Email, got.UnchangedPaths)
 	}
-	// Keeping the pipeline files has the repo check each of them on the
-	// tree the merge lands.
-	if _, err := e.svc.Merge(ctx, e.userID, p.ID, MergeInput{Source: "task/1", KeepPipelineFiles: true}); err != nil {
-		t.Fatalf("merge keeping the pipeline files: %v", err)
+	// Keeping the steering paths has the repo check the pipeline files and
+	// the agents' instructions on the tree the merge lands.
+	if _, err := e.svc.Merge(ctx, e.userID, p.ID, MergeInput{Source: "task/1", KeepSteeringPaths: true}); err != nil {
+		t.Fatalf("merge keeping the steering paths: %v", err)
 	}
-	if got := e.repoAgent.merges[2].UnchangedPaths; !slices.Equal(got, PipelineFiles()) {
-		t.Fatalf("unchanged paths = %v, want %v", got, PipelineFiles())
+	wantPaths := []string{".devpad/pipeline.yml", ".devpad/pipeline.yaml", "AGENTS.md", ".devpad/skills", ".claude/skills"}
+	if got := e.repoAgent.merges[2].UnchangedPaths; !slices.Equal(got, wantPaths) {
+		t.Fatalf("unchanged paths = %v, want %v", got, wantPaths)
 	}
 	for _, source := range []string{"main", "", "-x"} {
 		if _, err := e.svc.Merge(ctx, e.userID, p.ID, MergeInput{Source: source}); !errors.Is(err, ErrInvalidInput) {

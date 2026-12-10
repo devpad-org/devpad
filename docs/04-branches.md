@@ -156,6 +156,7 @@ Devpad merges only what the review saw, so the approval doesn't merge the change
 - a blocking thread is open;
 - the task isn't **In review**, for instance because it was sent back to its agent;
 - it adds, changes, renames or deletes the pipeline file, `.devpad/pipeline.yml` or `.devpad/pipeline.yaml`: a change to the jobs that grade merge requests, or to whether any do, is yours to merge, and the merge card says **Won't merge automatically** from the start. Devpad checks this again on the very files the merge would land, so no history can change the pipeline file unseen;
+- it adds, changes, renames or deletes `AGENTS.md` or anything under `.devpad/skills/` or `.claude/skills/`: review agents take their [instructions](/docs/tasks#skills) from the target, so a change to them would tell every later reviewer how to review, and text that talked one reviewer into approving it would then speak to all of them. The merge card says **Won't merge automatically** from the start, and devpad checks this again on the very files the merge would land;
 - it has more than one merge base with the target: **Changes** shows what merging it does, but the review agent can't read that in its sandbox, so it may have missed work of the target the merge undoes, and the merge card says **Won't merge automatically** from the start;
 - the review agent failed or was stopped after approving, or devpad restarted before it finished;
 - the pipeline that guards the branch failed, found the change doesn't merge, couldn't run or was cancelled;

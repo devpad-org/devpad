@@ -622,6 +622,30 @@ func TestRepoMergeLeavesUnchangedPathsAsTheTargetHasThem(t *testing.T) {
 		}
 	})
 
+	// A directory stands for everything inside it, as the skills' roots
+	// do for an automatic merge.
+	t.Run("inside a directory", func(t *testing.T) {
+		canonical := initCanonical(t)
+		sandbox := seedSandbox(t, canonical, "task/1")
+		if err := os.MkdirAll(filepath.Join(sandbox, ".devpad", "skills", "x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		commitFile(t, sandbox, ".devpad/skills/x/SKILL.md", "---\nname: x\ndescription: x\n---\n")
+		publish(t, canonical, sandbox, "task/1")
+		main := runGit(t, canonical, "rev-parse", "main")
+		keep := []string{"AGENTS.md", ".devpad/skills"}
+		for _, strategy := range []string{"fast-forward", "merge", "squash"} {
+			rec := mergeRequest(t, canonical, repoMergeRequest{Source: "task/1", Strategy: strategy, UnchangedPaths: keep})
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "would change .devpad/skills/x/SKILL.md") || runGit(t, canonical, "rev-parse", "main") != main {
+				t.Fatalf("%s: expected 409 leaving main alone, got %d %s", strategy, rec.Code, rec.Body)
+			}
+		}
+		// A directory whose name only starts the same is another.
+		if rec := mergeRequest(t, canonical, repoMergeRequest{Source: "task/1", UnchangedPaths: []string{".devpad/skill"}}); rec.Code != http.StatusOK {
+			t.Fatalf("merge leaving .devpad/skill alone: %d %s", rec.Code, rec.Body)
+		}
+	})
+
 	t.Run("paths that aren't clean", func(t *testing.T) {
 		canonical := initCanonical(t)
 		for _, paths := range [][]string{{"../x"}, {"/etc/passwd"}, {"-x"}, {""}, slices.Repeat([]string{"a"}, maxUnchangedPaths+1)} {

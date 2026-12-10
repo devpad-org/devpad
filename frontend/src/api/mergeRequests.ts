@@ -81,6 +81,10 @@ export interface MergeRequestChange extends RepoDiff {
   // The pipeline file the change adds, changes, renames or deletes, empty
   // when it touches none: devpad never merges such a change by itself.
   pipelineFile: string
+  // The first file of agent instructions (AGENTS.md or a skill's) the
+  // change adds, changes, renames or deletes, empty when it touches none:
+  // devpad never merges such a change by itself either.
+  instructionsFile: string
 }
 
 export interface PipelineOverride {

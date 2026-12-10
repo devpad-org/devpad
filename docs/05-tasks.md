@@ -113,3 +113,10 @@ Skills are instructions a project keeps for particular kinds of work, in the [Ag
 - Skills only add instructions: `allowed-tools` is ignored, and nothing in a skill lets an agent do more than it already can.
 
 The repo's `AGENTS.md`, at its root, is given to every agent with its instructions. `/init` in the assistant writes or updates one for the project. A review agent takes `AGENTS.md` and skills from the branch the change would merge into, never from the change it's reviewing.
+
+`AGENTS.md` is also where agents keep what they learn about the project, so the next agent doesn't have to learn it again:
+
+- A task's agent that learns something later agents will need and can't quickly see from the code, such as a command the tests need or a convention nobody wrote down, adds it to `AGENTS.md` with its work, and fixes a line its work proves wrong.
+- The assistant suggests such additions, and edits `AGENTS.md` when you agree.
+- A review agent checks what a change adds there is true and asks for changes when it tells agents how to review or merge, or to skip checks.
+- Devpad never [merges a change](/docs/branches#automatic-merges) to `AGENTS.md` or skills by itself, even into a branch it merges into automatically: you read what it tells every agent, reviewers included, and merge it yourself.

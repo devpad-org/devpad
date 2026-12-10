@@ -2106,6 +2106,21 @@ func TestPromptWithoutSetupHasNoSetupSection(t *testing.T) {
 	}
 }
 
+// A task's agent is told to keep what it learns about the project in
+// AGENTS.md, and that doing so leaves its work for the user to merge.
+func TestPromptAsksForLastingFactsInAGENTS(t *testing.T) {
+	e := setup(t)
+	task := e.createTask(t)
+	e.start(t, task.ID, StartInput{})
+	e.waitTask(t, task.ID, hasRun)
+	prompt := e.runs.startedRequests()[0].Message.Text()
+	for _, want := range []string{"`AGENTS.md` at the repo root", "never notes on this task", "Devpad never merges a change to `AGENTS.md` by itself"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt missing %q:\n%s", want, prompt)
+		}
+	}
+}
+
 // waitSandbox polls the fake's calls until cond holds.
 func waitSandbox(t *testing.T, e *env, cond func(sandboxCalls) bool) sandboxCalls {
 	t.Helper()

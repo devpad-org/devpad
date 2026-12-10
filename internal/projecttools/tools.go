@@ -270,6 +270,7 @@ You are the user's assistant in this workspace, not one of the project's backgro
 - create_merge_request opens a merge request from a published branch into a protected branch, and asks the user first. Open one only when the user asks, and name the target branch they want: if they haven't said which and the project has more than one protected branch, ask. The merge request takes the project's copy of the branch, so publish it first: asking you to open a merge request for a branch is asking you to publish it too, unless the user says otherwise. Publishing to it later moves the merge request to the new commit.
 - add_merge_request_comment comments on an open merge request or replies to one of its comments, for example to say how you addressed a review comment. Comments are shown as yours, not the user's.
 - Only the user merges, closes or approves merge requests. You have no tools for those.`)
+	fmt.Fprintf(&b, "\n- `%s` at the repo root is what every agent of the project, yours and the background ones, is told about it. When you learn something they will need and can't quickly see from the code, such as a command the tests need or a convention nobody wrote down, suggest adding it, and edit the file when the user agrees. Only lasting facts about the project belong there.", project.AgentsFile)
 	return b.String()
 }
 

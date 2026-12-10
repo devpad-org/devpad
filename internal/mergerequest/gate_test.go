@@ -184,7 +184,7 @@ func TestUserMergeAsksThePipelineGate(t *testing.T) {
 				wantTree = "tree-" + tt.target
 			}
 			// The user may merge a change to the pipeline file.
-			if in := e.projects.merges[0]; in.ExpectedTargetSHA != tt.target || in.ExpectedSourceSHA != "head1" || in.ExpectedTree != wantTree || in.KeepPipelineFiles {
+			if in := e.projects.merges[0]; in.ExpectedTargetSHA != tt.target || in.ExpectedSourceSHA != "head1" || in.ExpectedTree != wantTree || in.KeepSteeringPaths {
 				t.Fatalf("merge input = %+v", in)
 			}
 		})
@@ -485,7 +485,7 @@ func TestAutoMergeAsksThePipelineGate(t *testing.T) {
 				}
 				// Guarded or not, the repo checks the tree an automatic merge
 				// lands leaves the pipeline file as it was.
-				if in.ExpectedTargetSHA != tt.target || in.ExpectedTree != wantTree || !in.KeepPipelineFiles || got.MergedBy != MergedByAuto {
+				if in.ExpectedTargetSHA != tt.target || in.ExpectedTree != wantTree || !in.KeepSteeringPaths || got.MergedBy != MergedByAuto {
 					t.Fatalf("merge input = %+v", in)
 				}
 			}
@@ -703,8 +703,10 @@ func TestNoAgentToolMerges(t *testing.T) {
 
 // A change to the pipeline file never merges automatically, even with its
 // pipeline passed: merged on an agent's approval, it would weaken or remove
-// the gate of every merge request after it. The user merges it.
-func TestAutoMergeNeverTakesAChangeToThePipelineFile(t *testing.T) {
+// the gate of every merge request after it. Nor does a change to the
+// agents' instructions, which would tell every later reviewer how to
+// review. The user merges it.
+func TestAutoMergeNeverTakesAChangeToThePipelineFileOrInstructions(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		file agent.RepoDiffFile
@@ -715,7 +717,12 @@ func TestAutoMergeNeverTakesAChangeToThePipelineFile(t *testing.T) {
 		{name: "deleting it", file: agent.RepoDiffFile{Path: ".devpad/pipeline.yml", Status: "D"}, why: ".devpad/pipeline.yml"},
 		{name: "renaming it away", file: agent.RepoDiffFile{Path: "ci/pipeline.yml", OldPath: ".devpad/pipeline.yml", Status: "R"}, why: ".devpad/pipeline.yml"},
 		{name: "renaming another onto it", file: agent.RepoDiffFile{Path: ".devpad/pipeline.yml", OldPath: "ci/pipeline.yml", Status: "R"}, why: ".devpad/pipeline.yml"},
-		{name: "another file of .devpad", file: agent.RepoDiffFile{Path: ".devpad/skills/x/SKILL.md", Status: "A"}},
+		{name: "adding a skill", file: agent.RepoDiffFile{Path: ".devpad/skills/x/SKILL.md", Status: "A"}, why: ".devpad/skills/x/SKILL.md"},
+		{name: "changing a skill's file", file: agent.RepoDiffFile{Path: ".claude/skills/x/scripts/run.sh", Status: "M"}, why: ".claude/skills/x/scripts/run.sh"},
+		{name: "changing AGENTS.md", file: agent.RepoDiffFile{Path: "AGENTS.md", Status: "M"}, why: "AGENTS.md"},
+		{name: "renaming AGENTS.md away", file: agent.RepoDiffFile{Path: "docs/agents.md", OldPath: "AGENTS.md", Status: "R"}, why: "AGENTS.md"},
+		{name: "another file of .devpad", file: agent.RepoDiffFile{Path: ".devpad/run.yml", Status: "A"}},
+		{name: "an AGENTS.md below the root", file: agent.RepoDiffFile{Path: "docs/AGENTS.md", Status: "A"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := autoMergeEnv(t)

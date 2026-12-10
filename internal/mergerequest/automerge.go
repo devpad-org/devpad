@@ -133,9 +133,9 @@ func (s *service) decideApproval(ctx context.Context, mr *MergeRequest, reviewID
 // only what the review saw: the review must still be the latest and of the
 // current head, its run must have completed, no blocking thread may be
 // open, the task must be waiting for review, and the change must be one
-// devpad takes by itself (refuseChange), leaving the pipeline file alone,
-// which the repo checks again on the very tree the merge lands
-// (admission.keepPipelineFiles). Then the pipeline gate:
+// devpad takes by itself (refuseChange), leaving the pipeline file and the
+// agents' instructions alone, which the repo checks again on the very tree
+// the merge lands (admission.keepSteeringPaths). Then the pipeline gate:
 // when a pipeline guards the target, it must have passed on the change
 // merged onto the target as it is now, which tests what the review could
 // not, so the target moving after the review no longer refuses it; one
@@ -197,7 +197,7 @@ func (s *service) autoMergeable(ctx context.Context, mr *MergeRequest, reviewID 
 	}
 	switch {
 	case gate.Guarded && gate.Clear:
-		return &admission{targetSHA: gate.TargetSHA, guarded: true, expectedTree: gate.TestedTree, keepPipelineFiles: true}, nil
+		return &admission{targetSHA: gate.TargetSHA, guarded: true, expectedTree: gate.TestedTree, keepSteeringPaths: true}, nil
 	case gate.Waits:
 		return nil, errAwaitingPipeline
 	case !gate.Clear:
@@ -210,23 +210,30 @@ func (s *service) autoMergeable(ctx context.Context, mr *MergeRequest, reviewID 
 	if rv.TargetSHA == "" || target != rv.TargetSHA {
 		return nil, refuse("%s moved after this review read the change", mr.TargetBranch)
 	}
-	return &admission{targetSHA: rv.TargetSHA, keepPipelineFiles: true}, nil
+	return &admission{targetSHA: rv.TargetSHA, keepSteeringPaths: true}, nil
 }
 
 // refuseChange says why devpad never merges mr's change by itself, or nil
 // when nothing in the change stops it. A change to the pipeline file, the
 // jobs that grade it or whether any do, is the user's to merge: merged on
 // an agent's approval, it would weaken or remove the gate of every merge
-// request after it. So is a change with more than one merge base with its
-// target: its diff lists what the merge changes, but no git diff in the
-// review's sandbox shows that, so its review may have missed work of the
-// target the merge undoes.
+// request after it. So is a change to the agents' instructions, AGENTS.md
+// and skills: review agents read them from the target, so merged on a
+// review agent's approval, a change could tell every later reviewer how to
+// review, and the text that talked one reviewer into approving it would
+// then speak to all of them. So is a change with more than one merge base
+// with its target: its diff lists what the merge changes, but no git diff
+// in the review's sandbox shows that, so its review may have missed work
+// of the target the merge undoes.
 func (s *service) refuseChange(ctx context.Context, mr *MergeRequest) error {
 	diff, err := s.projects.Diff(ctx, mr.UserID, mr.ProjectID, mr.TargetBranch, mr.HeadSHA)
 	if err != nil {
 		return fmt.Errorf("reading what the change touches: %w", err)
 	}
 	if file := project.ChangedPipelineFile(diff.Files); file != "" {
+		return refuse("it changes %s, which devpad never merges by itself", file)
+	}
+	if file := project.ChangedInstructions(diff.Files); file != "" {
 		return refuse("it changes %s, which devpad never merges by itself", file)
 	}
 	if diff.MergeBases > 1 {

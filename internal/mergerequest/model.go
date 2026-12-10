@@ -283,6 +283,11 @@ type Change struct {
 	// deletes, "" when it touches none (project.ChangedPipelineFile, the
 	// rule by which an automatic merge never takes it).
 	PipelineFile string `json:"pipelineFile"`
+	// InstructionsFile is the first file of agent instructions, AGENTS.md
+	// or a skill's, the change adds, changes, renames or deletes, "" when
+	// it touches none (project.ChangedInstructions, the rule by which an
+	// automatic merge never takes it either).
+	InstructionsFile string `json:"instructionsFile"`
 }
 
 // CreateInput opens a merge request for a published branch.
