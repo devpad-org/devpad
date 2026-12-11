@@ -79,8 +79,11 @@ async function load() {
   }
 }
 
+// Two sources, compared one by one: a getter returning an array would be a
+// new array each time, and reload whenever the store replaces the project,
+// as it does on each poll while the project is being created.
 watch(
-  () => [store.projectId, store.project?.upstreamUrl],
+  [() => store.projectId, () => store.project?.upstreamUrl],
   () => {
     forge.value = null
     void load()
