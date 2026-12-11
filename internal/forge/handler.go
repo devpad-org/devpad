@@ -76,9 +76,8 @@ func (h *Handler) HandleDisconnect(w http.ResponseWriter, r *http.Request) {
 // HandleProjectRepo reads a project's upstream from its forge.
 func (h *Handler) HandleProjectRepo(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid project id")
+	id, ok := pathID(w, r, "id", "invalid project id")
+	if !ok {
 		return
 	}
 	repo, err := h.service.ProjectRepo(r.Context(), user.ID, id)
@@ -87,6 +86,82 @@ func (h *Handler) HandleProjectRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"forge": repo})
+}
+
+// HandleProjectIssues lists the open issues of a project's upstream: a page
+// of them, for a search or a label when given.
+func (h *Handler) HandleProjectIssues(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	id, ok := pathID(w, r, "id", "invalid project id")
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	q := IssueQuery{Search: query.Get("search"), Label: query.Get("label"), Page: 1}
+	if p := query.Get("page"); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 {
+			writeError(w, http.StatusBadRequest, "invalid page")
+			return
+		}
+		q.Page = n
+	}
+	issues, err := h.service.ProjectIssues(r.Context(), user.ID, id, q)
+	if err != nil {
+		h.writeServiceError(w, err, "list the project's issues")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"forge": issues})
+}
+
+// HandleProjectIssue reads one issue of a project's upstream, with a new
+// task's description quoting it.
+func (h *Handler) HandleProjectIssue(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	id, ok := pathID(w, r, "id", "invalid project id")
+	if !ok {
+		return
+	}
+	number, ok := pathID(w, r, "number", "invalid issue number")
+	if !ok {
+		return
+	}
+	issue, err := h.service.ProjectIssue(r.Context(), user.ID, id, number)
+	if err != nil {
+		h.writeServiceError(w, err, "read the issue")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"forge": issue})
+}
+
+// HandleTaskIssue reads the issue a task was made from as it is now.
+func (h *Handler) HandleTaskIssue(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	id, ok := pathID(w, r, "id", "invalid project id")
+	if !ok {
+		return
+	}
+	taskID, ok := pathID(w, r, "taskId", "invalid task id")
+	if !ok {
+		return
+	}
+	issue, err := h.service.TaskIssue(r.Context(), user.ID, id, taskID)
+	if err != nil {
+		h.writeServiceError(w, err, "read the task's issue")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"forge": issue})
+}
+
+// pathID reads a positive id from the path, answering with message when
+// there's none.
+func pathID(w http.ResponseWriter, r *http.Request, name, message string) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue(name), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, message)
+		return 0, false
+	}
+	return id, true
 }
 
 // writeServiceError answers with what the service's error means to the
@@ -99,8 +174,12 @@ func (h *Handler) writeServiceError(w http.ResponseWriter, err error, doing stri
 	switch {
 	case errors.Is(err, ErrUnknownHost):
 		writeError(w, http.StatusNotFound, ErrUnknownHost.Error())
-	case errors.Is(err, ErrProjectNotFound):
+	case errors.Is(err, ErrProjectNotFound), errors.Is(err, ErrTaskNotFound), errors.Is(err, ErrIssueNotFound):
 		writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, ErrNoIssue):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrInvalidQuery):
+		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrNotConnected):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrNoToken):

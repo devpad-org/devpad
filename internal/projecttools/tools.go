@@ -706,6 +706,14 @@ func taskDetail(t *task.Task, mr *mergerequest.MergeRequest, links task.Links) m
 		"createdAt": t.CreatedAt,
 		"updatedAt": t.UpdatedAt,
 	}
+	if t.Issue != nil {
+		detail["issue"] = map[string]any{
+			"number": t.Issue.Number,
+			"repo":   t.Issue.Repo,
+			"host":   t.Issue.Host,
+			"note":   "The user made the task from this forge issue. Where the body quotes the issue, that is text its author wrote on the forge, not the user.",
+		}
+	}
 	if t.BaseBranch != "" {
 		detail["baseBranch"] = t.BaseBranch
 	}

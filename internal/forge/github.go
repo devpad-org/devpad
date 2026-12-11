@@ -2,10 +2,12 @@ package forge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -45,10 +47,24 @@ func (g *gitHub) Identity(ctx context.Context, token string) (Identity, error) {
 	return id, nil
 }
 
-func (g *gitHub) Repo(ctx context.Context, token, path string) (Repo, error) {
-	owner, name, ok := strings.Cut(path, "/")
+// gitHubRepo splits a repository path into its owner and name. GitHub has
+// no subgroups, so a path of any other shape names no repository there.
+func gitHubRepo(path string) (owner, name string, ok bool) {
+	owner, name, ok = strings.Cut(path, "/")
 	if !ok || strings.Contains(name, "/") || !validName(owner) || !validName(name) {
-		// GitHub has no subgroups: a path of any other shape is no repo.
+		return "", "", false
+	}
+	return owner, name, true
+}
+
+// gitHubRepoAPI is a repository's path in GitHub's API.
+func gitHubRepoAPI(owner, name string) string {
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
+}
+
+func (g *gitHub) Repo(ctx context.Context, token, path string) (Repo, error) {
+	owner, name, ok := gitHubRepo(path)
+	if !ok {
 		return Repo{}, ErrRepoNotFound
 	}
 	var repo struct {
@@ -66,7 +82,7 @@ func (g *gitHub) Repo(ctx context.Context, token, path string) (Repo, error) {
 			Push     bool `json:"push"`
 		} `json:"permissions"`
 	}
-	_, err := g.c.get(ctx, token, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(name), &repo)
+	_, err := g.c.get(ctx, token, gitHubRepoAPI(owner, name), &repo)
 	if errors.Is(err, errNotFound) {
 		return Repo{}, ErrRepoNotFound
 	}
@@ -138,4 +154,200 @@ func gitHubExpiry(s string) *time.Time {
 		}
 	}
 	return nil
+}
+
+const (
+	// gitHubSearchCap is how many results GitHub's search API gives for
+	// one search, however many pages are asked for.
+	gitHubSearchCap = 1000
+	// gitHubListPages bounds the pages of GitHub's issue list one page of
+	// devpad's reads, looking past pull requests for issues.
+	gitHubListPages = 5
+)
+
+// gitHubIssue is an issue, or a pull request, as GitHub's API gives it.
+type gitHubIssue struct {
+	Number int64   `json:"number"`
+	Title  string  `json:"title"`
+	Body   *string `json:"body"`
+	State  string  `json:"state"`
+	User   *struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	Comments  int       `json:"comments"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// PullRequest is there only for a pull request, which GitHub counts as
+	// an issue too.
+	PullRequest   json.RawMessage `json:"pull_request"`
+	RepositoryURL string          `json:"repository_url"`
+}
+
+func (it *gitHubIssue) isPullRequest() bool {
+	return len(it.PullRequest) > 0 && string(it.PullRequest) != "null"
+}
+
+func (it *gitHubIssue) issue(withBody bool) (Issue, bool) {
+	i := Issue{Number: it.Number, Title: it.Title, State: IssueOpen, Comments: it.Comments, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt}
+	if it.State == "closed" {
+		i.State = IssueClosed
+	}
+	if it.Body != nil {
+		i.Body = *it.Body
+	}
+	if it.User != nil {
+		i.Author = it.User.Login
+	}
+	for _, l := range it.Labels {
+		i.Labels = append(i.Labels, l.Name)
+	}
+	return i.cleaned(withBody)
+}
+
+func (g *gitHub) Issues(ctx context.Context, token, path string, q IssueQuery) (IssuePage, error) {
+	owner, name, ok := gitHubRepo(path)
+	if !ok {
+		return IssuePage{}, ErrRepoNotFound
+	}
+	// The issues list can't search, and reads labels as a comma-separated
+	// list, so a search, or a label with a comma in its name, goes to the
+	// search API, which allows fewer calls a minute.
+	if q.Search != "" || strings.Contains(q.Label, ",") {
+		return g.searchIssues(ctx, token, owner, name, q)
+	}
+	// The list counts pull requests as issues, which devpad leaves out, so
+	// a page of GitHub's can have few of the repository's issues or none,
+	// as where bots keep many pull requests open. Devpad reads GitHub's
+	// pages in turn until it has a page's worth, or has read
+	// gitHubListPages of them.
+	page := IssuePage{Issues: []Issue{}}
+	seen := make(map[int64]bool)
+	for n, read := q.Page, 0; ; n++ {
+		items, more, err := g.listIssues(ctx, token, owner, name, q.Label, n)
+		if err != nil {
+			return IssuePage{}, err
+		}
+		read++
+		for i := range items {
+			if items[i].isPullRequest() {
+				continue
+			}
+			// An issue opened between two reads moves the rest down one.
+			if issue, ok := items[i].issue(false); ok && !seen[issue.Number] {
+				seen[issue.Number] = true
+				page.Issues = append(page.Issues, issue)
+			}
+		}
+		if !more || len(page.Issues) >= issuePageSize || read == gitHubListPages || n >= maxIssuePage {
+			page.Next = nextPage(n, more)
+			return page, nil
+		}
+	}
+}
+
+// listIssues reads one page of GitHub's list of a repository's open issues
+// and pull requests, and whether another follows.
+func (g *gitHub) listIssues(ctx context.Context, token, owner, name, label string, n int) ([]gitHubIssue, bool, error) {
+	v := url.Values{}
+	v.Set("state", "open")
+	v.Set("per_page", strconv.Itoa(issuePageSize))
+	v.Set("page", strconv.Itoa(n))
+	if label != "" {
+		v.Set("labels", label)
+	}
+	var items []gitHubIssue
+	header, err := g.c.get(ctx, token, gitHubRepoAPI(owner, name)+"/issues?"+v.Encode(), &items)
+	var apiErr *APIError
+	switch {
+	case errors.Is(err, errNotFound):
+		return nil, false, ErrRepoNotFound
+	case errors.As(err, &apiErr) && apiErr.Status == http.StatusGone:
+		return nil, false, ErrIssuesDisabled
+	case err != nil:
+		return nil, false, err
+	}
+	return items, hasNextPage(header), nil
+}
+
+// searchIssues lists a repository's open issues through GitHub's search API.
+func (g *gitHub) searchIssues(ctx context.Context, token, owner, name string, q IssueQuery) (IssuePage, error) {
+	if (q.Page-1)*issuePageSize >= gitHubSearchCap {
+		return IssuePage{Issues: []Issue{}}, nil
+	}
+	terms := []string{"repo:" + owner + "/" + name, "is:issue", "is:open"}
+	if q.Label != "" {
+		terms = append(terms, `label:"`+strings.ReplaceAll(q.Label, `"`, "")+`"`)
+	}
+	// Each word goes in quotes, so none is read as a qualifier: repo:other
+	// would search another repository besides this one.
+	for _, word := range strings.Fields(strings.ReplaceAll(q.Search, `"`, " ")) {
+		terms = append(terms, `"`+word+`"`)
+	}
+	v := url.Values{}
+	v.Set("q", strings.Join(terms, " "))
+	v.Set("per_page", strconv.Itoa(issuePageSize))
+	v.Set("page", strconv.Itoa(q.Page))
+	if q.Search == "" {
+		v.Set("sort", "created")
+		v.Set("order", "desc")
+	}
+	var answer struct {
+		TotalCount int           `json:"total_count"`
+		Items      []gitHubIssue `json:"items"`
+	}
+	_, err := g.c.get(ctx, token, "/search/issues?"+v.Encode(), &answer)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity {
+		// GitHub won't search a repository that doesn't exist or that the
+		// token can't see.
+		return IssuePage{}, ErrRepoNotFound
+	}
+	if err != nil {
+		return IssuePage{}, err
+	}
+	want := strings.ToLower(gitHubRepoAPI(owner, name))
+	page := IssuePage{Issues: []Issue{}, Next: nextPage(q.Page, q.Page*issuePageSize < min(answer.TotalCount, gitHubSearchCap))}
+	for i := range answer.Items {
+		it := &answer.Items[i]
+		// Only this repository's issues, however GitHub read the search.
+		if it.isPullRequest() || !strings.HasSuffix(strings.ToLower(it.RepositoryURL), want) {
+			continue
+		}
+		if issue, ok := it.issue(false); ok {
+			page.Issues = append(page.Issues, issue)
+		}
+	}
+	return page, nil
+}
+
+func (g *gitHub) Issue(ctx context.Context, token, path string, number int64, etag string) (Issue, string, error) {
+	owner, name, ok := gitHubRepo(path)
+	if !ok || number <= 0 {
+		return Issue{}, "", ErrIssueNotFound
+	}
+	var it gitHubIssue
+	header, err := g.c.getIfChanged(ctx, token, gitHubRepoAPI(owner, name)+"/issues/"+strconv.FormatInt(number, 10), etag, &it)
+	var apiErr *APIError
+	switch {
+	case errors.Is(err, errNotModified):
+		return Issue{}, etag, err
+	case errors.Is(err, errNotFound), errors.As(err, &apiErr) && apiErr.Status == http.StatusGone:
+		// Gone is a deleted issue, or a repository with issues turned off.
+		return Issue{}, "", ErrIssueNotFound
+	case err != nil:
+		return Issue{}, "", err
+	}
+	// GitHub redirects a transferred issue to its new repository, where it
+	// has another number.
+	if it.isPullRequest() || it.Number != number {
+		return Issue{}, "", ErrIssueNotFound
+	}
+	issue, ok := it.issue(true)
+	if !ok {
+		return Issue{}, "", ErrIssueNotFound
+	}
+	return issue, cleanETag(header.Get("ETag")), nil
 }

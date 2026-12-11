@@ -45,8 +45,22 @@ export interface Task {
   // How many times in a row devpad sent the task back because its merge
   // request's pipeline failed, and why the latest failure waits for you.
   pipelineRounds: PipelineRounds
+  // The forge issue the task was made from, set when it was created.
+  issue: TaskIssueLink | null
   createdAt: string
   updatedAt: string
+}
+
+// The forge issue a task was made from, as devpad read it then. Whether it's
+// open now is read from the forge (forgesApi.taskIssue).
+export interface TaskIssueLink {
+  host: string
+  // The repository's path on the host.
+  repo: string
+  number: number
+  url: string
+  // The issue's title then, which its author wrote.
+  title: string
 }
 
 // Why a task's latest pipeline failure waits for you rather than going back
@@ -112,6 +126,9 @@ export const taskApi = {
       budgetUsd?: number
       blockedBy?: number[]
       related?: number[]
+      // An issue of the project's upstream to link the task to; devpad
+      // reads it from the forge.
+      issueNumber?: number
     } & AgentSettings,
   ): Promise<{ task: Task }> {
     return apiClient.post(`/api/projects/${projectId}/tasks`, input)

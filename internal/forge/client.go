@@ -17,8 +17,9 @@ import (
 const (
 	// requestTimeout bounds one call to a forge's API.
 	requestTimeout = 15 * time.Second
-	// maxResponseBytes bounds what devpad reads of one answer.
-	maxResponseBytes = 2 << 20
+	// maxResponseBytes bounds what devpad reads of one answer, a page of
+	// issues with long descriptions included.
+	maxResponseBytes = 8 << 20
 	// maxMessageRunes bounds a forge's error message as devpad repeats it.
 	maxMessageRunes = 200
 	// rateLimitFallback is how long devpad waits when a forge refuses for
@@ -30,8 +31,12 @@ const (
 	maxTokenLength = 512
 )
 
-// errNotFound is a forge's 404, which each call gives its own meaning.
-var errNotFound = errors.New("not found")
+var (
+	// errNotFound is a forge's 404, which each call gives its own meaning.
+	errNotFound = errors.New("not found")
+	// errNotModified is a forge's 304: what the caller kept is current.
+	errNotModified = errors.New("not modified")
+)
 
 // apiClient makes calls to one forge host's API with a user's token.
 type apiClient struct {
@@ -66,6 +71,13 @@ func newHTTPClient() *http.Client {
 // a 404, a *RateLimitError when the forge refuses for its rate limit, and an
 // *APIError for anything else.
 func (c *apiClient) get(ctx context.Context, token, path string, out any) (http.Header, error) {
+	return c.getIfChanged(ctx, token, path, "", out)
+}
+
+// getIfChanged is get asking only for an answer other than the one tagged
+// etag, when etag isn't empty: it returns errNotModified, with the answer's
+// headers, when the forge says that one is current.
+func (c *apiClient) getIfChanged(ctx context.Context, token, path, etag string, out any) (http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.host.APIBase+path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("building request to %s: %w", c.host.Name, err)
@@ -76,6 +88,9 @@ func (c *apiClient) get(ctx context.Context, token, path string, out any) (http.
 	if c.host.Kind == KindGitHub {
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
 	}
 
 	resp, err := c.http.Do(req)
@@ -92,6 +107,8 @@ func (c *apiClient) get(ctx context.Context, token, path string, out any) (http.
 	}
 
 	switch {
+	case resp.StatusCode == http.StatusNotModified && etag != "":
+		return resp.Header, errNotModified
 	case resp.StatusCode == http.StatusOK:
 		if err := json.Unmarshal(body, out); err != nil {
 			return nil, fmt.Errorf("reading %s's answer: %w", c.host.Name, err)
@@ -251,4 +268,78 @@ func CheckToken(token string) (string, error) {
 		}
 	}
 	return token, nil
+}
+
+// validLogin reports whether s is an account's login: a valid name, or, on
+// GitHub, an app's bot account such as dependabot[bot].
+func validLogin(s string) bool {
+	return validName(strings.TrimSuffix(s, "[bot]"))
+}
+
+// cleanBody makes a forge's Markdown safe to keep and quote: line endings
+// made \n, control and format characters other than \n and \t dropped, as
+// they can hide text or reorder what's shown, and cut to max runes, at a
+// space or line end near the limit where there's one. It reports whether it
+// cut anything.
+func cleanBody(s string, max int) (string, bool) {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	var b strings.Builder
+	n := 0
+	cut := false
+	for _, r := range s {
+		if r == '\r' {
+			r = '\n'
+		}
+		if r != '\n' && r != '\t' && (r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			continue
+		}
+		if n >= max {
+			cut = true
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	out := b.String()
+	if cut {
+		// Back up to the last space or line end in the final stretch, so a
+		// word isn't cut in two.
+		if i := strings.LastIndexAny(out, " \n\t"); i > 0 && utf8.RuneCountInString(out[i:]) <= 200 {
+			out = out[:i]
+		}
+		out = strings.TrimRight(out, " \n\t")
+	}
+	return out, cut
+}
+
+// hasNextPage reads from an answer's Link header whether another page
+// follows, as GitHub and GitLab both say with rel="next".
+func hasNextPage(h http.Header) bool {
+	for _, link := range strings.Split(h.Get("Link"), ",") {
+		_, params, ok := strings.Cut(link, ";")
+		if !ok {
+			continue
+		}
+		for _, p := range strings.Split(params, ";") {
+			if k, v, ok := strings.Cut(strings.TrimSpace(p), "="); ok && strings.EqualFold(k, "rel") && strings.Trim(v, `"`) == "next" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cleanETag returns an answer's ETag where devpad can send it back as
+// If-None-Match: printable ASCII and short; empty otherwise.
+func cleanETag(etag string) string {
+	etag = strings.TrimSpace(etag)
+	if len(etag) == 0 || len(etag) > 256 {
+		return ""
+	}
+	for i := 0; i < len(etag); i++ {
+		if etag[i] < ' ' || etag[i] > '~' {
+			return ""
+		}
+	}
+	return etag
 }

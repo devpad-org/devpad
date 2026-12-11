@@ -1,19 +1,32 @@
 <script setup lang="ts">
 import DocLink from '@/components/DocLink.vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import type { ProjectIssue } from '@/api/forges'
 import type { Task } from '@/api/tasks'
 import type { MergeRequest } from '@/api/mergeRequests'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useToastStore } from '@/stores/toasts'
 import { formatUsd } from '@/utils/cost'
 import { fullTime, timeAgo } from '@/utils/time'
 import MrIcon from './MrIcon.vue'
 import NewTaskModal from './NewTaskModal.vue'
+import ProjectIssueList from './ProjectIssueList.vue'
 import TaskProgress from './TaskProgress.vue'
 import { TASK_STATUS } from './taskStatus'
 
 // The project's tasks as a table, one row each, on a surface of its own.
-// A row opens the task; "New task" opens the full form.
+// A row opens the task; "New task" opens the full form. A project with an
+// upstream also lists the upstream's open issues here, to make tasks from.
 const store = useActiveProjectStore()
+const toasts = useToastStore()
+
+const view = ref<'tasks' | 'issues'>('tasks')
+const hasUpstream = computed(() => !!store.project?.upstreamUrl)
+watch(hasUpstream, (has) => {
+  if (!has) view.value = 'tasks'
+})
+// The issue the new task form is making a task from, if any.
+const fromIssue = ref<ProjectIssue | null>(null)
 
 type Filter = 'open' | 'todo' | 'agent' | 'review' | 'done' | 'all'
 type SortKey = 'title' | 'stage' | 'cost' | 'updated'
@@ -145,12 +158,25 @@ function mergeRequestIcon(mr: MergeRequest) {
   return mr.status === 'merged' ? 'merged' : mr.status === 'closed' ? 'closed' : 'open'
 }
 
+function newTask() {
+  fromIssue.value = null
+  showNewTask.value = true
+}
+
+function makeTaskFrom(issue: ProjectIssue) {
+  fromIssue.value = issue
+  showNewTask.value = true
+}
+
 function created(task: Task) {
   store.upsertTask(task)
   showNewTask.value = false
   createdId.value = task.id
   search.value = ''
   if (!matchesFilter(task, filter.value)) filter.value = 'open'
+  if (task.issue && view.value === 'issues') {
+    toasts.show({ tone: 'success', text: `Made task #${task.id} from issue #${task.issue.number}`, key: 'issue-task' })
+  }
   void store.refresh()
 }
 </script>
@@ -176,7 +202,30 @@ function created(task: Task) {
           <span :title="'What agents have spent on this project\'s tasks, counting only models with known prices'">{{ formatUsd(spent) }} spent</span>
         </span>
       </div>
-      <button class="new-btn" type="button" :disabled="!store.ready || store.projectId === null" @click="showNewTask = true">
+      <span v-if="hasUpstream && store.ready" class="segmented view-switch" role="tablist" aria-label="Show">
+        <button
+          type="button"
+          role="tab"
+          class="segment"
+          :class="{ active: view === 'tasks' }"
+          :aria-selected="view === 'tasks'"
+          @click="view = 'tasks'"
+        >
+          Tasks
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="segment"
+          :class="{ active: view === 'issues' }"
+          :aria-selected="view === 'issues'"
+          title="The upstream's open issues, to make tasks from"
+          @click="view = 'issues'"
+        >
+          Issues
+        </button>
+      </span>
+      <button class="new-btn" type="button" :disabled="!store.ready || store.projectId === null" @click="newTask">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 5v14" />
           <path d="M5 12h14" />
@@ -187,7 +236,9 @@ function created(task: Task) {
 
     <p v-if="!store.ready" class="list-empty">Tasks appear once the project repository is ready.</p>
 
-    <template v-else>
+    <ProjectIssueList v-else-if="hasUpstream" v-show="view === 'issues'" :active="view === 'issues'" @make-task="makeTaskFrom" />
+
+    <template v-if="store.ready && view === 'tasks'">
       <div class="list-toolbar">
         <div class="filters" role="group" aria-label="Show tasks">
           <button
@@ -257,6 +308,18 @@ function created(task: Task) {
                   <span v-if="task.branch" class="mono ellipsis" :title="task.branch">{{ task.branch }}</span>
                   <span v-if="task.baseBranch" class="ellipsis" :title="`Started from ${task.baseBranch}`">from <span class="mono">{{ task.baseBranch }}</span></span>
                   <span v-if="task.handedOff">handed off</span>
+                  <a
+                    v-if="task.issue"
+                    class="row-issue"
+                    :href="task.issue.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    :title="`Made from issue #${task.issue.number} of ${task.issue.repo}: ${task.issue.title}`"
+                    @click.stop
+                  >
+                    <MrIcon name="issue" :size="11" />
+                    #{{ task.issue.number }}
+                  </a>
                   <span
                     v-if="waitingOn(task)"
                     class="row-blocked"
@@ -313,7 +376,7 @@ function created(task: Task) {
 
         <div v-else-if="store.tasks.length === 0" class="list-empty list-empty-first">
           <p>No tasks yet. Describe a change and hand it to an agent, or keep it here to do later.</p>
-          <button type="button" class="btn-primary-sm" @click="showNewTask = true">New task</button>
+          <button type="button" class="btn-primary-sm" @click="newTask">New task</button>
         </div>
         <p v-else class="list-empty">No tasks match.</p>
       </div>
@@ -323,6 +386,7 @@ function created(task: Task) {
       v-if="store.projectId !== null"
       :show="showNewTask"
       :project-id="store.projectId"
+      :from-issue="fromIssue"
       @close="showNewTask = false"
       @created="created"
     />
@@ -330,9 +394,32 @@ function created(task: Task) {
 </template>
 
 <style scoped src="./listTable.css"></style>
+<style scoped src="@/assets/styles/segmented.css"></style>
 <style scoped>
 .task-surface {
   --ide-header-icon: var(--warning);
+}
+
+.view-switch {
+  flex-shrink: 0;
+}
+
+.view-switch .segment {
+  padding: 1px var(--space-2);
+  font-size: 0.72rem;
+}
+
+.row-issue {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-tertiary);
+  text-decoration: none;
+}
+
+.row-issue:hover {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .row-blocked {

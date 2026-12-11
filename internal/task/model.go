@@ -48,6 +48,9 @@ var (
 	// ErrCommentLimit refuses a comment or edit past what an author may
 	// leave on a task or a comment.
 	ErrCommentLimit = errors.New("comment limit reached")
+	// ErrIssueUnreadable refuses making a task from an issue devpad can't
+	// read; the error says why.
+	ErrIssueUnreadable = errors.New("couldn't read the issue")
 )
 
 // Task is a unit of work in a project. An AI agent implements it in a
@@ -100,8 +103,25 @@ type Task struct {
 	// many times in a row devpad sent it back because its merge request's
 	// pipeline failed, and whether the latest failure waits for the user.
 	PipelineRounds PipelineRounds
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// Issue is the forge issue the task was made from, nil for none. It is
+	// set when the task is created and never changes.
+	Issue     *IssueLink
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// IssueLink is the forge issue a task was made from, as devpad read it from
+// the project's upstream when the task was created.
+type IssueLink struct {
+	// Host is the forge host, such as github.com, and Repo the repository's
+	// path there.
+	Host   string
+	Repo   string
+	Number int64
+	// URL is the issue's page, which devpad built from the host's address.
+	URL string
+	// Title is the issue's title then, which its author wrote.
+	Title string
 }
 
 // BranchName is the branch a task's sandbox works on.
@@ -154,6 +174,10 @@ type CreateInput struct {
 	BlockedBy []int64
 	// Related are tasks of the project the new task is related to.
 	Related []int64
+	// IssueNumber is an issue of the project's upstream the task is made
+	// from, which devpad reads from the forge to link the task to it; zero
+	// for none.
+	IssueNumber int64
 }
 
 // HandoffInput hands a conversation from the project workspace off to a new
