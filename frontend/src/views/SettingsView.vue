@@ -10,6 +10,7 @@ const groups = [
     pages: [
       { name: 'settings-security', label: 'Security' },
       { name: 'settings-git', label: 'Git' },
+      { name: 'settings-forges', label: 'Forges' },
     ],
   },
   {

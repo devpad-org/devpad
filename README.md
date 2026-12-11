@@ -140,7 +140,7 @@ Then pass it via flag or environment variable:
 DEVPAD_ENCRYPTION_KEY="your-64-char-hex-key" ./bin/devpad
 ```
 
-Make the key once and keep it: data encrypted with it cannot be read with any other key. If the key is lost or changed, each user must generate a new SSH key and enter their AI provider keys again in **Settings**.
+Make the key once and keep it: data encrypted with it cannot be read with any other key. If the key is lost or changed, each user must generate a new SSH key and enter their AI provider keys and forge tokens again in **Settings**.
 
 ### Git identity and SSH keys
 
