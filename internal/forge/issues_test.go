@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +38,7 @@ func TestGitHubIssues(t *testing.T) {
 			if q.Get("state") != "open" || q.Get("per_page") != "30" || q.Get("page") != "2" || q.Get("labels") != "good first issue" {
 				t.Errorf("query %q", r.URL.RawQuery)
 			}
-			w.Header().Set("Link", `<https://api.github.com/repositories/1/issues?page=3>; rel="next", <https://api.github.com/repositories/1/issues?page=9>; rel="last"`)
+			w.Header().Set("Link", `<https://api.github.com/repositories/1/issues?page=1>; rel="prev", <https://api.github.com/repositories/1/issues?page=2>; rel="last"`)
 			w.Write([]byte(`[` +
 				gitHubIssueJSON(12, "Crash on\nstart\u202e", `,"body":"long text"`) + `,` +
 				gitHubIssueJSON(11, "A pull request", `,"pull_request":{"url":"x"}`) + `,` +
@@ -48,8 +50,8 @@ func TestGitHubIssues(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Issues: %v", err)
 		}
-		if !page.More || len(page.Issues) != 3 {
-			t.Fatalf("got %+v", page)
+		if page.Next != 0 || len(page.Issues) != 3 || srv.calls != 1 {
+			t.Fatalf("got %+v after %d calls", page, srv.calls)
 		}
 		first := page.Issues[0]
 		if first.Number != 12 || first.Title != "Crash on start" || first.Body != "" || first.Author != "alice" ||
@@ -69,8 +71,82 @@ func TestGitHubIssues(t *testing.T) {
 		srv := newFakeForge(t)
 		srv.answer("GET /repos/acme/widget/issues", 200, map[string]string{"Link": `<https://x/?page=1>; rel="first", <https://x/?page=1>; rel="prev"`}, `[]`)
 		page, err := newForge(t, srv.host(KindGitHub)).Issues(ctx, "tok", "acme/widget", IssueQuery{Page: 2})
-		if err != nil || page.More || page.Issues == nil || len(page.Issues) != 0 {
+		if err != nil || page.Next != 0 || page.Issues == nil || len(page.Issues) != 0 {
 			t.Fatalf("got %+v, %v", page, err)
+		}
+	})
+
+	// listPages serves GitHub's issue list from pages, each a list of
+	// issues and pull requests by number (a negative number is a pull
+	// request), saying another follows while there is one.
+	listPages := func(t *testing.T, srv *fakeForge, pages map[int][]int, last int) {
+		srv.mux.HandleFunc("GET /repos/acme/widget/issues", func(w http.ResponseWriter, r *http.Request) {
+			n, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			if n < last {
+				w.Header().Set("Link", `<https://api.github.com/repositories/1/issues?page=`+itoa(n+1)+`>; rel="next"`)
+			}
+			items := []string{}
+			for _, number := range pages[n] {
+				if number < 0 {
+					items = append(items, gitHubIssueJSON(-number, "PR", `,"pull_request":{"url":"x"}`))
+				} else {
+					items = append(items, gitHubIssueJSON(number, "Issue", ""))
+				}
+			}
+			w.Write([]byte("[" + strings.Join(items, ",") + "]"))
+		})
+	}
+	numbers := func(page IssuePage) []int64 {
+		out := []int64{}
+		for _, i := range page.Issues {
+			out = append(out, i.Number)
+		}
+		return out
+	}
+
+	t.Run("reads past pages of pull requests", func(t *testing.T) {
+		srv := newFakeForge(t)
+		prs := make([]int, issuePageSize)
+		for i := range prs {
+			prs[i] = -(100 + i)
+		}
+		// An issue opened between the reads of pages 2 and 3 moves #19
+		// from the one to the other.
+		listPages(t, srv, map[int][]int{1: prs, 2: {-60, 20, 19}, 3: {19, 18}}, 3)
+		page, err := newForge(t, srv.host(KindGitHub)).Issues(ctx, "tok", "acme/widget", IssueQuery{Page: 1})
+		if err != nil || fmt.Sprint(numbers(page)) != "[20 19 18]" || page.Next != 0 || srv.calls != 3 {
+			t.Fatalf("got %v, next %d, %v after %d calls", numbers(page), page.Next, err, srv.calls)
+		}
+	})
+
+	t.Run("stops with a page's worth of issues", func(t *testing.T) {
+		srv := newFakeForge(t)
+		full := make([]int, issuePageSize)
+		for i := range full {
+			full[i] = 200 - i
+		}
+		listPages(t, srv, map[int][]int{3: full}, 9)
+		page, err := newForge(t, srv.host(KindGitHub)).Issues(ctx, "tok", "acme/widget", IssueQuery{Page: 3})
+		if err != nil || len(page.Issues) != issuePageSize || page.Next != 4 || srv.calls != 1 {
+			t.Fatalf("got %d issues, next %d, %v after %d calls", len(page.Issues), page.Next, err, srv.calls)
+		}
+	})
+
+	t.Run("stops after reading its pages of GitHub's", func(t *testing.T) {
+		srv := newFakeForge(t)
+		listPages(t, srv, map[int][]int{4: {-1}, 5: {-2}, 6: {-3}, 7: {-4}, 8: {-5}, 9: {7}}, 20)
+		page, err := newForge(t, srv.host(KindGitHub)).Issues(ctx, "tok", "acme/widget", IssueQuery{Page: 4})
+		if err != nil || len(page.Issues) != 0 || page.Next != 4+gitHubListPages || srv.calls != gitHubListPages {
+			t.Fatalf("got %v, next %d, %v after %d calls", numbers(page), page.Next, err, srv.calls)
+		}
+	})
+
+	t.Run("asks for no page past the last devpad reads", func(t *testing.T) {
+		srv := newFakeForge(t)
+		listPages(t, srv, map[int][]int{maxIssuePage: {-1}}, maxIssuePage+5)
+		page, err := newForge(t, srv.host(KindGitHub)).Issues(ctx, "tok", "acme/widget", IssueQuery{Page: maxIssuePage})
+		if err != nil || page.Next != 0 || srv.calls != 1 {
+			t.Fatalf("got next %d, %v after %d calls", page.Next, err, srv.calls)
 		}
 	})
 
@@ -93,7 +169,7 @@ func TestGitHubIssues(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Issues: %v", err)
 		}
-		if len(page.Issues) != 1 || page.Issues[0].Number != 12 || !page.More {
+		if len(page.Issues) != 1 || page.Issues[0].Number != 12 || page.Next != 2 {
 			t.Fatalf("got %+v", page)
 		}
 	})
@@ -108,7 +184,7 @@ func TestGitHubIssues(t *testing.T) {
 			w.Write([]byte(`{"total_count":30,"items":[]}`))
 		})
 		page, err := newForge(t, srv.host(KindGitHub)).Issues(ctx, "tok", "acme/widget", IssueQuery{Label: "a,b", Page: 1})
-		if err != nil || page.More {
+		if err != nil || page.Next != 0 {
 			t.Fatalf("got %+v, %v", page, err)
 		}
 	})
@@ -116,7 +192,7 @@ func TestGitHubIssues(t *testing.T) {
 	t.Run("search stops at what GitHub gives", func(t *testing.T) {
 		srv := newFakeForge(t)
 		page, err := newForge(t, srv.host(KindGitHub)).Issues(ctx, "tok", "acme/widget", IssueQuery{Search: "x", Page: 35})
-		if err != nil || len(page.Issues) != 0 || page.More || srv.calls != 0 {
+		if err != nil || len(page.Issues) != 0 || page.Next != 0 || srv.calls != 0 {
 			t.Fatalf("got %+v, %v after %d calls", page, err, srv.calls)
 		}
 	})
@@ -223,7 +299,7 @@ func TestGitLabIssues(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Issues: %v", err)
 		}
-		if !page.More || len(page.Issues) != 1 {
+		if page.Next != 2 || len(page.Issues) != 1 {
 			t.Fatalf("got %+v", page)
 		}
 		got := page.Issues[0]
@@ -236,7 +312,7 @@ func TestGitLabIssues(t *testing.T) {
 		srv := newFakeForge(t)
 		srv.answer("GET /api/v4/projects/{id}/issues", 200, map[string]string{"X-Next-Page": ""}, `[]`)
 		page, err := newForge(t, srv.host(KindGitLab)).Issues(ctx, "tok", "group/app", IssueQuery{Page: 1})
-		if err != nil || page.More {
+		if err != nil || page.Next != 0 {
 			t.Fatalf("got %+v, %v", page, err)
 		}
 	})
@@ -291,10 +367,10 @@ func TestCleanBody(t *testing.T) {
 
 func TestHasNextPage(t *testing.T) {
 	for header, want := range map[string]bool{
-		``: false,
-		`<https://x/?page=2>; rel="next"`:                            true,
+		``:                                false,
+		`<https://x/?page=2>; rel="next"`: true,
 		`<https://x/?page=1>; rel="prev", <https://x/?page=3>; rel=next`: true,
-		`<https://x/?page=1>; rel="prev"`:                            false,
+		`<https://x/?page=1>; rel="prev"`:                                false,
 	} {
 		h := http.Header{}
 		h.Set("Link", header)
@@ -331,7 +407,7 @@ func TestProjectIssues(t *testing.T) {
 	env.github.answer("GET /repos/acme/widget/issues", 200, map[string]string{"Link": `<x>; rel="next"`},
 		`[`+gitHubIssueJSON(12, "Crash", `,"body":"text"`)+`]`)
 	got, err := env.svc.ProjectIssues(ctx, 1, 1, IssueQuery{})
-	if err != nil || got.Status != RepoOK || !got.More || len(got.Issues) != 1 || got.Login != "me" {
+	if err != nil || got.Status != RepoOK || got.Next != 1+gitHubListPages || len(got.Issues) != 1 || got.Login != "me" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	issue := got.Issues[0]

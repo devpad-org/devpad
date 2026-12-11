@@ -93,7 +93,10 @@ export interface ForgeIssue {
 // A page of the open issues of a project's upstream.
 export interface ProjectIssues extends ForgeReach {
   issues: ForgeIssue[]
-  more: boolean
+  // The page to ask for next, absent when none follows. A page can be short,
+  // even empty, and still have one: a forge's list can count pull requests,
+  // which devpad leaves out.
+  next?: number
 }
 
 // One issue, as asked for by number.
@@ -105,6 +108,7 @@ export interface ProjectIssue extends ForgeReach {
 export interface IssueQuery {
   search?: string
   label?: string
+  // 1, or the next of the page before.
   page?: number
 }
 

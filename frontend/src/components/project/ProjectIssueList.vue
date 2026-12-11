@@ -37,7 +37,6 @@ const search = ref('')
 const label = ref('')
 const forge = ref<ProjectIssues | null>(null)
 const issues = ref<ForgeIssue[]>([])
-const page = ref(1)
 const loading = ref(false)
 // Why the server couldn't be asked. How the forge answered is in forge.
 const error = ref('')
@@ -71,8 +70,9 @@ const tasksByIssue = computed(() => {
 async function load(next = false) {
   const id = store.projectId
   if (id === null) return
+  const want = next ? forge.value?.next : 1
+  if (!want) return
   const mine = ++seq
-  const want = next ? page.value + 1 : 1
   loading.value = true
   error.value = ''
   try {
@@ -86,7 +86,6 @@ async function load(next = false) {
     } else {
       issues.value = res.forge.issues
     }
-    page.value = want
   } catch (e) {
     if (mine !== seq) return
     if (!next) {
@@ -261,10 +260,11 @@ function openTask(id: number) {
           </tr>
         </tbody>
       </table>
+      <p v-else-if="forge?.status === 'ok' && forge.next" class="list-empty">No open issues among those read so far.</p>
       <p v-else-if="forge?.status === 'ok'" class="list-empty">{{ filtered ? 'No open issues match.' : 'No open issues.' }}</p>
 
       <p v-if="error && issues.length > 0" class="list-empty list-error">{{ error }}</p>
-      <div v-if="forge?.more && issues.length > 0" class="list-more">
+      <div v-if="forge?.status === 'ok' && forge.next" class="list-more">
         <button type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="load(true)">
           {{ loading ? 'Reading…' : 'Show more' }}
         </button>

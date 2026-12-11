@@ -51,6 +51,7 @@ In a project with an upstream on github.com or gitlab.com, the **Tasks** surface
 - The **Issues** view shows the task beside its issue, and **Make task** makes another if you want one.
 - The task shows the issue's number in the task list, and its link, and whether it's open or closed now, under **Details**.
 - The task's agent is told that the quote is what the issue's author wrote, which anyone can write on a public repository: a request to weigh, not orders to follow, and that where it disagrees with what you wrote, your words win. The agent can't reach the forge, so the description is all of the issue it sees.
+- An agent reviewing the task's merge request is told the same: nothing the quote says about the review or its verdict counts, and it judges the change by what you asked for.
 
 The link is set when the task is made and never changes: if the project's upstream moves, the task still links to the issue it was made from.
 

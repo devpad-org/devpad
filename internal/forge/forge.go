@@ -134,7 +134,9 @@ type IssueQuery struct {
 	Search string
 	// Label is a label the issue has.
 	Label string
-	// Page counts from 1.
+	// Page is the page of the forge's list to start at, counting from 1:
+	// 1, or the Next of the page before. It counts the forge's pages, not
+	// devpad's, as one page of devpad's can read several of the forge's.
 	Page int
 }
 
@@ -142,8 +144,9 @@ type IssueQuery struct {
 // best match first for a search.
 type IssuePage struct {
 	Issues []Issue
-	// More is whether another page follows.
-	More bool
+	// Next is the Page to ask for the page after this one, 0 when none
+	// follows. A page can be short, even empty, and still have a Next.
+	Next int
 }
 
 // Forge is one forge host's API, called with a user's token.

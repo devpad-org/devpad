@@ -156,9 +156,14 @@ func gitHubExpiry(s string) *time.Time {
 	return nil
 }
 
-// gitHubSearchCap is how many results GitHub's search API gives for one
-// search, however many pages are asked for.
-const gitHubSearchCap = 1000
+const (
+	// gitHubSearchCap is how many results GitHub's search API gives for
+	// one search, however many pages are asked for.
+	gitHubSearchCap = 1000
+	// gitHubListPages bounds the pages of GitHub's issue list one page of
+	// devpad's reads, looking past pull requests for issues.
+	gitHubListPages = 5
+)
 
 // gitHubIssue is an issue, or a pull request, as GitHub's API gives it.
 type gitHubIssue struct {
@@ -213,34 +218,58 @@ func (g *gitHub) Issues(ctx context.Context, token, path string, q IssueQuery) (
 	if q.Search != "" || strings.Contains(q.Label, ",") {
 		return g.searchIssues(ctx, token, owner, name, q)
 	}
+	// The list counts pull requests as issues, which devpad leaves out, so
+	// a page of GitHub's can have few of the repository's issues or none,
+	// as where bots keep many pull requests open. Devpad reads GitHub's
+	// pages in turn until it has a page's worth, or has read
+	// gitHubListPages of them.
+	page := IssuePage{Issues: []Issue{}}
+	seen := make(map[int64]bool)
+	for n, read := q.Page, 0; ; n++ {
+		items, more, err := g.listIssues(ctx, token, owner, name, q.Label, n)
+		if err != nil {
+			return IssuePage{}, err
+		}
+		read++
+		for i := range items {
+			if items[i].isPullRequest() {
+				continue
+			}
+			// An issue opened between two reads moves the rest down one.
+			if issue, ok := items[i].issue(false); ok && !seen[issue.Number] {
+				seen[issue.Number] = true
+				page.Issues = append(page.Issues, issue)
+			}
+		}
+		if !more || len(page.Issues) >= issuePageSize || read == gitHubListPages || n >= maxIssuePage {
+			page.Next = nextPage(n, more)
+			return page, nil
+		}
+	}
+}
+
+// listIssues reads one page of GitHub's list of a repository's open issues
+// and pull requests, and whether another follows.
+func (g *gitHub) listIssues(ctx context.Context, token, owner, name, label string, n int) ([]gitHubIssue, bool, error) {
 	v := url.Values{}
 	v.Set("state", "open")
 	v.Set("per_page", strconv.Itoa(issuePageSize))
-	v.Set("page", strconv.Itoa(q.Page))
-	if q.Label != "" {
-		v.Set("labels", q.Label)
+	v.Set("page", strconv.Itoa(n))
+	if label != "" {
+		v.Set("labels", label)
 	}
 	var items []gitHubIssue
 	header, err := g.c.get(ctx, token, gitHubRepoAPI(owner, name)+"/issues?"+v.Encode(), &items)
 	var apiErr *APIError
 	switch {
 	case errors.Is(err, errNotFound):
-		return IssuePage{}, ErrRepoNotFound
+		return nil, false, ErrRepoNotFound
 	case errors.As(err, &apiErr) && apiErr.Status == http.StatusGone:
-		return IssuePage{}, ErrIssuesDisabled
+		return nil, false, ErrIssuesDisabled
 	case err != nil:
-		return IssuePage{}, err
+		return nil, false, err
 	}
-	page := IssuePage{Issues: []Issue{}, More: hasNextPage(header)}
-	for i := range items {
-		if items[i].isPullRequest() {
-			continue
-		}
-		if issue, ok := items[i].issue(false); ok {
-			page.Issues = append(page.Issues, issue)
-		}
-	}
-	return page, nil
+	return items, hasNextPage(header), nil
 }
 
 // searchIssues lists a repository's open issues through GitHub's search API.
@@ -280,7 +309,7 @@ func (g *gitHub) searchIssues(ctx context.Context, token, owner, name string, q 
 		return IssuePage{}, err
 	}
 	want := strings.ToLower(gitHubRepoAPI(owner, name))
-	page := IssuePage{Issues: []Issue{}, More: q.Page*issuePageSize < min(answer.TotalCount, gitHubSearchCap)}
+	page := IssuePage{Issues: []Issue{}, Next: nextPage(q.Page, q.Page*issuePageSize < min(answer.TotalCount, gitHubSearchCap))}
 	for i := range answer.Items {
 		it := &answer.Items[i]
 		// Only this repository's issues, however GitHub read the search.

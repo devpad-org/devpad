@@ -14,7 +14,7 @@ import (
 const (
 	// issuePageSize is how many issues one page lists.
 	issuePageSize = 30
-	// maxIssuePage is the last page devpad asks for.
+	// maxIssuePage is the last of a forge's pages devpad asks for.
 	maxIssuePage = 100
 	// maxIssueTitleRunes bounds an issue's title; GitHub's are 256 at most.
 	maxIssueTitleRunes = 300
@@ -102,8 +102,9 @@ type IssueInfo struct {
 type ProjectIssues struct {
 	Reach
 	Issues []IssueInfo `json:"issues"`
-	// More is whether another page follows.
-	More bool `json:"more"`
+	// Next is the page to ask for the page after this one, 0 when none
+	// follows. A page can be short, even empty, and still have a Next.
+	Next int `json:"next,omitempty"`
 }
 
 // ProjectIssue is one issue of a repository.
@@ -166,7 +167,7 @@ func (s *service) ProjectIssues(ctx context.Context, userID, projectID int64, q 
 		return out, s.failed(&out.Reach, err, fmt.Sprintf("listing the issues of %s/%s for project %d", t.host.Name, t.path, projectID))
 	}
 	out.Status = RepoOK
-	out.More = page.More
+	out.Next = page.Next
 	for _, issue := range page.Issues {
 		out.Issues = append(out.Issues, issueInfo(t, issue))
 	}
@@ -366,6 +367,15 @@ func issueDraft(h Host, issue Issue, url string) string {
 		fmt.Fprintf(&b, "\n\n_The issue goes on past what devpad quotes; the rest is on %s._", h.Label)
 	}
 	return b.String()
+}
+
+// nextPage is the page after page n of a forge's list, where more says
+// another follows: 0 for none, and for one past the last devpad asks for.
+func nextPage(n int, more bool) int {
+	if !more || n >= maxIssuePage {
+		return 0
+	}
+	return n + 1
 }
 
 // cleanQuery checks what the user searches issues for: one line each, of

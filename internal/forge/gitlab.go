@@ -247,7 +247,7 @@ func (g *gitLab) Issues(ctx context.Context, token, path string, q IssueQuery) (
 	if err != nil {
 		return IssuePage{}, err
 	}
-	page := IssuePage{Issues: []Issue{}, More: strings.TrimSpace(header.Get("X-Next-Page")) != "" || hasNextPage(header)}
+	page := IssuePage{Issues: []Issue{}, Next: nextPage(q.Page, strings.TrimSpace(header.Get("X-Next-Page")) != "" || hasNextPage(header))}
 	for i := range items {
 		if issue, ok := items[i].issue(false); ok {
 			page.Issues = append(page.Issues, issue)
