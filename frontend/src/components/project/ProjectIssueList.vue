@@ -309,7 +309,7 @@ function openTask(id: number) {
 .label-name {
   padding: 0 6px;
   border-radius: var(--radius-sm);
-  background: var(--accent-dim);
+  background: var(--accent-glow);
   border: 0.5px solid var(--accent-border);
   color: var(--text-primary);
 }
@@ -382,7 +382,7 @@ function openTask(id: number) {
   font-family: var(--font-mono);
   font-size: 0.72rem;
   color: var(--accent);
-  background: var(--accent-dim);
+  background: var(--accent-glow);
   border: 0.5px solid var(--accent-border);
 }
 
