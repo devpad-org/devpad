@@ -27,11 +27,24 @@ func (p fakeProjects) Upstream(_ context.Context, userID, projectID int64) (stri
 	return upstream, nil
 }
 
+// fakeTasks has the issue each task was made from, all of them user 1's
+// tasks in project 1; a nil issue is a task made from none.
+type fakeTasks map[int64]*IssueRef
+
+func (f fakeTasks) IssueOf(_ context.Context, userID, projectID, taskID int64) (*IssueRef, error) {
+	ref, ok := f[taskID]
+	if !ok || userID != 1 || projectID != 1 {
+		return nil, ErrTaskNotFound
+	}
+	return ref, nil
+}
+
 type testEnv struct {
 	svc    *service
 	db     *database.DB
 	github *fakeForge
 	gitlab *fakeForge
+	tasks  fakeTasks
 	now    time.Time
 }
 
@@ -57,13 +70,13 @@ func newTestEnv(t *testing.T, projects fakeProjects) *testEnv {
 		t.Fatal(err)
 	}
 
-	env := &testEnv{db: db, github: newFakeForge(t), gitlab: newFakeForge(t), now: time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)}
+	env := &testEnv{db: db, github: newFakeForge(t), gitlab: newFakeForge(t), tasks: fakeTasks{}, now: time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)}
 	hosts := []Host{env.github.host(KindGitHub), env.gitlab.host(KindGitLab)}
 	forges := map[string]Forge{}
 	for _, h := range hosts {
 		forges[h.Name] = newForge(t, h)
 	}
-	env.svc = newService(NewRepository(db.Conn()), cipher, projects, hosts, forges)
+	env.svc = newService(NewRepository(db.Conn()), cipher, projects, env.tasks, hosts, forges)
 	env.svc.now = func() time.Time { return env.now }
 	return env
 }
@@ -266,7 +279,7 @@ func TestProjectRepo(t *testing.T) {
 		t.Fatalf("another user's project: %v", err)
 	}
 
-	for id, want := range map[int64]ProjectRepo{
+	for id, want := range map[int64]Reach{
 		1: {Status: RepoNoUpstream},
 		2: {Status: RepoUnrecognized},
 		3: {Status: RepoUnsupportedHost, Host: "git.example.com", Path: "team/app"},

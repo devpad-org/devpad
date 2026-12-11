@@ -71,6 +71,9 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		BudgetUSD  *float64 `json:"budgetUsd"`
 		BlockedBy  []int64  `json:"blockedBy"`
 		Related    []int64  `json:"related"`
+		// IssueNumber is an issue of the project's upstream to link the
+		// task to; devpad reads the rest from the forge.
+		IssueNumber int64 `json:"issueNumber"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -78,7 +81,7 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := h.service.Create(r.Context(), user.ID, projectID, CreateInput{
 		Title: req.Title, Body: req.Body, AgentSettings: req.settings(), Start: req.Start, BaseBranch: req.BaseBranch,
-		BudgetUSD: req.BudgetUSD, BlockedBy: req.BlockedBy, Related: req.Related,
+		BudgetUSD: req.BudgetUSD, BlockedBy: req.BlockedBy, Related: req.Related, IssueNumber: req.IssueNumber,
 	})
 	if err != nil {
 		handleServiceError(w, err)
@@ -398,7 +401,8 @@ func handleServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "you can only edit your own comments")
 	case errors.Is(err, ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrInvalidState), errors.Is(err, ErrAlreadyLinked), errors.Is(err, ErrCommentLimit), errors.Is(err, project.ErrNotReady), errors.Is(err, project.ErrNoWorkspace):
+	case errors.Is(err, ErrInvalidState), errors.Is(err, ErrAlreadyLinked), errors.Is(err, ErrCommentLimit), errors.Is(err, ErrIssueUnreadable),
+		errors.Is(err, project.ErrNotReady), errors.Is(err, project.ErrNoWorkspace):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		log.Printf("task handler: %v", err)
@@ -433,8 +437,23 @@ func taskResponse(t *Task, links Links) map[string]any {
 		"costUsd":            t.CostUSD,
 		"error":              t.Error,
 		"pipelineRounds":     RoundsResponse(t.PipelineRounds),
+		"issue":              issueResponse(t.Issue),
 		"createdAt":          t.CreatedAt,
 		"updatedAt":          t.UpdatedAt,
+	}
+}
+
+// issueResponse is the issue a task was made from, or null.
+func issueResponse(issue *IssueLink) map[string]any {
+	if issue == nil {
+		return nil
+	}
+	return map[string]any{
+		"host":   issue.Host,
+		"repo":   issue.Repo,
+		"number": issue.Number,
+		"url":    issue.URL,
+		"title":  issue.Title,
 	}
 }
 

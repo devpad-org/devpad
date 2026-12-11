@@ -75,12 +75,18 @@ const (
 	// RepoUnavailable is a forge that couldn't be reached or answered with
 	// an error, which Message says.
 	RepoUnavailable ProjectRepoStatus = "unavailable"
+	// RepoIssuesDisabled is a repository with issues turned off.
+	RepoIssuesDisabled ProjectRepoStatus = "issues_disabled"
+	// RepoIssueNotFound is an issue the repository doesn't have, or that
+	// the token can't see.
+	RepoIssueNotFound ProjectRepoStatus = "issue_not_found"
 )
 
-// ProjectRepo is a project's upstream as its forge has it.
-type ProjectRepo struct {
+// Reach is how far devpad got reading a repository on its forge, for the
+// project's upstream or the repository a task's issue is in.
+type Reach struct {
 	Status ProjectRepoStatus `json:"status"`
-	// Host is the upstream's host, set for every status but no_upstream
+	// Host is the repository's host, set for every status but no_upstream
 	// and unrecognized.
 	Host string `json:"host,omitempty"`
 	// Label names the forge, for a host devpad knows.
@@ -89,9 +95,14 @@ type ProjectRepo struct {
 	Path string `json:"path,omitempty"`
 	// Login is the account whose token devpad read the repository with.
 	Login   string     `json:"login,omitempty"`
-	Repo    *RepoInfo  `json:"repo,omitempty"`
 	RetryAt *time.Time `json:"retryAt,omitempty"`
 	Message string     `json:"message,omitempty"`
+}
+
+// ProjectRepo is a project's upstream as its forge has it.
+type ProjectRepo struct {
+	Reach
+	Repo *RepoInfo `json:"repo,omitempty"`
 }
 
 // RepoInfo is a repository as the browser shows it.
@@ -120,6 +131,17 @@ type Service interface {
 	// ProjectRepo reads the project's upstream from its forge with the
 	// user's token.
 	ProjectRepo(ctx context.Context, userID, projectID int64) (ProjectRepo, error)
+	// ProjectIssues lists the open issues of the project's upstream with
+	// the user's token. It fails with ErrInvalidQuery for a search or label
+	// devpad won't send.
+	ProjectIssues(ctx context.Context, userID, projectID int64, q IssueQuery) (ProjectIssues, error)
+	// ProjectIssue reads one issue of the project's upstream with the
+	// user's token, with a new task's description quoting it.
+	ProjectIssue(ctx context.Context, userID, projectID, number int64) (ProjectIssue, error)
+	// TaskIssue reads the issue a task was made from as it is now, from the
+	// repository the task was made in. It fails with ErrNoIssue for a task
+	// made from none.
+	TaskIssue(ctx context.Context, userID, projectID, taskID int64) (ProjectIssue, error)
 }
 
 type limitKey struct {
@@ -131,6 +153,7 @@ type service struct {
 	repo     Repository
 	cipher   Cipher
 	projects Projects
+	tasks    Tasks
 	hosts    []Host
 	forges   map[string]Forge
 	now      func() time.Time
@@ -139,11 +162,14 @@ type service struct {
 	// limited is until when each user's calls to each host wait, after the
 	// forge refused one for its rate limit.
 	limited map[limitKey]time.Time
+	// issues are the issues each user read lately, to answer again for a
+	// while without asking, then to ask whether they changed.
+	issues map[issueKey]cachedIssue
 }
 
 // NewService creates the forge service for the given hosts, normally
 // KnownHosts().
-func NewService(repo Repository, cipher Cipher, projects Projects, hosts []Host) (Service, error) {
+func NewService(repo Repository, cipher Cipher, projects Projects, tasks Tasks, hosts []Host) (Service, error) {
 	forges := make(map[string]Forge, len(hosts))
 	for _, h := range hosts {
 		f, err := New(h)
@@ -152,18 +178,20 @@ func NewService(repo Repository, cipher Cipher, projects Projects, hosts []Host)
 		}
 		forges[h.Name] = f
 	}
-	return newService(repo, cipher, projects, hosts, forges), nil
+	return newService(repo, cipher, projects, tasks, hosts, forges), nil
 }
 
-func newService(repo Repository, cipher Cipher, projects Projects, hosts []Host, forges map[string]Forge) *service {
+func newService(repo Repository, cipher Cipher, projects Projects, tasks Tasks, hosts []Host, forges map[string]Forge) *service {
 	return &service{
 		repo:     repo,
 		cipher:   cipher,
 		projects: projects,
+		tasks:    tasks,
 		hosts:    hosts,
 		forges:   forges,
 		now:      time.Now,
 		limited:  make(map[limitKey]time.Time),
+		issues:   make(map[issueKey]cachedIssue),
 	}
 }
 
@@ -235,6 +263,8 @@ func (s *service) Connect(ctx context.Context, userID int64, host, token string)
 	if err := s.repo.Save(ctx, a); err != nil {
 		return AccountInfo{}, err
 	}
+	// The new token may be another account's, which sees other issues.
+	s.forgetIssues(userID, host)
 	info := AccountInfo{Host: host, Label: f.Host().Label, Kind: f.Host().Kind}
 	s.describe(&info, f.Host(), &a)
 	return info, nil
@@ -286,78 +316,118 @@ func (s *service) Disconnect(ctx context.Context, userID int64, host string) err
 	if _, ok := s.forges[host]; !ok {
 		return ErrUnknownHost
 	}
-	return s.repo.Delete(ctx, userID, host)
+	if err := s.repo.Delete(ctx, userID, host); err != nil {
+		return err
+	}
+	s.forgetIssues(userID, host)
+	return nil
 }
 
 func (s *service) ProjectRepo(ctx context.Context, userID, projectID int64) (ProjectRepo, error) {
+	t, reach, err := s.projectTarget(ctx, userID, projectID)
+	if err != nil || t == nil {
+		return ProjectRepo{Reach: reach}, err
+	}
+	out := ProjectRepo{Reach: reach}
+	repo, err := call(s, userID, t.host.Name, func() (Repo, error) { return t.forge.Repo(ctx, t.token, t.path) })
+	if err != nil {
+		return out, s.failed(&out.Reach, err, fmt.Sprintf("reading %s/%s for project %d", t.host.Name, t.path, projectID))
+	}
+	out.Status = RepoOK
+	out.Repo = &RepoInfo{
+		Path:          repo.Path,
+		URL:           webURL(t.host, repo.Path),
+		DefaultBranch: repo.DefaultBranch,
+		Visibility:    repo.Visibility,
+		Fork:          repo.Fork,
+		Parent:        repo.Parent,
+		Access:        repo.Access,
+	}
+	if repo.Parent != "" {
+		out.Repo.ParentURL = webURL(t.host, repo.Parent)
+	}
+	return out, nil
+}
+
+// target is a repository on a forge devpad calls, with the user's token
+// for that forge.
+type target struct {
+	forge Forge
+	host  Host
+	path  string
+	token string
+}
+
+// projectTarget finds the forge of the project's upstream and the user's
+// token for it. Where it can't, it returns no target and says why in reach.
+func (s *service) projectTarget(ctx context.Context, userID, projectID int64) (*target, Reach, error) {
 	upstream, err := s.projects.Upstream(ctx, userID, projectID)
 	if err != nil {
-		return ProjectRepo{}, err
+		return nil, Reach{}, err
 	}
 	if upstream == "" {
-		return ProjectRepo{Status: RepoNoUpstream}, nil
+		return nil, Reach{Status: RepoNoUpstream}, nil
 	}
 	remote, err := ParseRemote(upstream)
 	if err != nil {
-		return ProjectRepo{Status: RepoUnrecognized}, nil
+		return nil, Reach{Status: RepoUnrecognized}, nil
 	}
-	out := ProjectRepo{Host: remote.Host, Path: remote.Path}
-	f, ok := s.forges[remote.Host]
+	return s.target(ctx, userID, remote.Host, remote.Path)
+}
+
+// target finds the forge of a repository on host and the user's token for
+// it. Where it can't, it returns no target and says why in reach.
+func (s *service) target(ctx context.Context, userID int64, host, path string) (*target, Reach, error) {
+	reach := Reach{Host: host, Path: path}
+	f, ok := s.forges[host]
 	if !ok {
-		out.Status = RepoUnsupportedHost
-		return out, nil
+		reach.Status = RepoUnsupportedHost
+		return nil, reach, nil
 	}
 	h := f.Host()
-	out.Label = h.Label
-
+	reach.Label = h.Label
 	a, err := s.repo.Get(ctx, userID, h.Name)
 	if err != nil {
-		return ProjectRepo{}, err
+		return nil, Reach{}, err
 	}
 	if a == nil {
-		out.Status = RepoNotConnected
-		return out, nil
+		reach.Status = RepoNotConnected
+		return nil, reach, nil
 	}
 	token, err := s.cipher.Decrypt(a.Token)
 	if err != nil || token == "" {
-		out.Status = RepoTokenUnreadable
-		return out, nil
+		reach.Status = RepoTokenUnreadable
+		return nil, reach, nil
 	}
-	out.Login = a.Login
+	reach.Login = a.Login
+	return &target{forge: f, host: h, path: path, token: token}, reach, nil
+}
 
-	repo, err := call(s, userID, h.Name, func() (Repo, error) { return f.Repo(ctx, token, remote.Path) })
+// failed says in reach why a call to the forge failed. An error that means
+// nothing to the user, it returns instead.
+func (s *service) failed(reach *Reach, err error, doing string) error {
 	var limit *RateLimitError
 	switch {
-	case err == nil:
-		out.Status = RepoOK
-		out.Repo = &RepoInfo{
-			Path:          repo.Path,
-			URL:           webURL(h, repo.Path),
-			DefaultBranch: repo.DefaultBranch,
-			Visibility:    repo.Visibility,
-			Fork:          repo.Fork,
-			Parent:        repo.Parent,
-			Access:        repo.Access,
-		}
-		if repo.Parent != "" {
-			out.Repo.ParentURL = webURL(h, repo.Parent)
-		}
 	case errors.Is(err, ErrTokenRejected):
-		out.Status = RepoTokenRejected
+		reach.Status = RepoTokenRejected
 	case errors.Is(err, ErrRepoNotFound):
-		out.Status = RepoNotFound
+		reach.Status = RepoNotFound
+	case errors.Is(err, ErrIssueNotFound):
+		reach.Status = RepoIssueNotFound
+	case errors.Is(err, ErrIssuesDisabled):
+		reach.Status = RepoIssuesDisabled
 	case errors.As(err, &limit):
-		out.Status = RepoRateLimited
+		reach.Status = RepoRateLimited
 		until := limit.Until.UTC()
-		out.RetryAt = &until
+		reach.RetryAt = &until
 	case errors.Is(err, ErrUnavailable):
-		log.Printf("forge: reading %s/%s for project %d: %v", h.Name, remote.Path, projectID, err)
-		out.Status = RepoUnavailable
-		out.Message = err.Error()
+		log.Printf("forge: %s: %v", doing, err)
+		reach.Status = RepoUnavailable
+		reach.Message = err.Error()
 	default:
-		return ProjectRepo{}, err
+		return err
 	}
-	return out, nil
+	return nil
 }
 
 // call runs a call to the forge for the user, unless the forge refused
@@ -392,7 +462,8 @@ func record[T any](s *service, userID int64, host string, fn func() (T, error)) 
 		s.limited[limitKey{userID, host}] = limit.Until
 		s.mu.Unlock()
 		return v, err
-	case errors.Is(err, ErrTokenRejected), errors.Is(err, ErrRepoNotFound):
+	case errors.Is(err, ErrTokenRejected), errors.Is(err, ErrRepoNotFound), errors.Is(err, ErrIssueNotFound),
+		errors.Is(err, ErrIssuesDisabled), errors.Is(err, errNotModified):
 		return v, err
 	default:
 		return v, fmt.Errorf("%w: %w", ErrUnavailable, err)

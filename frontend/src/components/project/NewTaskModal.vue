@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import DocLink from '@/components/DocLink.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import type { ProjectIssue } from '@/api/forges'
 import { taskApi, type Task } from '@/api/tasks'
 import MarkdownMessage from '@/components/ide/MarkdownMessage.vue'
 import SelectMenu, { type SelectMenuOption } from '@/components/SelectMenu.vue'
@@ -9,11 +10,15 @@ import AgentModelPicker from './AgentModelPicker.vue'
 import MrIcon from './MrIcon.vue'
 import { TASK_STATUS, canWaitFrom } from './taskStatus'
 
-// Creates a task, either left to do or handed to an agent at once. Closing
-// keeps the draft, so an accidental Escape loses nothing; creating clears it.
+// Creates a task, either left to do or handed to an agent at once, from
+// scratch or from an issue of the project's upstream, which it starts
+// quoting. Closing keeps the draft, one for each issue and one for a task
+// from scratch, so an accidental Escape loses nothing; creating clears it.
 const props = defineProps<{
   show: boolean
   projectId: number
+  // The issue the task is made from, read with a description quoting it.
+  fromIssue?: ProjectIssue | null
 }>()
 
 const emit = defineEmits<{
@@ -39,6 +44,33 @@ const busy = ref<'' | 'save' | 'start'>('')
 const error = ref('')
 const titleInput = ref<HTMLInputElement | null>(null)
 
+const issue = computed(() => props.fromIssue?.issue ?? null)
+
+// The drafts closed unfinished, by what they make a task from.
+const drafts = new Map<string, { title: string; body: string }>()
+// The draft open now.
+let draftKey = ''
+
+function keyFor(from: ProjectIssue | null | undefined): string {
+  return from?.issue ? `issue:${from.host}/${from.path}#${from.issue.number}` : 'scratch'
+}
+
+// Keeps what was typed for the draft open now, unless it was all cleared.
+function keepDraft() {
+  if (!draftKey) return
+  if (title.value.trim() || body.value.trim()) drafts.set(draftKey, { title: title.value, body: body.value })
+  else drafts.delete(draftKey)
+}
+
+// Opens the draft for what the task is made from: as it was left, or from
+// the issue.
+function openDraft() {
+  draftKey = keyFor(props.fromIssue)
+  const kept = drafts.get(draftKey)
+  title.value = kept?.title ?? issue.value?.title ?? ''
+  body.value = kept?.body ?? issue.value?.draft ?? ''
+}
+
 const defaultBranch = computed(() => store.project?.defaultBranch ?? '')
 // The protected branches first, in the project's order, then the rest.
 const bases = computed(() => {
@@ -51,7 +83,11 @@ const bases = computed(() => {
 watch(
   () => props.show,
   async (visible) => {
-    if (!visible) return
+    if (!visible) {
+      keepDraft()
+      return
+    }
+    openDraft()
     error.value = ''
     if (!base.value) base.value = defaultBranch.value
     void nextTick(() => titleInput.value?.focus())
@@ -133,7 +169,9 @@ async function submit(start: boolean) {
       related: links.related.length > 0 ? links.related : undefined,
       model: model.value || undefined,
       effort: effort.value || undefined,
+      issueNumber: issue.value?.number,
     })
+    drafts.delete(draftKey)
     title.value = ''
     body.value = ''
     budget.value = ''
@@ -245,6 +283,20 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
           </div>
 
           <aside class="side-col">
+            <section v-if="fromIssue && issue" class="side-section">
+              <h3 class="side-title">From issue</h3>
+              <a class="issue-link" :href="issue.url" target="_blank" rel="noopener noreferrer" :title="`Open issue #${issue.number} on ${fromIssue.label || fromIssue.host}`">
+                <MrIcon name="issue" :size="13" />
+                <span class="mono">#{{ issue.number }}</span>
+                <span class="ellipsis">{{ fromIssue.path }}</span>
+              </a>
+              <p class="form-hint">
+                The task is linked to the issue. Its description quotes the issue as its author wrote it: edit it as you like. Its
+                agent is told the quote is the author's, a request to weigh rather than orders to follow.
+                <DocLink topic="issues" label="Issues" />
+              </p>
+            </section>
+
             <section class="side-section">
               <h3 class="side-title">Start from</h3>
               <SelectMenu
@@ -382,6 +434,35 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
   font-size: 0.85rem;
+}
+
+.issue-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  margin-bottom: var(--space-1);
+  font-size: 0.8rem;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.issue-link .mr-icon {
+  color: var(--hue-green);
+  flex-shrink: 0;
+}
+
+.issue-link .ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+}
+
+.issue-link:hover .mono {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .link-field + .link-field {

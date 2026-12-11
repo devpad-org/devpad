@@ -94,6 +94,58 @@ type Repo struct {
 	Access Access
 }
 
+// IssueState is whether an issue is open or closed.
+type IssueState string
+
+const (
+	IssueOpen   IssueState = "open"
+	IssueClosed IssueState = "closed"
+)
+
+// Issue is an issue on a forge. Everything in it but its number was written
+// by someone on the forge, anyone at all on a public repository: devpad
+// shows it as text, and it reaches an agent only quoted, naming its author,
+// when the user puts it in a task.
+type Issue struct {
+	Number int64
+	// Title is one line, cut short.
+	Title string
+	// Body is the issue's description in Markdown, with control characters
+	// removed and cut to maxIssueBodyRunes; BodyCut says it was. Lists
+	// leave it empty.
+	Body    string
+	BodyCut bool
+	State   IssueState
+	// Author is the login of who opened the issue; empty where the forge
+	// gives none devpad can read.
+	Author string
+	Labels []string
+	// Comments counts the comments on the issue.
+	Comments int
+	// Confidential is a GitLab issue only the project's members can see.
+	Confidential bool
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// IssueQuery picks which of a repository's open issues to list.
+type IssueQuery struct {
+	// Search is words the issue's title or description has.
+	Search string
+	// Label is a label the issue has.
+	Label string
+	// Page counts from 1.
+	Page int
+}
+
+// IssuePage is one page of a repository's open issues: newest first, or
+// best match first for a search.
+type IssuePage struct {
+	Issues []Issue
+	// More is whether another page follows.
+	More bool
+}
+
 // Forge is one forge host's API, called with a user's token.
 type Forge interface {
 	Host() Host
@@ -103,6 +155,18 @@ type Forge interface {
 	// Repo reads a repository by path. It fails with ErrRepoNotFound when
 	// there's no such repository or the token can't see it.
 	Repo(ctx context.Context, token, path string) (Repo, error)
+	// Issues lists a repository's open issues, never its pull requests or
+	// merge requests, without their bodies. It fails with ErrRepoNotFound
+	// as Repo does, and with ErrIssuesDisabled where the repository has
+	// issues turned off.
+	Issues(ctx context.Context, token, path string, q IssueQuery) (IssuePage, error)
+	// Issue reads one issue of a repository by number, and the tag of the
+	// answer for asking again. Given the tag of an answer the caller kept,
+	// it fails with errNotModified when the forge says the issue hasn't
+	// changed, which doesn't count against the forge's rate limit. It fails
+	// with ErrIssueNotFound where the repository has no such issue that the
+	// token can see, or the number is a pull request's.
+	Issue(ctx context.Context, token, path string, number int64, etag string) (Issue, string, error)
 }
 
 // New returns the API client for a host.
@@ -140,6 +204,17 @@ var (
 	ErrRateLimited = errors.New("rate limited")
 	// ErrProjectNotFound is a project that doesn't exist or isn't the user's.
 	ErrProjectNotFound = errors.New("project not found")
+	// ErrTaskNotFound is a task that doesn't exist or isn't the user's.
+	ErrTaskNotFound = errors.New("task not found")
+	// ErrNoIssue is a task that wasn't made from an issue.
+	ErrNoIssue = errors.New("the task wasn't made from an issue")
+	// ErrIssueNotFound is an issue that doesn't exist, that the token can't
+	// see, or whose number is a pull request's.
+	ErrIssueNotFound = errors.New("no such issue, or the token can't see it")
+	// ErrIssuesDisabled is a repository with issues turned off.
+	ErrIssuesDisabled = errors.New("the repository has issues turned off")
+	// ErrInvalidQuery is a search or label devpad won't send.
+	ErrInvalidQuery = errors.New("invalid issue search")
 )
 
 // RateLimitError is the forge refusing calls until Until. It matches

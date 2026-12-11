@@ -136,7 +136,8 @@ func New(cfg Config) (*Server, error) {
 	projectServicesHandler := wsservice.NewProjectHandler(wsServiceService, projectService, workspaceService)
 
 	// Forge layer (users' accounts on GitHub and GitLab)
-	forgeService, err := forge.NewService(forge.NewRepository(db.Conn()), cipher, forgeProjects{projectService}, forge.KnownHosts())
+	issueTasks := &forgeTasks{}
+	forgeService, err := forge.NewService(forge.NewRepository(db.Conn()), cipher, forgeProjects{projectService}, issueTasks, forge.KnownHosts())
 	if err != nil {
 		return nil, fmt.Errorf("creating forge service: %w", err)
 	}
@@ -154,7 +155,9 @@ func New(cfg Config) (*Server, error) {
 		Conversations: aiModule.ConversationService,
 		Defaults:      aiModule.AgentDefaults,
 		Budgets:       aiModule.BudgetDefaults,
+		Issues:        taskIssues{forgeService},
 	})
+	issueTasks.tasks = taskService
 	aiModule.OnAgentRunFinished(taskService.RunFinished)
 	taskHandler := task.NewHandler(taskService)
 
@@ -639,6 +642,8 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("PUT /api/projects/{id}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleUpdate)))
 	mux.Handle("DELETE /api/projects/{id}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleDelete)))
 	mux.Handle("GET /api/projects/{id}/forge", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleProjectRepo)))
+	mux.Handle("GET /api/projects/{id}/forge/issues", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleProjectIssues)))
+	mux.Handle("GET /api/projects/{id}/forge/issues/{number}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleProjectIssue)))
 	mux.Handle("GET /api/projects/{id}/branches", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleBranches)))
 	mux.Handle("PUT /api/projects/{id}/branches", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleSetBranches)))
 	mux.Handle("DELETE /api/projects/{id}/branches/{branch...}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleDeleteBranch)))
@@ -694,6 +699,7 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("POST /api/projects/{id}/tasks/{taskId}/cancel-start", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleCancelStart)))
 	mux.Handle("POST /api/projects/{id}/tasks/{taskId}/links", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleLink)))
 	mux.Handle("DELETE /api/projects/{id}/tasks/{taskId}/links/{otherId}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleUnlink)))
+	mux.Handle("GET /api/projects/{id}/tasks/{taskId}/issue", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleTaskIssue)))
 	mux.Handle("GET /api/projects/{id}/tasks/{taskId}/comments", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleListComments)))
 	mux.Handle("POST /api/projects/{id}/tasks/{taskId}/comments", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleAddComment)))
 	mux.Handle("PUT /api/projects/{id}/tasks/{taskId}/comments/{commentId}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleEditComment)))

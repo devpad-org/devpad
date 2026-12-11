@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -181,4 +182,100 @@ func (g *gitLab) effectiveAccess(ctx context.Context, token, project string) (in
 	default:
 		return 0, err
 	}
+}
+
+// gitLabIssue is an issue as GitLab's API gives it.
+type gitLabIssue struct {
+	IID         int64   `json:"iid"`
+	Title       string  `json:"title"`
+	Description *string `json:"description"`
+	State       string  `json:"state"`
+	Author      *struct {
+		Username string `json:"username"`
+	} `json:"author"`
+	Labels         []string  `json:"labels"`
+	UserNotesCount int       `json:"user_notes_count"`
+	Confidential   bool      `json:"confidential"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+func (it *gitLabIssue) issue(withBody bool) (Issue, bool) {
+	i := Issue{
+		Number:       it.IID,
+		Title:        it.Title,
+		State:        IssueOpen,
+		Labels:       it.Labels,
+		Comments:     it.UserNotesCount,
+		Confidential: it.Confidential,
+		CreatedAt:    it.CreatedAt,
+		UpdatedAt:    it.UpdatedAt,
+	}
+	if it.State == "closed" {
+		i.State = IssueClosed
+	}
+	if it.Description != nil {
+		i.Body = *it.Description
+	}
+	if it.Author != nil {
+		i.Author = it.Author.Username
+	}
+	return i.cleaned(withBody)
+}
+
+func (g *gitLab) Issues(ctx context.Context, token, path string, q IssueQuery) (IssuePage, error) {
+	if !validPath(path) {
+		return IssuePage{}, ErrRepoNotFound
+	}
+	v := url.Values{}
+	v.Set("state", "opened")
+	v.Set("order_by", "created_at")
+	v.Set("sort", "desc")
+	v.Set("per_page", strconv.Itoa(issuePageSize))
+	v.Set("page", strconv.Itoa(q.Page))
+	if q.Search != "" {
+		v.Set("search", q.Search)
+	}
+	if q.Label != "" {
+		v.Set("labels", q.Label)
+	}
+	var items []gitLabIssue
+	header, err := g.c.get(ctx, token, "/projects/"+url.PathEscape(path)+"/issues?"+v.Encode(), &items)
+	if errors.Is(err, errNotFound) {
+		return IssuePage{}, ErrRepoNotFound
+	}
+	if err != nil {
+		return IssuePage{}, err
+	}
+	page := IssuePage{Issues: []Issue{}, More: strings.TrimSpace(header.Get("X-Next-Page")) != "" || hasNextPage(header)}
+	for i := range items {
+		if issue, ok := items[i].issue(false); ok {
+			page.Issues = append(page.Issues, issue)
+		}
+	}
+	return page, nil
+}
+
+func (g *gitLab) Issue(ctx context.Context, token, path string, number int64, etag string) (Issue, string, error) {
+	if !validPath(path) || number <= 0 {
+		return Issue{}, "", ErrIssueNotFound
+	}
+	var it gitLabIssue
+	header, err := g.c.getIfChanged(ctx, token, "/projects/"+url.PathEscape(path)+"/issues/"+strconv.FormatInt(number, 10), etag, &it)
+	switch {
+	case errors.Is(err, errNotModified):
+		return Issue{}, etag, err
+	case errors.Is(err, errNotFound):
+		return Issue{}, "", ErrIssueNotFound
+	case err != nil:
+		return Issue{}, "", err
+	}
+	if it.IID != number {
+		return Issue{}, "", ErrIssueNotFound
+	}
+	issue, ok := it.issue(true)
+	if !ok {
+		return Issue{}, "", ErrIssueNotFound
+	}
+	return issue, cleanETag(header.Get("ETag")), nil
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { forgesApi, reachProblem, type ProjectIssue } from '@/api/forges'
 import { taskApi, type Task } from '@/api/tasks'
 import type { MergeRequest } from '@/api/mergeRequests'
 import DocLink from '@/components/DocLink.vue'
@@ -73,6 +74,30 @@ watch(() => props.task?.id, (id) => {
     projectStore.refreshBranches().catch(() => {
       // Keep the last known branches; checking out reports a missing one.
     })
+  }
+}, { immediate: true })
+
+// The issue the task was made from as the forge has it now, read when the
+// task opens: whether it's still open.
+const issueNow = ref<ProjectIssue | null>(null)
+const issueLoading = ref(false)
+let issueSeq = 0
+
+watch([() => props.task?.id, () => props.task?.issue?.number], async ([id, number]) => {
+  const mine = ++issueSeq
+  issueNow.value = null
+  if (id === undefined || !number) {
+    issueLoading.value = false
+    return
+  }
+  issueLoading.value = true
+  try {
+    const res = await forgesApi.taskIssue(props.projectId, id)
+    if (mine === issueSeq) issueNow.value = res.forge
+  } catch {
+    // The link is there to follow either way.
+  } finally {
+    if (mine === issueSeq) issueLoading.value = false
   }
 }, { immediate: true })
 
@@ -598,6 +623,25 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                   <dt>From</dt>
                   <dd><span class="mono ellipsis" :title="task.baseBranch">{{ task.baseBranch }}</span></dd>
                 </template>
+                <template v-if="task.issue">
+                  <dt>Issue</dt>
+                  <dd class="issue-detail">
+                    <a
+                      class="issue-link mono"
+                      :href="task.issue.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      :title="`Issue #${task.issue.number} of ${task.issue.repo}: ${task.issue.title}`"
+                    >#{{ task.issue.number }}</a>
+                    <span v-if="issueNow?.issue" class="issue-state" :class="`issue-${issueNow.issue.state}`">
+                      <MrIcon :name="issueNow.issue.state === 'open' ? 'issue' : 'issue-closed'" :size="12" />
+                      {{ issueNow.issue.state === 'open' ? 'Open' : 'Closed' }}
+                    </span>
+                    <span v-else-if="issueLoading" class="muted">Reading…</span>
+                    <span v-else-if="issueNow" class="muted" :title="reachProblem(issueNow)">State unknown</span>
+                    <DocLink topic="issues" label="Issues" />
+                  </dd>
+                </template>
                 <template v-if="task.headSha">
                   <dt>Head</dt>
                   <dd><span class="mono" :title="task.headSha">{{ task.headSha.slice(0, 8) }}</span></dd>
@@ -1092,6 +1136,36 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.issue-detail {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.issue-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.issue-link:hover {
+  text-decoration: underline;
+}
+
+.issue-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.75rem;
+}
+
+.issue-open {
+  color: var(--hue-green);
+}
+
+.issue-closed {
+  color: var(--hue-purple);
 }
 
 .links {

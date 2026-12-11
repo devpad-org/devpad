@@ -15,6 +15,8 @@ The **Tasks** surface lists the project's tasks, with what each has spent and it
 - **Linked tasks**: tasks it's **Blocked by**, whose work it builds on, and tasks it's **Related** to. See [Linked tasks](#linked-tasks).
 - **Budget**: what agents may spend on the task across all their runs. Empty uses your default; 0 means no limit.
 
+In a project whose upstream is on GitHub or GitLab, the **Issues** view beside the tasks lists the upstream's open issues, and **Make task** starts a task from one, quoting it. See [Issues](/docs/forges#issues).
+
 **Create and start agent** hands it to an agent straight away, or, for a task blocked by tasks not merged yet, **Create, start when unblocked** leaves it to start once they are. **Save as to do** keeps it on the list to start later with **Start agent**.
 
 ## Linked tasks {#linked-tasks}
