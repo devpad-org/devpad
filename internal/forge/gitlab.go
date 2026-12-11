@@ -6,7 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
+)
+
+// GitLab's access levels, as its API gives them.
+const (
+	gitLabReporter   = 20
+	gitLabDeveloper  = 30
+	gitLabMaintainer = 40
 )
 
 // gitLab is GitLab's REST API, version 4.
@@ -63,6 +71,7 @@ func (g *gitLab) Repo(ctx context.Context, token, path string) (Repo, error) {
 		return Repo{}, ErrRepoNotFound
 	}
 	var project struct {
+		ID                int64  `json:"id"`
 		PathWithNamespace string `json:"path_with_namespace"`
 		DefaultBranch     string `json:"default_branch"`
 		Visibility        string `json:"visibility"`
@@ -107,18 +116,69 @@ func (g *gitLab) Repo(ctx context.Context, token, path string) (Repo, error) {
 	if a := project.Permissions.GroupAccess; a != nil && a.AccessLevel > level {
 		level = a.AccessLevel
 	}
-	// Developer (30) may push, Maintainer (40) and Owner (50) maintain, and
-	// Reporter (20) reads. Anyone who can see a public or internal project
-	// can read it.
+	// Those count only the user's own membership of the project and of its
+	// group and the group's ancestors, never a group the project is shared
+	// with, so a level below maintainer may not be all the user has.
+	if level < gitLabMaintainer {
+		ref := url.PathEscape(path)
+		if project.ID > 0 {
+			ref = strconv.FormatInt(project.ID, 10)
+		}
+		effective, err := g.effectiveAccess(ctx, token, ref)
+		if err != nil {
+			return Repo{}, err
+		}
+		level = max(level, effective)
+	}
+	// Developer may push, Maintainer and Owner maintain, and Reporter reads.
+	// Anyone who can see a public or internal project can read it.
 	switch {
-	case level >= 40:
+	case level >= gitLabMaintainer:
 		out.Access = AccessAdmin
-	case level >= 30:
+	case level >= gitLabDeveloper:
 		out.Access = AccessWrite
-	case level >= 20 || out.Visibility != "private":
+	case level >= gitLabReporter || out.Visibility != "private":
 		out.Access = AccessRead
 	default:
 		out.Access = AccessNone
 	}
 	return out, nil
+}
+
+// effectiveAccess reads the access level that applies to the token's user in
+// a project, by its id or escaped path: the highest of their membership of
+// the project, of its group or an ancestor group, and of a group the project
+// is shared with, capped at the role the share gives. It is 0 for a user who
+// is a member in none of these ways, or who may not read the project's
+// members, which leaves the project's own permissions as all devpad knows.
+func (g *gitLab) effectiveAccess(ctx context.Context, token, project string) (int, error) {
+	var user struct {
+		ID int64 `json:"id"`
+	}
+	_, err := g.c.get(ctx, token, "/user", &user)
+	if errors.Is(err, errNotFound) {
+		return 0, &APIError{Host: g.c.host.Name, Status: http.StatusNotFound}
+	}
+	if err != nil {
+		return 0, err
+	}
+	if user.ID <= 0 {
+		return 0, fmt.Errorf("%s gave no id for the token's account", g.c.host.Name)
+	}
+
+	var member struct {
+		AccessLevel int `json:"access_level"`
+	}
+	_, err = g.c.get(ctx, token, "/projects/"+project+"/members/all/"+strconv.FormatInt(user.ID, 10), &member)
+	var apiErr *APIError
+	switch {
+	case err == nil:
+		return member.AccessLevel, nil
+	case errors.Is(err, errNotFound):
+		return 0, nil
+	case errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden:
+		return 0, nil
+	default:
+		return 0, err
+	}
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { ApiError } from '@/api/client'
 import { forgesApi, type ForgeAccount } from '@/api/forges'
 import { useToastStore } from '@/stores/toasts'
 import { fullTime, timeAgo } from '@/utils/time'
@@ -73,6 +74,11 @@ async function save() {
   }
 }
 
+// The card as it is with no token saved.
+function disconnected(): ForgeAccount {
+  return { host: props.account.host, label: props.account.label, kind: props.account.kind, connected: false, scopes: null }
+}
+
 async function check() {
   toasts.dismissKey(toastKey.value)
   busy.value = 'check'
@@ -81,6 +87,8 @@ async function check() {
     emit('update', account)
     toasts.show({ tone: 'success', text: `${account.label} accepts the token, as ${account.login}`, key: toastKey.value })
   } catch (e) {
+    // The token was removed meanwhile, as from another tab.
+    if (e instanceof ApiError && e.status === 404) emit('update', disconnected())
     const reason = e instanceof Error && e.message ? e.message : 'the server did not answer'
     toasts.show({ tone: 'error', text: `Couldn't check the ${props.account.label} token: ${reason}`, key: toastKey.value })
   } finally {
@@ -93,7 +101,7 @@ async function remove() {
   busy.value = 'remove'
   try {
     await forgesApi.disconnect(props.account.host)
-    emit('update', { host: props.account.host, label: props.account.label, kind: props.account.kind, connected: false, scopes: null })
+    emit('update', disconnected())
     toasts.show({ tone: 'success', text: `${props.account.label} token removed`, key: toastKey.value })
   } catch (e) {
     const reason = e instanceof Error && e.message ? e.message : 'the server did not answer'

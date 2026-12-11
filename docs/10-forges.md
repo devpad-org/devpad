@@ -33,7 +33,7 @@ Give the token an expiry date you'll remember, and replace it under **Settings >
 
 ## The project's forge repository {#project-repository}
 
-The **Forge repository** card on a project's **Project** page shows the upstream as its forge has it: its path, linked to the forge, whether it's public or private, whether it's a fork and of what, its default branch, and what you can do there (**Maintainer**, **Can push** or **Read only**). Press **Refresh** to read it again.
+The **Forge repository** card on a project's **Project** page shows the upstream as its forge has it: its path, linked to the forge, whether it's public or private, whether it's a fork and of what, its default branch, and what you can do there: **Maintainer**, **Can push**, **Read only**, or **No access** to its code, as for a guest on a private GitLab project. That counts every way your account gets in, including a group the repository is shared with. Press **Refresh** to read it again.
 
 The card shows only for a project with an upstream. It says instead when:
 

@@ -170,6 +170,57 @@ func TestCheckAndDisconnect(t *testing.T) {
 	}
 }
 
+// A token replaced or removed while devpad checks the old one is what the
+// user has once the check ends, not what the forge said of the old one.
+func TestCheckWhileTheTokenChanges(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, nil)
+	env.gitlab.answer("GET /api/v4/user", 200, nil, `{"username":"first"}`)
+	if _, err := env.svc.Connect(ctx, 1, "gitlab.com", "glpat-old"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The forge answers the check after the account changed under it.
+	answerAfter := func(change func()) {
+		env.gitlab.mux = http.NewServeMux()
+		env.gitlab.mux.HandleFunc("GET /api/v4/user", func(w http.ResponseWriter, r *http.Request) {
+			change()
+			w.Write([]byte(`{"username":"first"}`))
+		})
+	}
+
+	replacedAt := env.now.Add(30 * time.Minute)
+	answerAfter(func() {
+		sealed, err := env.svc.cipher.Encrypt("glpat-new")
+		if err != nil {
+			t.Error(err)
+		}
+		if err := env.svc.repo.Save(ctx, Account{UserID: 1, Host: "gitlab.com", Token: sealed, Login: "second", CheckedAt: replacedAt, UpdatedAt: replacedAt}); err != nil {
+			t.Error(err)
+		}
+	})
+	env.now = env.now.Add(time.Hour)
+	info, err := env.svc.Check(ctx, 1, "gitlab.com")
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if info.Login != "second" || !info.CheckedAt.Equal(replacedAt) {
+		t.Fatalf("got %+v; want the replacement as its own save recorded it", info)
+	}
+	if accounts, _ := env.svc.Accounts(ctx, 1); accounts[1].Login != "second" {
+		t.Fatalf("the check overwrote the replacement: %+v", accounts[1])
+	}
+
+	answerAfter(func() {
+		if err := env.svc.repo.Delete(ctx, 1, "gitlab.com"); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := env.svc.Check(ctx, 1, "gitlab.com"); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("Check after the token was removed: %v", err)
+	}
+}
+
 func TestUnreadableToken(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, fakeProjects{1: "git@github.com:acme/widget.git"})

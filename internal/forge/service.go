@@ -261,11 +261,22 @@ func (s *service) Check(ctx context.Context, userID int64, host string) (Account
 		return AccountInfo{}, err
 	}
 	now := s.now().UTC()
-	// A token replaced meanwhile keeps what its own save recorded.
-	if _, err := s.repo.UpdateIdentity(ctx, userID, host, a.Token, id, now); err != nil {
+	updated, err := s.repo.UpdateIdentity(ctx, userID, host, a.Token, id, now)
+	if err != nil {
 		return AccountInfo{}, err
 	}
-	a.Login, a.Scopes, a.ExpiresAt, a.CheckedAt = id.Login, id.Scopes, id.ExpiresAt, now
+	if updated {
+		a.Login, a.Scopes, a.ExpiresAt, a.CheckedAt = id.Login, id.Scopes, id.ExpiresAt, now
+	} else {
+		// The token was replaced or removed meanwhile. A replacement keeps
+		// what its own save recorded, which is what the user has now.
+		if a, err = s.repo.Get(ctx, userID, host); err != nil {
+			return AccountInfo{}, err
+		}
+		if a == nil {
+			return AccountInfo{}, ErrNotConnected
+		}
+	}
 	info := AccountInfo{Host: host, Label: f.Host().Label, Kind: f.Host().Kind}
 	s.describe(&info, f.Host(), a)
 	return info, nil

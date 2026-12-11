@@ -309,27 +309,88 @@ func TestGitLab(t *testing.T) {
 		if repo != want {
 			t.Fatalf("got %+v, want %+v", repo, want)
 		}
+		if srv.calls != 1 {
+			t.Errorf("made %d calls; a maintainer's access needs no more than the project", srv.calls)
+		}
 	})
 
+	// The project's permissions count only the user's own membership of it
+	// and of its group and ancestors; below maintainer, devpad asks the
+	// members API for the level that applies, as a group the project is
+	// shared with can give more.
 	t.Run("access", func(t *testing.T) {
 		tests := []struct {
-			body string
-			want Access
+			name        string
+			permissions string
+			visibility  string
+			// member is the members API's answer for the user: its status
+			// and body, or 0 for none at all.
+			memberStatus int
+			memberBody   string
+			want         Access
 		}{
-			{`{"path_with_namespace":"a/b","visibility":"public","permissions":{}}`, AccessRead},
-			{`{"path_with_namespace":"a/b","visibility":"internal","permissions":{}}`, AccessRead},
-			{`{"path_with_namespace":"a/b","visibility":"private","permissions":{"project_access":{"access_level":10}}}`, AccessNone},
-			{`{"path_with_namespace":"a/b","visibility":"private","permissions":{"project_access":{"access_level":20}}}`, AccessRead},
-			{`{"path_with_namespace":"a/b","visibility":"private","permissions":{"group_access":{"access_level":30}}}`, AccessWrite},
-			{`{"path_with_namespace":"a/b","visibility":"private","permissions":{"project_access":{"access_level":50}}}`, AccessAdmin},
+			{"public, not a member", `{}`, "public", 404, `{"message":"404 Not found"}`, AccessRead},
+			{"internal, not a member", `{}`, "internal", 404, `{"message":"404 Not found"}`, AccessRead},
+			{"guest", `{"project_access":{"access_level":10}}`, "private", 200, `{"access_level":10}`, AccessNone},
+			{"reporter", `{"project_access":{"access_level":20}}`, "private", 200, `{"access_level":20}`, AccessRead},
+			{"developer by its group", `{"group_access":{"access_level":30}}`, "private", 200, `{"access_level":30}`, AccessWrite},
+			{"developer by a group it is shared with", `{}`, "private", 200, `{"access_level":30}`, AccessWrite},
+			{"reporter, maintainer by a share", `{"project_access":{"access_level":20}}`, "private", 200, `{"access_level":40}`, AccessAdmin},
+			{"members hidden from the user", `{"project_access":{"access_level":20}}`, "private", 403, `{"message":"403 Forbidden"}`, AccessRead},
+			{"owner", `{"project_access":{"access_level":50}}`, "private", 0, "", AccessAdmin},
 		}
 		for _, tt := range tests {
-			srv := newFakeForge(t)
-			srv.answer("GET /api/v4/projects/{id}", 200, nil, tt.body)
-			repo, err := newForge(t, srv.host(KindGitLab)).Repo(ctx, "tok", "a/b")
-			if err != nil || repo.Access != tt.want {
-				t.Errorf("%s: got %+v, %v; want %s", tt.body, repo, err, tt.want)
-			}
+			t.Run(tt.name, func(t *testing.T) {
+				srv := newFakeForge(t)
+				srv.answer("GET /api/v4/projects/{id}", 200, nil,
+					`{"id":7,"path_with_namespace":"a/b","visibility":"`+tt.visibility+`","permissions":`+tt.permissions+`}`)
+				srv.answer("GET /api/v4/user", 200, nil, `{"id":42,"username":"jdoe"}`)
+				if tt.memberStatus != 0 {
+					srv.answer("GET /api/v4/projects/7/members/all/42", tt.memberStatus, nil, tt.memberBody)
+				}
+				repo, err := newForge(t, srv.host(KindGitLab)).Repo(ctx, "tok", "a/b")
+				if err != nil || repo.Access != tt.want {
+					t.Fatalf("got %+v, %v; want %s", repo, err, tt.want)
+				}
+				if tt.memberStatus == 0 && srv.calls != 1 {
+					t.Errorf("made %d calls; an owner's access needs no more than the project", srv.calls)
+				}
+				for i, token := range srv.tokens {
+					if token != "Bearer tok" {
+						t.Errorf("call %d sent %q", i, token)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("access read by path when the project has no id", func(t *testing.T) {
+		srv := newFakeForge(t)
+		srv.answer("GET /api/v4/projects/{id}", 200, nil, `{"path_with_namespace":"a/b","visibility":"private","permissions":{}}`)
+		srv.answer("GET /api/v4/user", 200, nil, `{"id":42,"username":"jdoe"}`)
+		var asked string
+		srv.mux.HandleFunc("GET /api/v4/projects/{id}/members/all/{user}", func(w http.ResponseWriter, r *http.Request) {
+			asked = r.URL.EscapedPath()
+			w.Write([]byte(`{"access_level":30}`))
+		})
+		repo, err := newForge(t, srv.host(KindGitLab)).Repo(ctx, "tok", "a/b")
+		if err != nil || repo.Access != AccessWrite {
+			t.Fatalf("got %+v, %v", repo, err)
+		}
+		if asked != "/api/v4/projects/a%2Fb/members/all/42" {
+			t.Errorf("asked for %q", asked)
+		}
+	})
+
+	t.Run("access the forge fails to say", func(t *testing.T) {
+		srv := newFakeForge(t)
+		srv.answer("GET /api/v4/projects/{id}", 200, nil, `{"id":7,"path_with_namespace":"a/b","visibility":"private","permissions":{}}`)
+		srv.answer("GET /api/v4/user", 200, nil, `{"id":42,"username":"jdoe"}`)
+		srv.answer("GET /api/v4/projects/7/members/all/42", 502, nil, `{"message":"Bad Gateway"}`)
+		_, err := newForge(t, srv.host(KindGitLab)).Repo(ctx, "tok", "a/b")
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != 502 {
+			t.Fatalf("got %v; a wrong guess at access is worse than saying it couldn't be read", err)
 		}
 	})
 
