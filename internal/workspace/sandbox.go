@@ -134,8 +134,9 @@ func (s *service) FetchSandboxBase(ctx context.Context, userID, workspaceID int6
 	return c.RepoFetchBase(ctx, branch, bundle)
 }
 
-// FetchProjectBranches refreshes devpad/<branch> in a project workspace for
-// each branch, from one bundle of them.
+// FetchProjectBranches brings each branch's commits into a project
+// workspace from one bundle of them, for git fetch through the devpad
+// remote, which moves devpad/<branch> itself.
 func (s *service) FetchProjectBranches(ctx context.Context, userID, workspaceID int64, branches []string, bundle io.Reader) ([]agent.RepoBranch, error) {
 	_, c, err := s.projectWorkspaceAgent(ctx, userID, workspaceID)
 	if err != nil {
@@ -144,8 +145,9 @@ func (s *service) FetchProjectBranches(ctx context.Context, userID, workspaceID 
 	return c.RepoFetchBases(ctx, branches, bundle)
 }
 
-// FetchProjectUpstreamBranches refreshes origin/<branch> in a project
-// workspace for each branch, from one bundle of the upstream's copies.
+// FetchProjectUpstreamBranches brings each branch's commits into a project
+// workspace from one bundle of the upstream's copies, for git fetch
+// through the origin remote, which moves origin/<branch> itself.
 func (s *service) FetchProjectUpstreamBranches(ctx context.Context, userID, workspaceID int64, branches []string, bundle io.Reader) ([]agent.RepoBranch, error) {
 	_, c, err := s.projectWorkspaceAgent(ctx, userID, workspaceID)
 	if err != nil {

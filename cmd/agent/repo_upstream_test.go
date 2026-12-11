@@ -184,11 +184,13 @@ func TestUpstreamBranchesReachTheWorkspaceAsOrigin(t *testing.T) {
 	}
 	bundle := rec.Body.Bytes()
 	rec = repoRequest(t, work, handleRepoFetchBases, http.MethodPost, "/api/repo/fetch-bases?source=upstream&branch=feature", bytes.NewReader(bundle))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"origin/feature"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `{"branch":"origin/feature","sha":"`+feature+`"}`) {
 		t.Fatalf("fetch-bases: %d %s", rec.Code, rec.Body)
 	}
-	if got := runGit(t, work, "rev-parse", "refs/remotes/origin/feature"); got != feature {
-		t.Fatalf("origin/feature = %s, want %s", got, feature)
+	// The commits arrive; git fetch origin moves origin/feature itself.
+	runGit(t, work, "cat-file", "-e", feature+"^{commit}")
+	if _, err := gitIn(work, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/feature"); err == nil {
+		t.Fatal("origin/feature was moved")
 	}
 
 	for _, target := range []string{"/api/repo/bundle?ns=other&branch=feature", "/api/repo/bundle?ns=upstream&branch=nope"} {

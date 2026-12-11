@@ -69,8 +69,9 @@ type Service interface {
 	CheckoutWorkspaceBranch(ctx context.Context, userID, projectID int64, id, branch string, wait time.Duration) (*agent.GitJob, error)
 	PublishWorkspaceBranch(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
 	SyncWorkspaceBase(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
-	// FetchWorkspaceBranches refreshes the project workspace's devpad/<branch>
-	// copies of canonical branches, for git fetch through the devpad remote.
+	// FetchWorkspaceBranches brings canonical branches' commits into the
+	// project workspace, for git fetch through the devpad remote, which
+	// moves devpad/<branch> itself.
 	FetchWorkspaceBranches(ctx context.Context, userID, projectID int64, branches []string) error
 	// SyncUpstream fetches the upstream and fast-forwards the protected
 	// branches it can; UpstreamStatus reports how they stand without
@@ -84,8 +85,9 @@ type Service interface {
 	// through the devpad remote, and returns a warning for git to show.
 	SyncUpstreamIfStale(ctx context.Context, userID, projectID int64, wait time.Duration) string
 	// UpstreamBranches lists the upstream's branches as last fetched, and
-	// FetchWorkspaceUpstreamBranches brings them into the project workspace
-	// as origin/<branch>, for git fetch through the origin remote.
+	// FetchWorkspaceUpstreamBranches brings their commits into the project
+	// workspace, for git fetch through the origin remote, which moves
+	// origin/<branch> itself.
 	UpstreamBranches(ctx context.Context, userID, projectID int64) (*agent.RepoRefs, error)
 	FetchWorkspaceUpstreamBranches(ctx context.Context, userID, projectID int64, branches []string) error
 	WorkspaceBranchStatus(ctx context.Context, userID, projectID int64, branch string) (*WorkspaceBranchStatus, error)

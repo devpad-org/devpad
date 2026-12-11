@@ -447,8 +447,10 @@ func (c *Client) RepoFetchBase(ctx context.Context, branch string, bundle io.Rea
 	return &result, nil
 }
 
-// RepoFetchBases refreshes devpad/<branch> for each branch from one bundle of
-// them.
+// RepoFetchBases brings each branch's commits into a project workspace from
+// one bundle of them, for the git fetch through the devpad remote that
+// asked, which moves devpad/<branch> itself; it returns the bundle's
+// commits.
 func (c *Client) RepoFetchBases(ctx context.Context, branches []string, bundle io.Reader) ([]RepoBranch, error) {
 	return c.repoFetchBases(ctx, url.Values{"branch": branches}, bundle)
 }

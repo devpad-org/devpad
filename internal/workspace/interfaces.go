@@ -151,8 +151,9 @@ type ProjectWorkspaceService interface {
 	BundleProjectBranch(ctx context.Context, userID, workspaceID int64, branch string) (io.ReadCloser, error)
 	ProjectBranchStatus(ctx context.Context, userID, workspaceID int64, branch string) (*agent.RepoBranchStatus, error)
 	FetchProjectBranches(ctx context.Context, userID, workspaceID int64, branches []string, bundle io.Reader) ([]agent.RepoBranch, error)
-	// FetchProjectUpstreamBranches refreshes origin/<branch> in a project
-	// workspace for each branch, from one bundle of the upstream's copies.
+	// FetchProjectUpstreamBranches brings each branch's commits into a
+	// project workspace from one bundle of the upstream's copies, for git
+	// fetch through the origin remote, which moves origin/<branch> itself.
 	FetchProjectUpstreamBranches(ctx context.Context, userID, workspaceID int64, branches []string, bundle io.Reader) ([]agent.RepoBranch, error)
 	// RebuildProjectContainer replaces the workspace's container with one
 	// made from image, keeping /workspace.

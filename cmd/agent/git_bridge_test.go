@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,7 +25,23 @@ func TestMain(m *testing.M) {
 	if os.Getenv("DEVPAD_TEST_REMOTE_HELPER") == "1" {
 		os.Exit(runRemoteHelper(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	if os.Getenv("DEVPAD_TEST_FETCH_BASES") == "1" {
+		os.Exit(runFetchBases(os.Args[1], os.Args[2]))
+	}
 	os.Exit(m.Run())
+}
+
+// runFetchBases serves one fetch-bases request in the repo at root, with
+// the bundle on stdin, as the workspace's agent does for devpad.
+func runFetchBases(root, query string) int {
+	workspaceRoot = root
+	rec := httptest.NewRecorder()
+	handleRepoFetchBases(rec, httptest.NewRequest(http.MethodPost, "/api/repo/fetch-bases?"+query, os.Stdin))
+	if rec.Code != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "fetch-bases: %d %s", rec.Code, rec.Body)
+		return 1
+	}
+	return 0
 }
 
 // helperPath puts a git-remote-devpad wrapper for the test binary first on
@@ -89,6 +106,34 @@ func (h *fakeHost) run(ctx context.Context, b *gitBridge) {
 	}
 }
 
+// fetchBases bundles refs from the canonical repo and hands the bundle to
+// the agent's fetch-bases handler for the workspace, as devpad does for a
+// fetch through the bridge. The handler runs in a process of its own, as
+// the agent does: it fetches into the workspace root, which tests move as
+// they seed other repos.
+func (h *fakeHost) fetchBases(query url.Values, refs []string) gitBridgeResult {
+	bundle := filepath.Join(h.t.TempDir(), "b.bundle")
+	if out, err := gitIn(h.canonical, append([]string{"bundle", "create", bundle}, refs...)...); err != nil {
+		return gitBridgeResult{Error: out}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return gitBridgeResult{Error: err.Error()}
+	}
+	f, err := os.Open(bundle)
+	if err != nil {
+		return gitBridgeResult{Error: err.Error()}
+	}
+	defer f.Close()
+	cmd := exec.Command(exe, h.work, query.Encode())
+	cmd.Env = append(os.Environ(), "DEVPAD_TEST_FETCH_BASES=1")
+	cmd.Stdin = f
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return gitBridgeResult{Error: strings.TrimSpace(string(out))}
+	}
+	return gitBridgeResult{}
+}
+
 func gitIn(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
@@ -123,16 +168,11 @@ func (h *fakeHost) serve(req gitBridgeRequest) gitBridgeResult {
 		if len(req.Branches) > gitBridgeMaxBranches {
 			return gitBridgeResult{Error: "too many branches"}
 		}
+		var refs []string
 		for _, branch := range req.Branches {
-			bundle := filepath.Join(h.t.TempDir(), "b.bundle")
-			if out, err := gitIn(h.canonical, "bundle", "create", bundle, "refs/heads/"+branch); err != nil {
-				return gitBridgeResult{Error: out}
-			}
-			if out, err := gitIn(h.work, "fetch", "--no-tags", "--force", bundle, "refs/heads/"+branch+":refs/remotes/devpad/"+branch); err != nil {
-				return gitBridgeResult{Error: out}
-			}
+			refs = append(refs, "refs/heads/"+branch)
 		}
-		return gitBridgeResult{}
+		return h.fetchBases(url.Values{"branch": req.Branches}, refs)
 	case "push":
 		branch := req.Branches[0]
 		h.mu.Lock()
@@ -172,16 +212,11 @@ func (h *fakeHost) serveUpstream(req gitBridgeRequest) gitBridgeResult {
 		}
 		return res
 	case "fetch":
+		var refs []string
 		for _, branch := range req.Branches {
-			bundle := filepath.Join(h.t.TempDir(), "u.bundle")
-			if out, err := gitIn(h.canonical, "bundle", "create", bundle, upstreamRefPrefix+branch); err != nil {
-				return gitBridgeResult{Error: out}
-			}
-			if out, err := gitIn(h.work, "fetch", "--no-tags", "--force", bundle, upstreamRefPrefix+branch+":refs/remotes/origin/"+branch); err != nil {
-				return gitBridgeResult{Error: out}
-			}
+			refs = append(refs, upstreamRefPrefix+branch)
 		}
-		return gitBridgeResult{}
+		return h.fetchBases(url.Values{"branch": req.Branches, "source": {"upstream"}}, refs)
 	}
 	h.mu.Lock()
 	h.pushes = append(h.pushes, "upstream:"+strings.Join(req.Branches, ","))
@@ -434,6 +469,48 @@ func TestGitFetchDevpadUpdatesRemoteTrackingRefs(t *testing.T) {
 	}
 	if out, err := rig.git(t, "ls-remote", "devpad"); err != nil || !strings.Contains(out, "refs/heads/agent-work") {
 		t.Fatalf("ls-remote: %v\n%s", err, out)
+	}
+}
+
+// git moves a remote-tracking ref only from the commit it read before
+// asking the helper, so a fetch of branches the workspace already has, moved
+// forward or rewritten since, fails ("cannot lock ref") if devpad moves the
+// ref first.
+func TestGitFetchMovesBranchesFetchedBefore(t *testing.T) {
+	rig := newBridgeRig(t)
+	if rec := configureRemotes(t, `{"upstream":true}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("configure: %d %s", rec.Code, rec.Body)
+	}
+	tree := runGit(t, rig.canonical, "rev-parse", "main^{tree}")
+	base := runGit(t, rig.canonical, "rev-parse", "main")
+	commit := func(message string) string {
+		return runGit(t, rig.canonical, "commit-tree", tree, "-p", base, "-m", message)
+	}
+	runGit(t, rig.canonical, "update-ref", "refs/heads/feature", commit("feature"))
+	runGit(t, rig.canonical, "update-ref", upstreamRefPrefix+"main", base)
+	for _, remote := range []string{"devpad", "origin"} {
+		if out, err := rig.git(t, "fetch", remote); err != nil {
+			t.Fatalf("first fetch %s: %v\n%s", remote, err, out)
+		}
+	}
+
+	ahead, rewritten, upstream := commit("ahead"), commit("rewritten"), commit("upstream")
+	runGit(t, rig.canonical, "update-ref", "refs/heads/main", ahead)
+	runGit(t, rig.canonical, "update-ref", "refs/heads/feature", rewritten)
+	runGit(t, rig.canonical, "update-ref", upstreamRefPrefix+"main", upstream)
+	for _, remote := range []string{"devpad", "origin"} {
+		if out, err := rig.git(t, "fetch", remote); err != nil {
+			t.Fatalf("fetch %s: %v\n%s", remote, err, out)
+		}
+	}
+	for ref, want := range map[string]string{
+		"refs/remotes/devpad/main":    ahead,
+		"refs/remotes/devpad/feature": rewritten,
+		"refs/remotes/origin/main":    upstream,
+	} {
+		if got := runGit(t, rig.work, "rev-parse", ref); got != want {
+			t.Fatalf("%s = %s, want %s", ref, got, want)
+		}
 	}
 }
 

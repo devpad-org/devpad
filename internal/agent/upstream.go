@@ -121,8 +121,9 @@ func (c *Client) RepoBundleUpstream(ctx context.Context, branches []string) (io.
 	return c.repoBundle(ctx, "/api/repo/bundle", url.Values{"branch": branches, "ns": {"upstream"}})
 }
 
-// RepoFetchUpstreamBases refreshes origin/<branch> in a project workspace
-// for each branch, from a bundle made by RepoBundleUpstream.
+// RepoFetchUpstreamBases brings each branch's commits into a project
+// workspace from a bundle made by RepoBundleUpstream, for the git fetch
+// through the origin remote that asked, which moves origin/<branch> itself.
 func (c *Client) RepoFetchUpstreamBases(ctx context.Context, branches []string, bundle io.Reader) ([]RepoBranch, error) {
 	return c.repoFetchBases(ctx, url.Values{"branch": branches, "source": {"upstream"}}, bundle)
 }

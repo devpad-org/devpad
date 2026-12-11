@@ -197,10 +197,11 @@ func (s *service) UpstreamBranches(ctx context.Context, userID, projectID int64)
 	return out, nil
 }
 
-// FetchWorkspaceUpstreamBranches brings the upstream's copies of branches,
-// as last fetched, into the project workspace as origin/<branch>, for git
-// fetch through the origin remote. The names come from the workspace, so
-// each is checked, and the repo refuses one the upstream lacks.
+// FetchWorkspaceUpstreamBranches brings the commits of the upstream's copies
+// of branches, as last fetched, into the project workspace, for git fetch
+// through the origin remote, which then moves origin/<branch> itself. The
+// names come from the workspace, so each is checked, and the repo refuses
+// one the upstream lacks.
 func (s *service) FetchWorkspaceUpstreamBranches(ctx context.Context, userID, projectID int64, branches []string) error {
 	p, err := s.upstreamProject(ctx, userID, projectID)
 	if err != nil {

@@ -207,8 +207,10 @@ func (h *remoteHelper) list(forPush bool) error {
 	return nil
 }
 
-// fetch asks devpad to bring the listed branches into the repo as
-// devpad/<branch>, then checks the commits git asked for arrived.
+// fetch asks devpad to bring the listed branches' commits into the repo,
+// then checks the commits git asked for arrived. git moves devpad/<branch>
+// itself once this returns, and only from the commit it read before, so
+// devpad brings commits and moves no ref.
 func (h *remoteHelper) fetch(first string, in *bufio.Reader) error {
 	lines, err := batch(first, in)
 	if err != nil {

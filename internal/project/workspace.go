@@ -246,10 +246,10 @@ func (s *service) SyncWorkspaceBase(ctx context.Context, userID, projectID int64
 // maxFetchBranches bounds one fetch through the devpad remote.
 const maxFetchBranches = 256
 
-// FetchWorkspaceBranches brings canonical branches into the project
-// workspace as devpad/<branch>, for git fetch through the devpad remote. The
-// names come from the workspace, so each is checked and must exist in the
-// canonical repo; only those branches travel.
+// FetchWorkspaceBranches brings canonical branches' commits into the project
+// workspace, for git fetch through the devpad remote, which then moves
+// devpad/<branch> itself. The names come from the workspace, so each is
+// checked and must exist in the canonical repo; only those branches travel.
 func (s *service) FetchWorkspaceBranches(ctx context.Context, userID, projectID int64, branches []string) error {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {

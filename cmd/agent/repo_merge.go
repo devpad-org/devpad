@@ -788,10 +788,14 @@ func handleRepoFetchBase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, repoBranchResult{Branch: sandboxBaseRemote + "/" + branch, SHA: strings.TrimSpace(sha)})
 }
 
-// handleRepoFetchBases refreshes devpad/<branch> for each named branch from
-// one bundle of them, for git fetch through the devpad remote. With
-// source=upstream the bundle holds the upstream's branches and they land as
-// origin/<branch>, for git fetch through the origin remote.
+// handleRepoFetchBases brings the commits of each named branch into the repo
+// from one bundle of them, for git fetch through the devpad remote, and
+// returns the commit the bundle holds for each. It moves no ref: the git
+// fetch that asked for them moves devpad/<branch> itself once its helper
+// returns, and only from the commit it read before asking, so a ref moved
+// here would fail that fetch ("cannot lock ref"). With source=upstream the
+// bundle holds the upstream's branches, for git fetch through the origin
+// remote, which moves origin/<branch>.
 func handleRepoFetchBases(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), repoTimeout)
 	defer cancel()
@@ -810,7 +814,7 @@ func handleRepoFetchBases(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("fetch between 1 and %d branches", maxBundleBranches))
 		return
 	}
-	var unique, refspecs []string
+	var unique, sources []string
 	seen := make(map[string]bool, len(branches))
 	for _, branch := range branches {
 		if err := validateBranchName(ctx, branch, "branch"); err != nil {
@@ -820,7 +824,7 @@ func handleRepoFetchBases(w http.ResponseWriter, r *http.Request) {
 		if !seen[branch] {
 			seen[branch] = true
 			unique = append(unique, branch)
-			refspecs = append(refspecs, srcPrefix+branch+":refs/remotes/"+remote+"/"+branch)
+			sources = append(sources, srcPrefix+branch)
 		}
 	}
 	if gitExec(ctx, "rev-parse", "--git-dir") != nil {
@@ -834,20 +838,31 @@ func handleRepoFetchBases(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 
-	args := append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--force", "--", bundle}, refspecs...)
+	// Source refs with no destination bring their commits and update nothing.
+	args := append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--", bundle}, sources...)
 	if out, err := gitOutput(ctx, args...); err != nil {
 		writeErr(w, http.StatusBadRequest, "fetching bundle: "+strings.TrimSpace(out))
 		return
 	}
+	heads, err := gitStdout(ctx, "bundle", "list-heads", bundle)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "reading the bundle's branches: "+err.Error())
+		return
+	}
+	bundled := make(map[string]string)
+	for _, line := range strings.Split(heads, "\n") {
+		if sha, ref, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			bundled[ref] = sha
+		}
+	}
 	results := make([]repoBranchResult, 0, len(unique))
-	for _, branch := range unique {
-		ref := "refs/remotes/" + remote + "/" + branch
-		sha, err := gitOutput(ctx, "rev-parse", ref)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "resolving "+ref)
+	for i, branch := range unique {
+		sha, ok := bundled[sources[i]]
+		if !ok {
+			writeErr(w, http.StatusInternalServerError, "the bundle has no "+sources[i])
 			return
 		}
-		results = append(results, repoBranchResult{Branch: remote + "/" + branch, SHA: strings.TrimSpace(sha)})
+		results = append(results, repoBranchResult{Branch: remote + "/" + branch, SHA: sha})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"branches": results})
 }
