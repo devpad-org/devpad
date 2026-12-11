@@ -83,6 +83,103 @@ async function onClick(event: MouseEvent): Promise<void> {
 </template>
 
 <style scoped>
+/*
+ * Markdown set plainly, so lists, quotes, code and tables read as such
+ * wherever a message is shown; the global reset takes away the indents
+ * and margins that would otherwise mark them. Each rule sits in :where(),
+ * so it weighs no more than its element and a caller's own class (the
+ * chat's .prose) restyles it whatever order the styles load in. A caller
+ * that restyles an element sets every property set for it here.
+ */
+:where(.markdown-body) {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+:where(.markdown-body) :deep(:is(p, ul, ol, blockquote, pre, table, h1, h2, h3, h4, h5, h6)),
+:where(.markdown-body) :deep(.code-block) {
+  margin: 0 0 var(--space-2);
+}
+
+/* After the rules above: the .code-block one weighs as much as this. */
+:where(.markdown-body) :deep(:last-child),
+:where(.markdown-body) :deep(.code-block > pre) {
+  margin-bottom: 0;
+}
+
+:where(.markdown-body) :deep(:is(h1, h2, h3, h4, h5, h6)) {
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+
+:where(.markdown-body) :deep(:is(ul, ol)) {
+  padding-left: 1.4em;
+}
+
+:where(.markdown-body) :deep(li + li) {
+  margin-top: 2px;
+}
+
+:where(.markdown-body) :deep(li::marker) {
+  color: var(--text-tertiary);
+}
+
+:where(.markdown-body) :deep(blockquote) {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+:where(.markdown-body) :deep(code) {
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+  font-size: 0.85em;
+}
+
+:where(.markdown-body) :deep(pre) {
+  padding: var(--space-2) var(--space-3);
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  background: var(--bg-void);
+}
+
+:where(.markdown-body) :deep(pre code) {
+  padding: 0;
+  background: none;
+}
+
+:where(.markdown-body) :deep(hr) {
+  margin: var(--space-3) 0;
+  border: none;
+  border-top: 0.5px solid var(--border-subtle);
+}
+
+/* A wide table scrolls by itself, not the whole message. */
+:where(.markdown-body) :deep(table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+:where(.markdown-body) :deep(:is(th, td)) {
+  padding: var(--space-1) var(--space-3) var(--space-1) 0;
+  border-bottom: 0.5px solid var(--border-hairline);
+  text-align: left;
+  vertical-align: top;
+}
+
+:where(.markdown-body) :deep(th) {
+  border-bottom-color: var(--border-strong);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+:where(.markdown-body) :deep(img) {
+  max-width: 100%;
+}
+
 /* What an image or link says only on hover, shown beside it as text. */
 .markdown-body :deep(.md-note) {
   color: var(--text-secondary);

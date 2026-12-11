@@ -56,57 +56,6 @@
   font-size: 0.82rem;
 }
 
-/* Markdown from reviews and descriptions. */
-:deep(.markdown-body) {
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-:deep(.markdown-body > * + *) {
-  margin-top: var(--space-2);
-}
-
-:deep(.markdown-body ul),
-:deep(.markdown-body ol) {
-  padding-left: 1.4em;
-}
-
-:deep(.markdown-body li + li) {
-  margin-top: 2px;
-}
-
-:deep(.markdown-body h1),
-:deep(.markdown-body h2),
-:deep(.markdown-body h3) {
-  font-size: 0.95rem;
-  font-weight: 500;
-}
-
-:deep(.markdown-body code) {
-  padding: 1px 4px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-raised);
-  font-size: 0.85em;
-}
-
-:deep(.markdown-body pre) {
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--bg-void);
-  overflow-x: auto;
-}
-
-:deep(.markdown-body pre code) {
-  padding: 0;
-  background: none;
-}
-
-:deep(.markdown-body blockquote) {
-  padding-left: var(--space-3);
-  border-left: 2px solid var(--border-strong);
-  color: var(--text-secondary);
-}
-
 .avatar {
   display: inline-flex;
   align-items: center;
