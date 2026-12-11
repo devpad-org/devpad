@@ -1,0 +1,139 @@
+package forge
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/devpad-org/devpad/internal/auth"
+)
+
+// Handler holds the HTTP handlers for forge accounts.
+type Handler struct {
+	service Service
+}
+
+// NewHandler creates a forge Handler.
+func NewHandler(service Service) *Handler {
+	return &Handler{service: service}
+}
+
+// HandleListAccounts lists every known forge host with the user's account
+// on it.
+func (h *Handler) HandleListAccounts(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	accounts, err := h.service.Accounts(r.Context(), user.ID)
+	if err != nil {
+		h.writeServiceError(w, err, "list forge accounts")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
+}
+
+// HandleConnect checks a token with the forge and saves it.
+func (h *Handler) HandleConnect(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	account, err := h.service.Connect(r.Context(), user.ID, r.PathValue("host"), req.Token)
+	if err != nil {
+		h.writeServiceError(w, err, "save the forge token")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"account": account})
+}
+
+// HandleCheck asks the forge again about the user's saved token.
+func (h *Handler) HandleCheck(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	account, err := h.service.Check(r.Context(), user.ID, r.PathValue("host"))
+	if err != nil {
+		h.writeServiceError(w, err, "check the forge token")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"account": account})
+}
+
+// HandleDisconnect deletes the user's token for a host.
+func (h *Handler) HandleDisconnect(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if err := h.service.Disconnect(r.Context(), user.ID, r.PathValue("host")); err != nil {
+		h.writeServiceError(w, err, "remove the forge token")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// HandleProjectRepo reads a project's upstream from its forge.
+func (h *Handler) HandleProjectRepo(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid project id")
+		return
+	}
+	repo, err := h.service.ProjectRepo(r.Context(), user.ID, id)
+	if err != nil {
+		h.writeServiceError(w, err, "read the project's forge repository")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"forge": repo})
+}
+
+// writeServiceError answers with what the service's error means to the
+// user; what it can't, it logs and answers as a server error.
+func (h *Handler) writeServiceError(w http.ResponseWriter, err error, doing string) {
+	var (
+		limit  *RateLimitError
+		apiErr *APIError
+	)
+	switch {
+	case errors.Is(err, ErrUnknownHost):
+		writeError(w, http.StatusNotFound, ErrUnknownHost.Error())
+	case errors.Is(err, ErrProjectNotFound):
+		writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, ErrNotConnected):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrNoToken):
+		writeError(w, http.StatusBadRequest, "enter a token")
+	case errors.Is(err, ErrInvalidToken):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrTokenUnreadable):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrTokenRejected):
+		// The request was fine; the forge refused the token in it.
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+	case errors.As(err, &limit):
+		until := limit.Until.UTC()
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(time.Until(until).Seconds()))))
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error":   fmt.Sprintf("%s is refusing calls for its rate limit until %s", limit.Host, until.Format("15:04 MST")),
+			"retryAt": until,
+		})
+	case errors.As(err, &apiErr), errors.Is(err, ErrUnavailable):
+		log.Printf("forge: failed to %s: %v", doing, err)
+		writeError(w, http.StatusBadGateway, err.Error())
+	default:
+		log.Printf("forge: failed to %s: %v", doing, err)
+		writeError(w, http.StatusInternalServerError, "failed to "+doing)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(data)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}

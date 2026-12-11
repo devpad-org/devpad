@@ -36,7 +36,7 @@ Devpad is a single binary that needs Docker. Configure it with flags or environm
 
 | Flag | Environment | Purpose |
 |---|---|---|
-| `--encryption-key` | `DEVPAD_ENCRYPTION_KEY` | **Required.** 32-byte hex key that encrypts SSH and AI provider keys. |
+| `--encryption-key` | `DEVPAD_ENCRYPTION_KEY` | **Required.** 32-byte hex key that encrypts SSH keys, AI provider keys and forge tokens. |
 | `--port` | `DEVPAD_PORT` | Port to listen on: 8080 by default, 443 with `--domain`. |
 | `--db-path` | `DEVPAD_DB_PATH` | The SQLite database, `devpad.db` by default. |
 | `--domain` | `DEVPAD_DOMAIN` | Serve HTTPS on this domain, with Let's Encrypt certificates. |
@@ -47,7 +47,7 @@ Devpad is a single binary that needs Docker. Configure it with flags or environm
 
 ## The encryption key {#encryption-key}
 
-Make the key once with `openssl rand -hex 32` and keep it safe. Data encrypted with it can't be read with any other key: if it's lost or changed, every user has to generate a new SSH key and enter their AI provider keys again.
+Make the key once with `openssl rand -hex 32` and keep it safe. Data encrypted with it can't be read with any other key: if it's lost or changed, every user has to generate a new SSH key and enter their AI provider keys and forge tokens again.
 
 ## HTTPS and previews {#https-and-previews}
 

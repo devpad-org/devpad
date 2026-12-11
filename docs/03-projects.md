@@ -92,6 +92,8 @@ A project's upstream is the repository on GitHub, GitLab or elsewhere that it wa
 
 You can add, change or remove the upstream with **Edit project**. Changing it forgets what was synced from the old one; removing it makes the project local only.
 
+For an upstream on github.com or gitlab.com, the **Forge repository** card on the Project page shows it as the forge has it, such as whether it's a fork and whether you can push to it, once you've connected that forge. See [Forges](/docs/forges#project-repository).
+
 ## Run configurations {#run-configurations}
 
 Run configurations are the commands you start often, such as a build or a dev server, which you then start and stop with a click. List them in your repo, in `.devpad/run.yml` (or `.devpad/run.yaml`, but not both):

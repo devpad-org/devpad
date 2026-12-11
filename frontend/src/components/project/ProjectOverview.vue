@@ -11,6 +11,7 @@ import ConversionNotice from './ConversionNotice.vue'
 import ProjectBranchesCard from './ProjectBranchesCard.vue'
 import ProjectEmblem from './ProjectEmblem.vue'
 import ProjectEnvironment from './ProjectEnvironment.vue'
+import ProjectForgeCard from './ProjectForgeCard.vue'
 import ProjectModal from './ProjectModal.vue'
 import ProjectPipelineCard from './ProjectPipelineCard.vue'
 import ProjectServices from './ProjectServices.vue'
@@ -193,6 +194,7 @@ async function dismissConversion() {
         </div>
 
         <ProjectBranchesCard />
+        <ProjectForgeCard />
 
         <div class="section-head">
           <h2 class="section-heading">How new workspaces are made</h2>

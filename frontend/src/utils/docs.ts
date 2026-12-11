@@ -12,6 +12,8 @@ export const DOC_LINKS = {
   environment: '/docs/projects#environment',
   setupScript: '/docs/projects#setup-script',
   upstream: '/docs/projects#upstream',
+  forgeAccounts: '/docs/forges#accounts',
+  projectForge: '/docs/forges#project-repository',
   previews: '/docs/projects#previews',
   runConfigurations: '/docs/projects#run-configurations',
   protectedBranches: '/docs/branches#protected-branches',

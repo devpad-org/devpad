@@ -19,6 +19,7 @@ import (
 	"github.com/devpad-org/devpad/internal/dockerfile"
 	"github.com/devpad-org/devpad/internal/docs"
 	"github.com/devpad-org/devpad/internal/encrypt"
+	"github.com/devpad-org/devpad/internal/forge"
 	"github.com/devpad-org/devpad/internal/gitbridge"
 	"github.com/devpad-org/devpad/internal/mergerequest"
 	"github.com/devpad-org/devpad/internal/pipeline"
@@ -62,9 +63,9 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
-	// Encryption cipher for secrets (SSH private keys and AI provider keys).
-	// Devpad never makes one up: secrets sealed with a key that is gone
-	// with the process could not be read after a restart.
+	// Encryption cipher for secrets (SSH private keys, AI provider keys and
+	// forge tokens). Devpad never makes one up: secrets sealed with a key
+	// that is gone with the process could not be read after a restart.
 	cipher, err := newCipher(cfg.EncryptionKey)
 	if err != nil {
 		return nil, err
@@ -133,6 +134,13 @@ func New(cfg Config) (*Server, error) {
 	projectService.SetSidecarServices(wsServiceService)
 	workspaceService.SetStartHook(projectService)
 	projectServicesHandler := wsservice.NewProjectHandler(wsServiceService, projectService, workspaceService)
+
+	// Forge layer (users' accounts on GitHub and GitLab)
+	forgeService, err := forge.NewService(forge.NewRepository(db.Conn()), cipher, forgeProjects{projectService}, forge.KnownHosts())
+	if err != nil {
+		return nil, fmt.Errorf("creating forge service: %w", err)
+	}
+	forgeHandler := forge.NewHandler(forgeService)
 
 	// AI layer
 	aiModule := ai.NewModule(db.Conn(), workspaceService, cipher)
@@ -282,6 +290,7 @@ func New(cfg Config) (*Server, error) {
 		wsServices:      wsServiceHandler,
 		projectServices: projectServicesHandler,
 		project:         projectHandler,
+		forge:           forgeHandler,
 		pipeline:        pipelineHandler,
 		task:            taskHandler,
 		mr:              mrHandler,
@@ -509,6 +518,7 @@ type routeHandlers struct {
 	projectServices *wsservice.ProjectHandler
 	pipeline        *pipeline.Handler
 	project         *project.Handler
+	forge           *forge.Handler
 	task            *task.Handler
 	mr              *mergerequest.Handler
 	gitBridge       *gitbridge.Handler
@@ -544,6 +554,10 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("GET /api/settings/git-identity", h.authMiddleware.RequireAuth(http.HandlerFunc(h.settings.HandleGetGitIdentity)))
 	mux.Handle("PUT /api/settings/git-identity", h.authMiddleware.RequireAuth(http.HandlerFunc(h.settings.HandleUpdateGitIdentity)))
 	mux.Handle("GET /api/settings/ssh-key", h.authMiddleware.RequireAuth(http.HandlerFunc(h.settings.HandleGetSSHKey)))
+	mux.Handle("GET /api/settings/forges", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleListAccounts)))
+	mux.Handle("PUT /api/settings/forges/{host}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleConnect)))
+	mux.Handle("POST /api/settings/forges/{host}/check", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleCheck)))
+	mux.Handle("DELETE /api/settings/forges/{host}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleDisconnect)))
 	mux.Handle("POST /api/settings/ssh-key/generate", h.authMiddleware.RequireAuth(http.HandlerFunc(h.settings.HandleGenerateSSHKey)))
 
 	// Admin API routes
@@ -624,6 +638,7 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("GET /api/projects/{id}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleGet)))
 	mux.Handle("PUT /api/projects/{id}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleUpdate)))
 	mux.Handle("DELETE /api/projects/{id}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleDelete)))
+	mux.Handle("GET /api/projects/{id}/forge", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleProjectRepo)))
 	mux.Handle("GET /api/projects/{id}/branches", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleBranches)))
 	mux.Handle("PUT /api/projects/{id}/branches", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleSetBranches)))
 	mux.Handle("DELETE /api/projects/{id}/branches/{branch...}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleDeleteBranch)))
@@ -794,7 +809,7 @@ func validateDomains(cfg Config) error {
 // seal secrets with a key that is lost when it stops.
 func newCipher(key string) (*encrypt.Cipher, error) {
 	if key == "" {
-		return nil, fmt.Errorf("an encryption key is required: set --encryption-key or DEVPAD_ENCRYPTION_KEY to a key made once with 'openssl rand -hex 32' and keep it, since SSH and AI provider keys sealed with it cannot be read with any other")
+		return nil, fmt.Errorf("an encryption key is required: set --encryption-key or DEVPAD_ENCRYPTION_KEY to a key made once with 'openssl rand -hex 32' and keep it, since SSH keys, AI provider keys and forge tokens sealed with it cannot be read with any other")
 	}
 	cipher, err := encrypt.NewCipher(key)
 	if err != nil {
