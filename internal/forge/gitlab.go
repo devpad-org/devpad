@@ -71,23 +71,7 @@ func (g *gitLab) Repo(ctx context.Context, token, path string) (Repo, error) {
 	if !validPath(path) {
 		return Repo{}, ErrRepoNotFound
 	}
-	var project struct {
-		ID                int64  `json:"id"`
-		PathWithNamespace string `json:"path_with_namespace"`
-		DefaultBranch     string `json:"default_branch"`
-		Visibility        string `json:"visibility"`
-		ForkedFrom        *struct {
-			PathWithNamespace string `json:"path_with_namespace"`
-		} `json:"forked_from_project"`
-		Permissions struct {
-			ProjectAccess *struct {
-				AccessLevel int `json:"access_level"`
-			} `json:"project_access"`
-			GroupAccess *struct {
-				AccessLevel int `json:"access_level"`
-			} `json:"group_access"`
-		} `json:"permissions"`
-	}
+	var project gitLabProject
 	// A project is read by its whole path as one escaped segment.
 	_, err := g.c.get(ctx, token, "/projects/"+url.PathEscape(path), &project)
 	if errors.Is(err, errNotFound) {
@@ -97,18 +81,7 @@ func (g *gitLab) Repo(ctx context.Context, token, path string) (Repo, error) {
 		return Repo{}, err
 	}
 
-	out := Repo{
-		Path:          path,
-		DefaultBranch: cleanText(project.DefaultBranch, 255),
-		Visibility:    visibility(project.Visibility, true),
-		Fork:          project.ForkedFrom != nil,
-	}
-	if validPath(project.PathWithNamespace) {
-		out.Path = project.PathWithNamespace
-	}
-	if project.ForkedFrom != nil && validPath(project.ForkedFrom.PathWithNamespace) {
-		out.Parent = project.ForkedFrom.PathWithNamespace
-	}
+	out := project.repo(path)
 
 	level := 0
 	if a := project.Permissions.ProjectAccess; a != nil {
@@ -144,6 +117,43 @@ func (g *gitLab) Repo(ctx context.Context, token, path string) (Repo, error) {
 		out.Access = AccessNone
 	}
 	return out, nil
+}
+
+// gitLabProject is a project as GitLab's API gives it.
+type gitLabProject struct {
+	ID                int64  `json:"id"`
+	PathWithNamespace string `json:"path_with_namespace"`
+	DefaultBranch     string `json:"default_branch"`
+	Visibility        string `json:"visibility"`
+	ForkedFrom        *struct {
+		PathWithNamespace string `json:"path_with_namespace"`
+	} `json:"forked_from_project"`
+	Permissions struct {
+		ProjectAccess *struct {
+			AccessLevel int `json:"access_level"`
+		} `json:"project_access"`
+		GroupAccess *struct {
+			AccessLevel int `json:"access_level"`
+		} `json:"group_access"`
+	} `json:"permissions"`
+}
+
+// repo reads the answer about the project devpad asked for at path, all
+// but the user's access to it, which takes more than this answer says.
+func (p *gitLabProject) repo(path string) Repo {
+	out := Repo{
+		Path:          path,
+		DefaultBranch: cleanText(p.DefaultBranch, 255),
+		Visibility:    visibility(p.Visibility, true),
+		Fork:          p.ForkedFrom != nil,
+	}
+	if validPath(p.PathWithNamespace) {
+		out.Path = p.PathWithNamespace
+	}
+	if p.ForkedFrom != nil && validPath(p.ForkedFrom.PathWithNamespace) {
+		out.Parent = p.ForkedFrom.PathWithNamespace
+	}
+	return out
 }
 
 // effectiveAccess reads the access level that applies to the token's user in

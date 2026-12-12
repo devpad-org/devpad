@@ -149,6 +149,47 @@ type IssuePage struct {
 	Next int
 }
 
+// PullRequestSpec is a pull request (a merge request, on GitLab) to open on
+// a repository.
+type PullRequestSpec struct {
+	// HeadRepo is the path of the repository its branch is on: a fork of
+	// the repository, or the repository itself.
+	HeadRepo string
+	// Branch is the branch on HeadRepo it proposes.
+	Branch string
+	// Base is the repository's branch it goes into.
+	Base  string
+	Title string
+	Body  string
+	Draft bool
+	// MaintainerEdits lets the repository's maintainers push to the branch
+	// on the fork, as GitHub's "Allow edits by maintainers" and GitLab's
+	// "Allow commits from members who can merge" do.
+	MaintainerEdits bool
+}
+
+// PullRequest is a pull request a forge opened.
+type PullRequest struct {
+	Number int64
+	Draft  bool
+}
+
+// PullRequestExistsError is the forge refusing a pull request because one is
+// open from its branch already. Number is that one's, 0 where devpad
+// couldn't find it. It matches ErrPullRequestExists.
+type PullRequestExistsError struct {
+	Number int64
+}
+
+func (e *PullRequestExistsError) Error() string {
+	if e.Number == 0 {
+		return ErrPullRequestExists.Error()
+	}
+	return fmt.Sprintf("%s: #%d", ErrPullRequestExists, e.Number)
+}
+
+func (e *PullRequestExistsError) Is(target error) bool { return target == ErrPullRequestExists }
+
 // Forge is one forge host's API, called with a user's token.
 type Forge interface {
 	Host() Host
@@ -170,6 +211,18 @@ type Forge interface {
 	// with ErrIssueNotFound where the repository has no such issue that the
 	// token can see, or the number is a pull request's.
 	Issue(ctx context.Context, token, path string, number int64, etag string) (Issue, string, error)
+	// CreateFork forks a repository into the token's own account and
+	// returns the fork as the forge has it so far: the forge goes on making
+	// it after it answers, so the fork may take a while to have the
+	// repository's commits. Where the account has a fork of it already, it
+	// returns that one. It fails with ErrRepoNotFound as Repo does.
+	CreateFork(ctx context.Context, token, path string) (Repo, error)
+	// OpenPullRequest opens a pull request on the repository at path. It
+	// fails with a *PullRequestExistsError where one is open from the
+	// branch already, with ErrRepoNotFound as Repo does, and with an
+	// *APIError where the forge refuses it, as for a base branch it doesn't
+	// have or a branch with nothing the base lacks.
+	OpenPullRequest(ctx context.Context, token, path string, spec PullRequestSpec) (PullRequest, error)
 }
 
 // New returns the API client for a host.
@@ -218,6 +271,22 @@ var (
 	ErrIssuesDisabled = errors.New("the repository has issues turned off")
 	// ErrInvalidQuery is a search or label devpad won't send.
 	ErrInvalidQuery = errors.New("invalid issue search")
+	// ErrPullRequestExists is a pull request open from a branch already.
+	ErrPullRequestExists = errors.New("a pull request is open from this branch already")
+	// ErrInvalidFork is a repository that can't be the project's fork: no
+	// fork of the upstream, one the user can't push to, or a path devpad
+	// can't read.
+	ErrInvalidFork = errors.New("invalid fork")
+	// ErrUpstreamChanged is the project's upstream moving while devpad
+	// checked its fork.
+	ErrUpstreamChanged = errors.New("the project's upstream changed meanwhile; try again")
+	// ErrForkChanged is the project's fork changing while devpad opened a
+	// pull request from it.
+	ErrForkChanged = errors.New("the project's fork changed meanwhile; try again")
+	// ErrInvalidPullRequest is a pull request devpad won't send: no title,
+	// or a title or description too long or with characters a forge
+	// doesn't take.
+	ErrInvalidPullRequest = errors.New("invalid pull request")
 )
 
 // RateLimitError is the forge refusing calls until Until. It matches

@@ -3,14 +3,28 @@ import DocLink from '@/components/DocLink.vue'
 import { computed } from 'vue'
 import MrIcon from '@/components/project/MrIcon.vue'
 import { fullTime, timeAgo } from '@/utils/time'
+import MrPullRequestPopover from './MrPullRequestPopover.vue'
 import MrSendBackPopover from './MrSendBackPopover.vue'
 import { useMergeRequest } from './useMergeRequest'
 
-// The modal's header: the merge request's title, state and branches, with
-// the actions that move it along: review again, send back to the task's agent.
+// The modal's header: the merge request's title, state and branches, and
+// the pull request it became, with the actions that move it along: review
+// again, send back to the task's agent, open a pull request upstream.
 const emit = defineEmits<{ close: [] }>()
 
-const { mr, isOpen, busy, statusIcon, pendingAgentReview, latestAgentReview, rereviewModel, canSendBack, taskWorking, rereview } = useMergeRequest()
+const {
+  mr,
+  isOpen,
+  busy,
+  statusIcon,
+  pendingAgentReview,
+  latestAgentReview,
+  rereviewModel,
+  canSendBack,
+  canOpenPullRequest,
+  taskWorking,
+  rereview,
+} = useMergeRequest()
 
 // The task's agent is about to change the branch, so a review now would be
 // of a commit on its way out.
@@ -48,9 +62,21 @@ const rereviewHint = computed(() => {
           <MrIcon name="clock" :size="12" />
           opened {{ timeAgo(mr.createdAt) }}
         </span>
+        <a
+          v-if="mr.pullRequest"
+          class="summary-item pr-link"
+          :href="mr.pullRequest.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          :title="`Opened ${fullTime(mr.pullRequest.openedAt)} from ${mr.pullRequest.headRepo}`"
+        >
+          <MrIcon name="external" :size="12" />
+          {{ mr.pullRequest.draft ? 'Draft pull request' : 'Pull request' }} #{{ mr.pullRequest.number }} on
+          <span class="mono">{{ mr.pullRequest.repo }}</span>
+        </a>
       </div>
     </div>
-    <div v-if="isOpen && (latestAgentReview || canSendBack)" class="header-actions">
+    <div v-if="isOpen && (latestAgentReview || canSendBack || canOpenPullRequest)" class="header-actions">
       <button
         v-if="latestAgentReview"
         class="btn btn-secondary btn-sm"
@@ -63,6 +89,7 @@ const rereviewHint = computed(() => {
         Re-review
       </button>
       <MrSendBackPopover v-if="canSendBack" />
+      <MrPullRequestPopover v-if="canOpenPullRequest" />
     </div>
     <button class="modal-close" aria-label="Close" title="Close (Esc)" @click="emit('close')">
       <MrIcon name="close" :size="16" />
@@ -96,7 +123,20 @@ const rereviewHint = computed(() => {
 }
 
 .summary-item .mr-icon {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
+}
+
+.pr-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.pr-link:hover {
+  text-decoration: underline;
+}
+
+.pr-link .mr-icon {
+  color: inherit;
 }
 
 .state-pill {
@@ -112,9 +152,9 @@ const rereviewHint = computed(() => {
 }
 
 .state-open {
-  color: var(--accent-blue);
-  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent-blue) 30%, transparent);
+  color: var(--hue-blue);
+  background: color-mix(in srgb, var(--hue-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--hue-blue) 30%, transparent);
 }
 
 .state-merged {
@@ -126,7 +166,7 @@ const rereviewHint = computed(() => {
 .state-closed {
   color: var(--text-secondary);
   background: var(--bg-neutral);
-  border-color: var(--border-default);
+  border-color: var(--border-subtle);
 }
 
 .branch-chip {
@@ -137,7 +177,7 @@ const rereviewHint = computed(() => {
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
   background: var(--bg-raised);
-  border: 0.5px solid var(--border-default);
+  border: 0.5px solid var(--border-subtle);
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
@@ -147,11 +187,11 @@ const rereviewHint = computed(() => {
 }
 
 .branch-chip .mr-icon {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .muted {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .header-actions {

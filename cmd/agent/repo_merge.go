@@ -683,6 +683,99 @@ func handleRepoPush(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, repoBranchResult{Branch: branch, SHA: sha})
 }
 
+// handleRepoPushBranch pushes one branch of the canonical repo, at the
+// commit devpad names, so a pull request can be opened from it: to the URL
+// devpad gives, the project's fork, or to origin, the upstream, where it
+// gives none. The branch must still be at that commit. It never forces, so
+// a branch that has commits there it lacks is refused with 409.
+func handleRepoPushBranch(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxGitRequestBody)
+	var req struct {
+		Branch string `json:"branch"`
+		SHA    string `json:"sha"`
+		URL    string `json:"url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if !isFullHash(req.SHA) {
+		writeErr(w, http.StatusBadRequest, "sha must be the full commit hash the branch is pushed at")
+		return
+	}
+	if req.URL != "" && !pushURLAllowed(req.URL) {
+		writeErr(w, http.StatusBadRequest, "url must be an SSH URL")
+		return
+	}
+	// Under devpad's agent client timeout, so devpad hears why a slow push
+	// failed.
+	ctx, cancel := context.WithTimeout(r.Context(), upstreamFetchTimeout)
+	defer cancel()
+
+	sha, err := resolveBranch(ctx, req.Branch, "branch")
+	if err != nil {
+		writeRevError(w, err)
+		return
+	}
+	if sha != req.SHA {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("%s has moved since devpad looked at it; look at its new commits and try again", req.Branch))
+		return
+	}
+	remote, where := req.URL, "the fork"
+	if remote == "" {
+		// As a push of a protected branch does, this waits for a fetch, so
+		// origin and the record of the upstream's branches hold still.
+		select {
+		case upstreamBusy <- struct{}{}:
+			defer func() { <-upstreamBusy }()
+		case <-ctx.Done():
+			writeErr(w, http.StatusServiceUnavailable, "a fetch from the upstream is still running")
+			return
+		}
+		if !checkUpstream(ctx, w, r) {
+			return
+		}
+		remote, where = "origin", "the upstream"
+	}
+	ref := "refs/heads/" + req.Branch
+	if out, err := gitOutput(ctx, "push", "--porcelain", remote, sha+":"+ref); err != nil {
+		msg := strings.TrimSpace(out)
+		switch {
+		case pushRejected(out, ref):
+			writeErr(w, http.StatusConflict, fmt.Sprintf("%s on %s has commits devpad's %s lacks, so devpad won't push over them", req.Branch, where, req.Branch))
+		case isSSHHostKeyVerificationFailure(msg):
+			writeErr(w, http.StatusBadGateway, fmt.Sprintf("pushing to %s: its SSH host key is not one devpad trusts: %s", where, msg))
+		default:
+			writeErr(w, http.StatusBadGateway, fmt.Sprintf("pushing to %s: %s", where, msg))
+		}
+		return
+	}
+	if req.URL == "" {
+		// The upstream now has the branch at sha, as the next fetch will
+		// say; recording it now keeps the record in step meanwhile.
+		if out, err := gitOutput(ctx, "update-ref", upstreamRefPrefix+req.Branch, sha); err != nil {
+			log.Printf("recording the upstream's %s after pushing: %s", req.Branch, strings.TrimSpace(out))
+		}
+	}
+	writeJSON(w, http.StatusOK, repoBranchResult{Branch: req.Branch, SHA: sha})
+}
+
+// pushURLAllowed is validPushURL, but where a test pushes to a local repo.
+var pushURLAllowed = validPushURL
+
+// validPushURL reports whether u is an SSH URL git can push to and read no
+// option or other transport from: ssh://... or the scp-like user@host:path.
+func validPushURL(u string) bool {
+	if strings.HasPrefix(u, "-") || strings.Contains(u, "::") || strings.ContainsFunc(u, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return false
+	}
+	if strings.HasPrefix(u, "ssh://") {
+		return len(u) > len("ssh://")
+	}
+	at, colon := strings.Index(u, "@"), strings.Index(u, ":")
+	return at > 0 && colon > at+1 && colon < len(u)-1 && !strings.Contains(u[:colon], "/")
+}
+
 // pushRejected reports whether git push --porcelain output says git refused
 // to update ref because the upstream has commits it lacks, as opposed to the
 // upstream refusing it or the push failing. Porcelain status lines are

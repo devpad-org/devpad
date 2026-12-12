@@ -64,6 +64,15 @@ type Service interface {
 	DeletePipelineRef(ctx context.Context, userID, projectID int64, pipelineID string) error
 	Merge(ctx context.Context, userID, projectID int64, in MergeInput) (*agent.RepoMergeResult, error)
 	Push(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
+	// PushBranch pushes a branch that isn't protected, at the commit it
+	// must be at, to the project's fork, or to its upstream where in.Fork
+	// is empty, for a pull request. It never forces.
+	PushBranch(ctx context.Context, userID, projectID int64, in PushBranchInput) (*agent.RepoBranch, error)
+	// SetFork records fork, which the forge service has checked is a fork
+	// of upstream the user can push to, as the project's fork, or none when
+	// it's empty. It fails with ErrUpstreamChanged where the project's
+	// upstream is no longer upstream.
+	SetFork(ctx context.Context, userID, projectID int64, upstream, fork string) (*Project, error)
 	Workspace(ctx context.Context, userID, projectID int64) (*workspace.Workspace, error)
 	OpenWorkspace(ctx context.Context, userID, projectID int64) (ws *workspace.Workspace, created bool, err error)
 	CheckoutWorkspaceBranch(ctx context.Context, userID, projectID int64, id, branch string, wait time.Duration) (*agent.GitJob, error)

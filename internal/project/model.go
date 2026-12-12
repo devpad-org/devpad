@@ -50,6 +50,9 @@ var (
 	ErrNoWorkspace      = errors.New("project has no workspace yet")
 	ErrInvalidInput     = errors.New("invalid input")
 	ErrNoUpstream       = errors.New("the project has no upstream")
+	// ErrUpstreamChanged refuses setting a fork checked against an upstream
+	// the project no longer has.
+	ErrUpstreamChanged = errors.New("the project's upstream changed meanwhile; try again")
 	// ErrDeleteProtected refuses deleting a protected branch; it must be
 	// unprotected first, and the default branch replaced.
 	ErrDeleteProtected = errors.New("protected branches cannot be deleted; unprotect it first")
@@ -87,7 +90,13 @@ type Project struct {
 	// UpstreamVersion counts the changes to UpstreamURL since the project
 	// was made.
 	UpstreamVersion int64
-	SetupScript     string
+	// ForkPath is the path of the user's fork of the upstream on the
+	// upstream's forge host, such as me/widget, which pull requests push
+	// their branches to; empty for none, where they push to the upstream
+	// itself. The forge service checks it before it is set, and changing
+	// the upstream to another repository forgets it.
+	ForkPath    string
+	SetupScript string
 	// Environment is the body of a Dockerfile devpad builds on its own
 	// workspace image; EnvironmentImage is the last image that built from it,
 	// empty when none has.

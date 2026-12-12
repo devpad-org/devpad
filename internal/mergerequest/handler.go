@@ -99,6 +99,67 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"mergeRequest": body})
 }
 
+// HandlePullRequestDraft says where a pull request from a merge request
+// goes, whether one can open, and the title and description it starts from.
+func (h *Handler) HandlePullRequestDraft(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	d, err := h.service.PullRequestDraft(r.Context(), user.ID, projectID, mrID)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	t := d.Target
+	var issue any
+	if d.Issue != 0 {
+		issue = d.Issue
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"draft": map[string]any{
+		"title": d.Title,
+		"body":  d.Body,
+		// The upstream's issue the description says the pull request fixes.
+		"issue": issue,
+		"target": map[string]any{
+			"ready":       t.Ready,
+			"problem":     t.Problem,
+			"host":        t.Host,
+			"label":       t.Label,
+			"repo":        t.Repo,
+			"repoUrl":     t.RepoURL,
+			"headRepo":    t.HeadRepo,
+			"headRepoUrl": t.HeadRepoURL,
+			"viaFork":     t.ViaFork,
+			"login":       t.Login,
+		},
+	}})
+}
+
+// HandleOpenPullRequest pushes a merge request's branch and opens a pull
+// request from it on the project's upstream.
+func (h *Handler) HandleOpenPullRequest(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Title   string `json:"title"`
+		Body    string `json:"body"`
+		Draft   bool   `json:"draft"`
+		HeadSHA string `json:"headSha"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	pr, err := h.service.OpenPullRequest(r.Context(), user.ID, projectID, mrID, OpenPullRequestInput(req))
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"pullRequest": pullRequestResponse(pr)})
+}
+
 // HandleDiff lists the files a merge request changes, and those of them
 // devpad marks for a closer look (lookClosely). File contents come from the
 // project file endpoint at the returned mergeBase and headSha.
@@ -405,6 +466,8 @@ func handleServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "access denied")
 	case errors.Is(err, ErrInvalidInput), errors.Is(err, project.ErrInvalidInput), errors.Is(err, task.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrPullRequestRefused):
+		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrInvalidState), errors.Is(err, task.ErrInvalidState),
 		errors.Is(err, project.ErrNotReady), errors.Is(err, project.ErrSandboxLimit),
 		errors.Is(err, project.ErrBranchInUse), errors.Is(err, project.ErrBranchPublishing), errors.Is(err, project.ErrDeleting):
@@ -444,6 +507,27 @@ func mergeRequestResponse(mr *MergeRequest) map[string]any {
 		// The files of its change devpad marks for a closer look, null
 		// while it hasn't worked them out for the head.
 		"lookClosely": mr.LookClosely,
+		// The pull request it became on the project's upstream, null for
+		// none.
+		"pullRequest": pullRequestResponse(mr.PullRequest),
+	}
+}
+
+func pullRequestResponse(pr *PullRequest) map[string]any {
+	if pr == nil {
+		return nil
+	}
+	return map[string]any{
+		"host":       pr.Host,
+		"repo":       pr.Repo,
+		"number":     pr.Number,
+		"url":        pr.URL,
+		"headRepo":   pr.HeadRepo,
+		"headBranch": pr.HeadBranch,
+		"headSha":    pr.HeadSHA,
+		"baseBranch": pr.BaseBranch,
+		"draft":      pr.Draft,
+		"openedAt":   pr.OpenedAt,
 	}
 }
 

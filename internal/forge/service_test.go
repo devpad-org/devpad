@@ -19,12 +19,31 @@ import (
 // fakeProjects has each project's upstream, all of them user 1's.
 type fakeProjects map[int64]string
 
-func (p fakeProjects) Upstream(_ context.Context, userID, projectID int64) (string, error) {
-	upstream, ok := p[projectID]
+// testProjects are the projects of fakeProjects, with the forks set on
+// them.
+type testProjects struct {
+	upstreams fakeProjects
+	forks     map[int64]string
+}
+
+func (p *testProjects) Remotes(_ context.Context, userID, projectID int64) (Remotes, error) {
+	upstream, ok := p.upstreams[projectID]
 	if !ok || userID != 1 {
-		return "", ErrProjectNotFound
+		return Remotes{}, ErrProjectNotFound
 	}
-	return upstream, nil
+	return Remotes{Upstream: upstream, Fork: p.forks[projectID]}, nil
+}
+
+func (p *testProjects) SetFork(_ context.Context, userID, projectID int64, upstream, fork string) error {
+	current, ok := p.upstreams[projectID]
+	if !ok || userID != 1 {
+		return ErrProjectNotFound
+	}
+	if current != upstream {
+		return ErrUpstreamChanged
+	}
+	p.forks[projectID] = fork
+	return nil
 }
 
 // fakeTasks has the issue each task was made from, all of them user 1's
@@ -40,12 +59,13 @@ func (f fakeTasks) IssueOf(_ context.Context, userID, projectID, taskID int64) (
 }
 
 type testEnv struct {
-	svc    *service
-	db     *database.DB
-	github *fakeForge
-	gitlab *fakeForge
-	tasks  fakeTasks
-	now    time.Time
+	svc      *service
+	projects *testProjects
+	db       *database.DB
+	github   *fakeForge
+	gitlab   *fakeForge
+	tasks    fakeTasks
+	now      time.Time
 }
 
 func newTestEnv(t *testing.T, projects fakeProjects) *testEnv {
@@ -70,13 +90,20 @@ func newTestEnv(t *testing.T, projects fakeProjects) *testEnv {
 		t.Fatal(err)
 	}
 
-	env := &testEnv{db: db, github: newFakeForge(t), gitlab: newFakeForge(t), tasks: fakeTasks{}, now: time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)}
+	env := &testEnv{
+		db:       db,
+		projects: &testProjects{upstreams: projects, forks: map[int64]string{}},
+		github:   newFakeForge(t),
+		gitlab:   newFakeForge(t),
+		tasks:    fakeTasks{},
+		now:      time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC),
+	}
 	hosts := []Host{env.github.host(KindGitHub), env.gitlab.host(KindGitLab)}
 	forges := map[string]Forge{}
 	for _, h := range hosts {
 		forges[h.Name] = newForge(t, h)
 	}
-	env.svc = newService(NewRepository(db.Conn()), cipher, projects, env.tasks, hosts, forges)
+	env.svc = newService(NewRepository(db.Conn()), cipher, env.projects, env.tasks, hosts, forges)
 	env.svc.now = func() time.Time { return env.now }
 	return env
 }

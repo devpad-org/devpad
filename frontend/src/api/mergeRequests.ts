@@ -39,6 +39,56 @@ export interface MergeRequest {
   updatedAt: string
   // A review agent is at work on it. Only the list sets it.
   agentReviewing: boolean
+  // The pull request it became on the project's upstream, null for none.
+  pullRequest: PullRequest | null
+}
+
+// The pull request a merge request became on the project's upstream, which
+// you opened from it.
+export interface PullRequest {
+  // The upstream's forge host and path.
+  host: string
+  repo: string
+  number: number
+  // Built by devpad from the forge's own address.
+  url: string
+  // Where devpad pushed its branch: your fork, or the upstream itself; the
+  // branch, and the commit it pushed.
+  headRepo: string
+  headBranch: string
+  headSha: string
+  // The upstream's branch it goes into.
+  baseBranch: string
+  draft: boolean
+  openedAt: string
+}
+
+// Where a pull request from the project goes, and whether one can open.
+export interface PullRequestTarget {
+  ready: boolean
+  // Why one can't open, as a sentence; empty when it can.
+  problem: string
+  host: string
+  // The forge's name.
+  label: string
+  // The upstream's path, as its URL has it, and its page.
+  repo: string
+  repoUrl: string
+  // Where the branch is pushed: your fork, or the upstream itself.
+  headRepo: string
+  headRepoUrl: string
+  viaFork: boolean
+  // Your account on the forge, whose token opens it.
+  login: string
+}
+
+// What opening a pull request from a merge request starts from.
+export interface PullRequestDraft {
+  title: string
+  body: string
+  // The upstream's issue the description says it fixes, from the task.
+  issue: number | null
+  target: PullRequestTarget
 }
 
 // Why devpad marks a file of a change for a closer look: it deletes a test,
@@ -301,6 +351,23 @@ export const mergeRequestApi = {
 
   resolveConflicts(projectId: number, id: number, files: string[]): Promise<void> {
     return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/resolve-conflicts`, { files })
+  },
+
+  // Where a pull request from the merge request goes, whether one can
+  // open, and the title and description it starts from.
+  pullRequestDraft(projectId: number, id: number): Promise<{ draft: PullRequestDraft }> {
+    return apiClient.get(`/api/projects/${projectId}/merge-requests/${id}/pull-request`)
+  },
+
+  // Pushes the branch, at headSha, which must still be the merge request's
+  // head, to your fork or the upstream, and opens a pull request from it on
+  // the upstream.
+  openPullRequest(
+    projectId: number,
+    id: number,
+    input: { title: string; body: string; draft: boolean; headSha: string },
+  ): Promise<{ pullRequest: PullRequest }> {
+    return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/pull-request`, input)
   },
 
   // Starts the task's agent again on the feedback, with an optional note.

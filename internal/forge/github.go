@@ -62,50 +62,41 @@ func gitHubRepoAPI(owner, name string) string {
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
 }
 
-func (g *gitHub) Repo(ctx context.Context, token, path string) (Repo, error) {
-	owner, name, ok := gitHubRepo(path)
-	if !ok {
-		return Repo{}, ErrRepoNotFound
-	}
-	var repo struct {
-		FullName      string `json:"full_name"`
-		DefaultBranch string `json:"default_branch"`
-		Private       bool   `json:"private"`
-		Visibility    string `json:"visibility"`
-		Fork          bool   `json:"fork"`
-		Parent        *struct {
-			FullName string `json:"full_name"`
-		} `json:"parent"`
-		Permissions *struct {
-			Admin    bool `json:"admin"`
-			Maintain bool `json:"maintain"`
-			Push     bool `json:"push"`
-		} `json:"permissions"`
-	}
-	_, err := g.c.get(ctx, token, gitHubRepoAPI(owner, name), &repo)
-	if errors.Is(err, errNotFound) {
-		return Repo{}, ErrRepoNotFound
-	}
-	if err != nil {
-		return Repo{}, err
-	}
+// gitHubRepoAnswer is a repository as GitHub's API gives it.
+type gitHubRepoAnswer struct {
+	FullName      string `json:"full_name"`
+	DefaultBranch string `json:"default_branch"`
+	Private       bool   `json:"private"`
+	Visibility    string `json:"visibility"`
+	Fork          bool   `json:"fork"`
+	Parent        *struct {
+		FullName string `json:"full_name"`
+	} `json:"parent"`
+	Permissions *struct {
+		Admin    bool `json:"admin"`
+		Maintain bool `json:"maintain"`
+		Push     bool `json:"push"`
+	} `json:"permissions"`
+}
 
+// repo reads the answer about the repository devpad asked for at path.
+func (a *gitHubRepoAnswer) repo(path string) Repo {
 	out := Repo{
 		Path:          path,
-		DefaultBranch: cleanText(repo.DefaultBranch, 255),
-		Visibility:    visibility(repo.Visibility, repo.Private),
-		Fork:          repo.Fork,
+		DefaultBranch: cleanText(a.DefaultBranch, 255),
+		Visibility:    visibility(a.Visibility, a.Private),
+		Fork:          a.Fork,
 		Access:        AccessRead,
 	}
 	// GitHub answers with the name as it now is, for a repo since renamed
 	// or written in other case.
-	if validPath(repo.FullName) && strings.Count(repo.FullName, "/") == 1 {
-		out.Path = repo.FullName
+	if validPath(a.FullName) && strings.Count(a.FullName, "/") == 1 {
+		out.Path = a.FullName
 	}
-	if repo.Parent != nil && validPath(repo.Parent.FullName) {
-		out.Parent = repo.Parent.FullName
+	if a.Parent != nil && validPath(a.Parent.FullName) {
+		out.Parent = a.Parent.FullName
 	}
-	if p := repo.Permissions; p != nil {
+	if p := a.Permissions; p != nil {
 		switch {
 		case p.Admin || p.Maintain:
 			out.Access = AccessAdmin
@@ -113,7 +104,23 @@ func (g *gitHub) Repo(ctx context.Context, token, path string) (Repo, error) {
 			out.Access = AccessWrite
 		}
 	}
-	return out, nil
+	return out
+}
+
+func (g *gitHub) Repo(ctx context.Context, token, path string) (Repo, error) {
+	owner, name, ok := gitHubRepo(path)
+	if !ok {
+		return Repo{}, ErrRepoNotFound
+	}
+	var repo gitHubRepoAnswer
+	_, err := g.c.get(ctx, token, gitHubRepoAPI(owner, name), &repo)
+	if errors.Is(err, errNotFound) {
+		return Repo{}, ErrRepoNotFound
+	}
+	if err != nil {
+		return Repo{}, err
+	}
+	return repo.repo(path), nil
 }
 
 // visibility reads a repository's visibility, from the field where the

@@ -2,14 +2,19 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { forgesApi, type ForgeAccess, type ProjectForge } from '@/api/forges'
+import DocLink from '@/components/DocLink.vue'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { useToastStore } from '@/stores/toasts'
 import ProjectCard from './ProjectCard.vue'
 import type { CardStatus } from './card'
 
 // The project's upstream as its forge has it: the repository, whether it is
-// a fork and of what, and what your account may do there. Devpad's server
-// reads it with your token for the forge, from Settings > Forges.
+// a fork and of what, and what your account may do there, with your fork of
+// it, which pull requests push their branches to. Devpad's server reads it
+// with your token for the forge, from Settings > Forges.
 const store = useActiveProjectStore()
+const toasts = useToastStore()
+const TOAST_KEY = 'project-fork'
 
 const forge = ref<ProjectForge | null>(null)
 const loading = ref(false)
@@ -57,6 +62,89 @@ const fixInSettings = computed(() => {
   return s === 'not_connected' || s === 'token_unreadable' || s === 'token_rejected' || s === 'not_found'
 })
 
+// Whether you can push to the upstream itself, so pull requests need no
+// fork.
+const canPushUpstream = computed(() => {
+  const access = forge.value?.repo?.access
+  return access === 'write' || access === 'admin'
+})
+
+// The fork being entered, while the form is open, and why saving it failed.
+const forkEditing = ref(false)
+const forkInput = ref('')
+const forkError = ref('')
+const forkBusy = ref(false)
+
+function editFork() {
+  forkInput.value = forge.value?.fork?.path ?? ''
+  forkError.value = ''
+  forkEditing.value = true
+}
+
+function cancelFork() {
+  forkEditing.value = false
+  forkError.value = ''
+}
+
+// Takes the project's forge repository as an action left it, and the
+// project, which keeps the fork.
+function settle(next: ProjectForge) {
+  seq++
+  loading.value = false
+  error.value = ''
+  forge.value = next
+  void store.refresh()
+}
+
+async function saveFork() {
+  const id = store.projectId
+  if (id === null || forkBusy.value) return
+  forkBusy.value = true
+  forkError.value = ''
+  try {
+    const res = await forgesApi.setFork(id, forkInput.value.trim())
+    settle(res.forge)
+    forkEditing.value = false
+  } catch (e) {
+    forkError.value = e instanceof Error && e.message ? e.message : 'Failed to set the fork'
+  } finally {
+    forkBusy.value = false
+  }
+}
+
+async function removeFork() {
+  const id = store.projectId
+  const path = forge.value?.fork?.path
+  if (id === null || forkBusy.value || !path) return
+  forkBusy.value = true
+  try {
+    const res = await forgesApi.setFork(id, '')
+    settle(res.forge)
+    toasts.show({ tone: 'success', text: `The project no longer uses ${path} for pull requests`, key: TOAST_KEY })
+  } catch (e) {
+    toasts.show({ tone: 'error', text: e instanceof Error && e.message ? e.message : 'Failed to remove the fork', key: TOAST_KEY })
+  } finally {
+    forkBusy.value = false
+  }
+}
+
+async function createFork() {
+  const id = store.projectId
+  if (id === null || forkBusy.value) return
+  forkBusy.value = true
+  try {
+    const res = await forgesApi.createFork(id)
+    settle(res.forge)
+    forkEditing.value = false
+    const path = res.forge.fork?.path
+    toasts.show({ tone: 'success', text: path ? `Pull requests now push to your fork ${path}` : 'Forked the upstream', key: TOAST_KEY })
+  } catch (e) {
+    toasts.show({ tone: 'error', text: e instanceof Error && e.message ? e.message : 'Failed to fork the upstream', key: TOAST_KEY })
+  } finally {
+    forkBusy.value = false
+  }
+}
+
 async function load() {
   const id = store.projectId
   if (id === null || !store.project?.upstreamUrl) {
@@ -86,6 +174,7 @@ watch(
   [() => store.projectId, () => store.project?.upstreamUrl],
   () => {
     forge.value = null
+    forkEditing.value = false
     void load()
   },
 )
@@ -128,6 +217,50 @@ onMounted(() => void load())
         </template>
       </p>
       <p class="card-note">Read with your {{ forgeName }} account <span class="mono">{{ forge.login }}</span>.</p>
+
+      <div class="forge-fork">
+        <div class="fork-head">
+          <span class="card-label">Fork</span>
+          <DocLink topic="projectFork" label="Your fork" />
+        </div>
+        <form v-if="forkEditing" class="fork-form" @submit.prevent="saveFork">
+          <input
+            v-model="forkInput"
+            class="form-input form-mono"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Your fork"
+            :placeholder="`${forge.login || 'you'}/${forge.repo.path.split('/').pop()}`"
+            :disabled="forkBusy"
+          />
+          <button type="submit" class="btn btn-primary btn-sm" :disabled="forkBusy || !forkInput.trim()">{{ forkBusy ? 'Checking…' : 'Save' }}</button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="forkBusy" @click="cancelFork">Cancel</button>
+          <p class="form-hint fork-hint">Its path or URL on {{ forgeName }}. Devpad checks it's a fork of {{ forge.repo.path }} you can push to.</p>
+          <p v-if="forkError" class="form-error fork-hint">{{ forkError }}</p>
+        </form>
+        <template v-else-if="forge.fork">
+          <p class="card-lead">
+            Pull requests push their branches to
+            <a class="mono forge-link" :href="forge.fork.url" target="_blank" rel="noopener noreferrer">{{ forge.fork.path }}</a>.
+          </p>
+          <p v-if="forge.fork.problem" class="card-note card-warn">Devpad can't push there: {{ forge.fork.problem }}.</p>
+          <div class="fork-actions">
+            <button class="btn btn-secondary btn-sm" :disabled="forkBusy" @click="editFork">Change</button>
+            <button class="btn btn-secondary btn-sm" :disabled="forkBusy" @click="removeFork">Remove</button>
+          </div>
+        </template>
+        <template v-else>
+          <p v-if="canPushUpstream" class="card-lead">None. Pull requests push their branches to the upstream itself, which you can push to.</p>
+          <p v-else class="card-lead">You can't push to the upstream, so pull requests need your fork of it.</p>
+          <div class="fork-actions">
+            <button class="btn btn-sm" :class="canPushUpstream ? 'btn-secondary' : 'btn-primary'" :disabled="forkBusy" @click="createFork">
+              {{ forkBusy ? 'Forking…' : 'Create fork' }}
+            </button>
+            <button class="btn btn-secondary btn-sm" :disabled="forkBusy" @click="editFork">Use a fork you have</button>
+          </div>
+        </template>
+      </div>
     </template>
 
     <template v-else-if="forge">
@@ -193,6 +326,44 @@ onMounted(() => void load())
 .forge-repo .forge-link {
   font-size: var(--font-size-sm);
   font-weight: 500;
+}
+
+.forge-fork {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 0.5px solid var(--border-hairline);
+}
+
+.fork-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.fork-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.fork-form .form-input {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.fork-hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.fork-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .forge-tag {

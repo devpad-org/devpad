@@ -1,12 +1,14 @@
 package forge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -78,7 +80,27 @@ func (c *apiClient) get(ctx context.Context, token, path string, out any) (http.
 // etag, when etag isn't empty: it returns errNotModified, with the answer's
 // headers, when the forge says that one is current.
 func (c *apiClient) getIfChanged(ctx context.Context, token, path, etag string, out any) (http.Header, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.host.APIBase+path, nil)
+	return c.do(ctx, http.MethodGet, token, path, etag, nil, out)
+}
+
+// post calls POST path on the API with body as JSON, and decodes a 200,
+// 201 or 202's JSON body into out. It fails as get does: an answer refusing
+// what was asked, such as a 409 or 422, is an *APIError with the forge's
+// message.
+func (c *apiClient) post(ctx context.Context, token, path string, body, out any) (http.Header, error) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encoding request to %s: %w", c.host.Name, err)
+	}
+	return c.do(ctx, http.MethodPost, token, path, "", payload, out)
+}
+
+func (c *apiClient) do(ctx context.Context, method, token, path, etag string, payload []byte, out any) (http.Header, error) {
+	var reqBody io.Reader
+	if payload != nil {
+		reqBody = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.host.APIBase+path, reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("building request to %s: %w", c.host.Name, err)
 	}
@@ -88,6 +110,9 @@ func (c *apiClient) getIfChanged(ctx context.Context, token, path, etag string, 
 	if c.host.Kind == KindGitHub {
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
@@ -106,10 +131,16 @@ func (c *apiClient) getIfChanged(ctx context.Context, token, path, etag string, 
 		return nil, fmt.Errorf("%s's answer is larger than devpad reads", c.host.Name)
 	}
 
+	ok := resp.StatusCode == http.StatusOK
+	if method != http.MethodGet {
+		// A forge answers a write with what it made (201), or what it has
+		// begun making (202), as GitHub does a fork.
+		ok = ok || resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusAccepted
+	}
 	switch {
 	case resp.StatusCode == http.StatusNotModified && etag != "":
 		return resp.Header, errNotModified
-	case resp.StatusCode == http.StatusOK:
+	case ok:
 		if err := json.Unmarshal(body, out); err != nil {
 			return nil, fmt.Errorf("reading %s's answer: %w", c.host.Name, err)
 		}
@@ -179,18 +210,72 @@ func remainingIsZero(h http.Header) bool {
 
 // errorMessage reads a forge's error message from an answer's body: GitHub
 // and GitLab put it in "message", GitLab's OAuth errors in
-// "error_description" or "error".
+// "error_description" or "error". GitLab's "message" can be a list of
+// sentences, or each field's list of them, and GitHub details a refused
+// write in "errors", each with its own message or the field it refuses and
+// why, which follow the first.
 func errorMessage(body []byte) string {
 	var answer map[string]any
 	if json.Unmarshal(body, &answer) != nil {
 		return ""
 	}
+	var parts []string
 	for _, field := range []string{"error_description", "message", "error"} {
-		if s, ok := answer[field].(string); ok && s != "" {
-			return cleanText(s, maxMessageRunes)
+		if parts = messageParts(answer[field], ""); len(parts) > 0 {
+			break
 		}
 	}
-	return ""
+	if details, ok := answer["errors"].([]any); ok {
+		for _, d := range details {
+			m, ok := d.(map[string]any)
+			if !ok {
+				continue
+			}
+			// An entry without a message names the field it refuses and
+			// why, as {"field":"base","code":"invalid"} for a pull request
+			// into a branch the repository doesn't have.
+			if said := messageParts(m["message"], ""); len(said) > 0 {
+				parts = append(parts, said...)
+			} else if field, code := m["field"], m["code"]; field != nil && code != nil {
+				parts = append(parts, messageParts(code, fmt.Sprint(field))...)
+			}
+		}
+	}
+	return cleanText(strings.Join(parts, ": "), maxMessageRunes)
+}
+
+// messageParts reads the sentences of one field of a forge's error: a
+// string, a list of them, or, as GitLab says what is wrong with each field
+// it was sent, an object of them, each led by its field's name.
+func messageParts(v any, field string) []string {
+	lead := ""
+	if field != "" {
+		lead = field + " "
+	}
+	switch v := v.(type) {
+	case string:
+		if v != "" {
+			return []string{lead + v}
+		}
+	case []any:
+		var parts []string
+		for _, item := range v {
+			parts = append(parts, messageParts(item, field)...)
+		}
+		return parts
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var parts []string
+		for _, k := range keys {
+			parts = append(parts, messageParts(v[k], k)...)
+		}
+		return parts
+	}
+	return nil
 }
 
 // cleanText makes a forge's text safe to repeat as one line: control and

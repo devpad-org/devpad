@@ -52,9 +52,13 @@ type Repository interface {
 	// SetPipelineConfig records the project's pipeline for commits without
 	// a pipeline file; Update never writes it, for the same reason.
 	SetPipelineConfig(ctx context.Context, projectID int64, config string) error
+	// SetFork records the project's fork, provided its upstream is still
+	// upstreamURL, and reports whether it was.
+	SetFork(ctx context.Context, projectID int64, upstreamURL, fork string) (bool, error)
 	// SetUpstreamURL records a project's upstream and counts the change;
 	// Update never writes it, for the same reason.
-	SetUpstreamURL(ctx context.Context, projectID int64, upstreamURL string) error
+	// it forgets the project's fork unless keepFork.
+	SetUpstreamURL(ctx context.Context, projectID int64, upstreamURL string, keepFork bool) error
 	// ListWithEnvironment lists the projects that have an environment.
 	ListWithEnvironment(ctx context.Context) ([]*Project, error)
 	// ListWithPipelineBranches lists the ready projects that tick a branch
@@ -88,7 +92,7 @@ func NewRepository(db *sql.DB) Repository {
 	return &repository{db: db}
 }
 
-const projectColumns = `id, user_id, name, description, default_branch, protected_branches, auto_merge_branches, pipeline_branches, pipeline_config, upstream_url, upstream_version, setup_script, environment, environment_image, max_sandboxes, auto_review, status, error, repo_container_id, repo_volume_name, repo_network_name, repo_agent_token, created_at, updated_at`
+const projectColumns = `id, user_id, name, description, default_branch, protected_branches, auto_merge_branches, pipeline_branches, pipeline_config, upstream_url, upstream_version, fork_path, setup_script, environment, environment_image, max_sandboxes, auto_review, status, error, repo_container_id, repo_volume_name, repo_network_name, repo_agent_token, created_at, updated_at`
 
 // execer is a database or a transaction.
 type execer interface {
@@ -193,7 +197,7 @@ type rowScanner interface {
 func scanProject(row rowScanner) (*Project, error) {
 	p := &Project{}
 	var protected, autoMerge, pipelines string
-	err := row.Scan(&p.ID, &p.UserID, &p.Name, &p.Description, &p.DefaultBranch, &protected, &autoMerge, &pipelines, &p.PipelineConfig, &p.UpstreamURL, &p.UpstreamVersion, &p.SetupScript, &p.Environment, &p.EnvironmentImage, &p.MaxSandboxes, &p.AutoReview, &p.Status, &p.Error, &p.RepoContainerID, &p.RepoVolumeName, &p.RepoNetworkName, &p.RepoAgentToken, &p.CreatedAt, &p.UpdatedAt)
+	err := row.Scan(&p.ID, &p.UserID, &p.Name, &p.Description, &p.DefaultBranch, &protected, &autoMerge, &pipelines, &p.PipelineConfig, &p.UpstreamURL, &p.UpstreamVersion, &p.ForkPath, &p.SetupScript, &p.Environment, &p.EnvironmentImage, &p.MaxSandboxes, &p.AutoReview, &p.Status, &p.Error, &p.RepoContainerID, &p.RepoVolumeName, &p.RepoNetworkName, &p.RepoAgentToken, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -243,11 +247,25 @@ func (r *repository) SetPipelineConfig(ctx context.Context, projectID int64, con
 	return nil
 }
 
-func (r *repository) SetUpstreamURL(ctx context.Context, projectID int64, upstreamURL string) error {
-	if _, err := r.db.ExecContext(ctx, `UPDATE projects SET upstream_url = ?, upstream_version = upstream_version + 1, updated_at = ? WHERE id = ?`, upstreamURL, time.Now(), projectID); err != nil {
+func (r *repository) SetUpstreamURL(ctx context.Context, projectID int64, upstreamURL string, keepFork bool) error {
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE projects SET upstream_url = ?, upstream_version = upstream_version + 1, fork_path = CASE WHEN ? THEN fork_path ELSE '' END, updated_at = ? WHERE id = ?`,
+		upstreamURL, keepFork, time.Now(), projectID); err != nil {
 		return fmt.Errorf("recording upstream: %w", err)
 	}
 	return nil
+}
+
+func (r *repository) SetFork(ctx context.Context, projectID int64, upstreamURL, fork string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE projects SET fork_path = ?, updated_at = ? WHERE id = ? AND upstream_url = ?`, fork, time.Now(), projectID, upstreamURL)
+	if err != nil {
+		return false, fmt.Errorf("recording fork: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("recording fork: %w", err)
+	}
+	return n == 1, nil
 }
 
 func (r *repository) CreateConverting(ctx context.Context, p *Project, c *Conversion) error {
