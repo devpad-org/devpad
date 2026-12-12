@@ -148,6 +148,14 @@ func (r Reach) Problem() string {
 		return fmt.Sprintf("%s is refusing devpad's calls for its rate limit", name)
 	case RepoUnavailable:
 		return fmt.Sprintf("couldn't reach %s: %s", name, r.Message)
+	case RepoNoPushAccess:
+		return fmt.Sprintf("your %s account %s can't push to %s, so a pull request needs a fork: set it, or create one, on the project's Project page", name, r.Login, r.Path)
+	case RepoForkInvalid:
+		return r.Message + "; change it on the project's Project page"
+	case RepoPullRequestExists:
+		return r.Message
+	case RepoRefused:
+		return fmt.Sprintf("%s refused: %s", name, r.Message)
 	}
 	return ""
 }
@@ -157,7 +165,7 @@ func (s *service) ProjectIssues(ctx context.Context, userID, projectID int64, q 
 	if err != nil {
 		return ProjectIssues{}, err
 	}
-	t, reach, err := s.projectTarget(ctx, userID, projectID)
+	_, t, reach, err := s.projectTarget(ctx, userID, projectID)
 	out := ProjectIssues{Reach: reach, Issues: []IssueInfo{}}
 	if err != nil || t == nil {
 		return out, err
@@ -178,7 +186,7 @@ func (s *service) ProjectIssue(ctx context.Context, userID, projectID, number in
 	if number <= 0 {
 		return ProjectIssue{}, ErrIssueNotFound
 	}
-	t, reach, err := s.projectTarget(ctx, userID, projectID)
+	_, t, reach, err := s.projectTarget(ctx, userID, projectID)
 	out := ProjectIssue{Reach: reach, Number: number}
 	if err != nil || t == nil {
 		return out, err

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
+	"github.com/devpad-org/devpad/internal/forge"
 	"github.com/devpad-org/devpad/internal/workspace"
 )
 
@@ -374,7 +375,9 @@ func (s *service) SetUpstream(ctx context.Context, userID, projectID int64, rawU
 	if !changed {
 		return p, nil
 	}
-	if err := s.repo.SetUpstreamURL(ctx, p.ID, upstream); err != nil {
+	// The fork is a fork of the upstream, so it stays only while the
+	// upstream names the same repository, written another way.
+	if err := s.repo.SetUpstreamURL(ctx, p.ID, upstream, forge.SameRepository(p.UpstreamURL, upstream)); err != nil {
 		// Put the repo back, so it and the project agree. If that fails
 		// too, the repo refuses to use its origin until the upstream is set
 		// again.

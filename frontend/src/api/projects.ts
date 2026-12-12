@@ -21,6 +21,9 @@ export interface Project {
   // have no pipeline file; empty for none.
   pipelineConfig: string
   upstreamUrl: string
+  // The path of your fork of the upstream on its forge host, such as
+  // me/widget, which pull requests push their branches to; empty for none.
+  forkPath: string
   setupScript: string
   // The body of a Dockerfile devpad builds on its workspace image for the
   // project's workspaces; empty for devpad's image as it is.

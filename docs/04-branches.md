@@ -15,7 +15,7 @@ The default branch is always protected, and you can protect others with **Manage
 
 - changes only through a merge request: your workspace can't publish to it, and no agent can own it;
 - is what merge requests target, so features can merge into `develop` and releases from `develop` into `main`;
-- is the only kind of branch devpad pushes [upstream](/docs/projects#upstream), and the only kind a sync fast-forwards;
+- is the only kind of branch devpad pushes [upstream](/docs/projects#upstream) when merging, and the only kind a sync fast-forwards (another branch goes upstream, or to your fork, only for its merge request's [pull request](/docs/forges#pull-requests));
 - can't be deleted.
 
 The **Branches** dialog sets the **Default branch**, which tasks and your workspace start from and merge requests target unless you pick another. Changing it keeps the old default protected. Under **Protected branches** it lists the default and every other protected branch, each with **Unprotect** but the default; **Protect** beside a branch under **Other branches** adds it. A project can protect up to 20 branches besides its default. Each protected branch has two ticks: **Merge automatically** for the branches devpad [merges into automatically](#automatic-merges), and **Run pipelines** for those devpad [runs pipelines on](/docs/pipelines#automatic-runs) by itself, on each new commit and on each merge request into them, whose latest result the Project page shows, and whose merge requests [merge only once their pipeline passes](/docs/pipelines#merge-gate). A branch's row says when a pipeline guards it, and warns when it merges on a review agent's approval alone. Changes take effect when you press **Save**; until then the dialog marks each branch whose protection would change as **unsaved**.
@@ -140,6 +140,8 @@ With an upstream, **Push &lt;target&gt; upstream** (on by default) pushes the ta
 If the branch conflicts with its target, the card lists the conflicting files; on a task's merge request, **Ask the task's agent to resolve them** has the agent merge the target in. Merging a task's merge request marks the task **Merged**.
 
 **Close merge request** closes it without merging. It can't be reopened, and the branch stays.
+
+In a project with an upstream on GitHub or GitLab, **Open pull request** at the top of an open merge request proposes the change to the upstream instead: devpad pushes the branch to your fork, or to the upstream, and opens a pull request there. See [Pull requests](/docs/forges#pull-requests).
 
 ## Automatic merges {#automatic-merges}
 

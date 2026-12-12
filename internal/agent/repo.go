@@ -404,6 +404,36 @@ func (c *Client) RepoPush(ctx context.Context, upstreamURL, branch string) (*Rep
 	return &result, nil
 }
 
+// RepoPushBranchRequest pushes Branch, which must be at SHA, to URL, or to
+// the canonical repo's origin where URL is empty.
+type RepoPushBranchRequest struct {
+	Branch string `json:"branch"`
+	SHA    string `json:"sha"`
+	URL    string `json:"url,omitempty"`
+}
+
+// RepoPushBranch pushes a branch of the canonical repo, at the commit it
+// must be at, to a URL, such as the project's fork, or to upstreamURL, the
+// repo's origin, where in.URL is empty. It never forces: a branch that
+// moved, or that has commits there it lacks, is refused with 409.
+func (c *Client) RepoPushBranch(ctx context.Context, upstreamURL string, in RepoPushBranchRequest) (*RepoBranch, error) {
+	payload, err := json.Marshal(in)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/repo/push-branch", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(UpstreamHeader, upstreamURL)
+	var result RepoBranch
+	if err := c.doRepoJSON(req, "repo push branch", &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // RepoSetHead makes an existing branch the canonical repo's default branch.
 func (c *Client) RepoSetHead(ctx context.Context, branch string) error {
 	u := fmt.Sprintf("%s/api/repo/head?branch=%s", c.baseURL, url.QueryEscape(branch))

@@ -88,6 +88,46 @@ func (h *Handler) HandleProjectRepo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"forge": repo})
 }
 
+// HandleSetProjectFork makes a repository the project's fork, once the
+// forge says it is a fork of the upstream the user can push to, or leaves
+// the project with none for an empty one.
+func (h *Handler) HandleSetProjectFork(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	id, ok := pathID(w, r, "id", "invalid project id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Fork string `json:"fork"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	repo, err := h.service.SetProjectFork(r.Context(), user.ID, id, req.Fork)
+	if err != nil {
+		h.writeServiceError(w, err, "set the project's fork")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"forge": repo})
+}
+
+// HandleCreateProjectFork forks the project's upstream into the user's own
+// account and makes it the project's fork.
+func (h *Handler) HandleCreateProjectFork(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	id, ok := pathID(w, r, "id", "invalid project id")
+	if !ok {
+		return
+	}
+	repo, err := h.service.CreateProjectFork(r.Context(), user.ID, id)
+	if err != nil {
+		h.writeServiceError(w, err, "fork the upstream")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"forge": repo})
+}
+
 // HandleProjectIssues lists the open issues of a project's upstream: a page
 // of them, for a search or a label when given.
 func (h *Handler) HandleProjectIssues(w http.ResponseWriter, r *http.Request) {
@@ -178,8 +218,12 @@ func (h *Handler) writeServiceError(w http.ResponseWriter, err error, doing stri
 		writeError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, ErrNoIssue):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, ErrInvalidQuery):
+	case errors.Is(err, ErrInvalidQuery), errors.Is(err, ErrInvalidFork), errors.Is(err, ErrInvalidPullRequest):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrUpstreamChanged), errors.Is(err, ErrForkChanged):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrRepoNotFound):
+		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrNotConnected):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrNoToken):

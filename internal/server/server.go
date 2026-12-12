@@ -172,6 +172,7 @@ func New(cfg Config) (*Server, error) {
 		Defaults:      aiModule.AgentDefaults,
 		Budgets:       aiModule.BudgetDefaults,
 		Models:        aiModule.CatalogService,
+		PullRequests:  mergeRequestForges{forges: forgeService},
 	})
 	taskService.SetReviewHook(mrService)
 	projectService.AddBranchListener(mrService)
@@ -642,6 +643,8 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("PUT /api/projects/{id}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleUpdate)))
 	mux.Handle("DELETE /api/projects/{id}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleDelete)))
 	mux.Handle("GET /api/projects/{id}/forge", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleProjectRepo)))
+	mux.Handle("PUT /api/projects/{id}/forge/fork", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleSetProjectFork)))
+	mux.Handle("POST /api/projects/{id}/forge/fork", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleCreateProjectFork)))
 	mux.Handle("GET /api/projects/{id}/forge/issues", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleProjectIssues)))
 	mux.Handle("GET /api/projects/{id}/forge/issues/{number}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleProjectIssue)))
 	mux.Handle("GET /api/projects/{id}/branches", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleBranches)))
@@ -719,6 +722,8 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/close", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandleClose)))
 	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/resolve-conflicts", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandleResolveConflicts)))
 	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/send-back", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandleSendBack)))
+	mux.Handle("GET /api/projects/{id}/merge-requests/{mrId}/pull-request", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandlePullRequestDraft)))
+	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/pull-request", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandleOpenPullRequest)))
 
 	// AI API routes
 	mux.Handle("GET /api/ai/models", h.authMiddleware.RequireAuth(http.HandlerFunc(h.ai.HandleListModels)))
