@@ -17,12 +17,24 @@ type Cipher interface {
 	Decrypt(ciphertext string) (string, error)
 }
 
-// Projects reads projects for the forge service.
+// Projects reads projects for the forge service, and keeps their forks.
 type Projects interface {
-	// Upstream returns the upstream URL of a project the user owns, empty
-	// when it has none. It fails with ErrProjectNotFound for a project that
-	// doesn't exist or isn't the user's.
-	Upstream(ctx context.Context, userID, projectID int64) (string, error)
+	// Remotes returns the upstream URL and the fork of a project the user
+	// owns, each empty when it has none. It fails with ErrProjectNotFound
+	// for a project that doesn't exist or isn't the user's.
+	Remotes(ctx context.Context, userID, projectID int64) (Remotes, error)
+	// SetFork records fork, a repository path on the upstream's host that
+	// devpad has checked is a fork of upstream, as the project's fork, or
+	// none when it's empty. It fails with ErrUpstreamChanged where the
+	// project's upstream is no longer upstream.
+	SetFork(ctx context.Context, userID, projectID int64, upstream, fork string) error
+}
+
+// Remotes are a project's upstream URL and the path of its fork, on the
+// upstream's host.
+type Remotes struct {
+	Upstream string
+	Fork     string
 }
 
 // ErrUnavailable is a forge that couldn't be reached or gave an answer
@@ -80,6 +92,17 @@ const (
 	// RepoIssueNotFound is an issue the repository doesn't have, or that
 	// the token can't see.
 	RepoIssueNotFound ProjectRepoStatus = "issue_not_found"
+	// RepoNoPushAccess is a project with no fork whose upstream the user
+	// can't push to, so a pull request has nowhere to push its branch.
+	RepoNoPushAccess ProjectRepoStatus = "no_push_access"
+	// RepoForkInvalid is a project whose fork devpad can't push a pull
+	// request's branch to, which Message says why.
+	RepoForkInvalid ProjectRepoStatus = "fork_invalid"
+	// RepoPullRequestExists is a pull request open from the branch
+	// already.
+	RepoPullRequestExists ProjectRepoStatus = "pull_request_exists"
+	// RepoRefused is the forge refusing a write, which Message says why.
+	RepoRefused ProjectRepoStatus = "refused"
 )
 
 // Reach is how far devpad got reading a repository on its forge, for the
@@ -99,10 +122,13 @@ type Reach struct {
 	Message string     `json:"message,omitempty"`
 }
 
-// ProjectRepo is a project's upstream as its forge has it.
+// ProjectRepo is a project's upstream as its forge has it, and its fork.
 type ProjectRepo struct {
 	Reach
 	Repo *RepoInfo `json:"repo,omitempty"`
+	// Fork is the project's fork, given once devpad has read the upstream,
+	// where the project has one.
+	Fork *ForkInfo `json:"fork,omitempty"`
 }
 
 // RepoInfo is a repository as the browser shows it.
@@ -129,8 +155,29 @@ type Service interface {
 	// Disconnect deletes the user's token for the host.
 	Disconnect(ctx context.Context, userID int64, host string) error
 	// ProjectRepo reads the project's upstream from its forge with the
-	// user's token.
+	// user's token, and its fork where it has one.
 	ProjectRepo(ctx context.Context, userID, projectID int64) (ProjectRepo, error)
+	// SetProjectFork makes a repository the project's fork, given as its
+	// path or URL, once the forge says it is a fork of the upstream the
+	// user can push to; an empty one leaves the project with none. It
+	// fails with ErrInvalidFork, saying why, for one that can't be.
+	SetProjectFork(ctx context.Context, userID, projectID int64, fork string) (ProjectRepo, error)
+	// CreateProjectFork asks the forge to fork the project's upstream into
+	// the user's own account, or finds the fork the account has, and makes
+	// it the project's fork.
+	CreateProjectFork(ctx context.Context, userID, projectID int64) (ProjectRepo, error)
+	// PullRequestTarget says where a pull request from the project goes:
+	// the upstream, and the repository its branch is pushed to, the
+	// project's fork or the upstream itself. Its status is ok only where
+	// one can open, and says why not otherwise.
+	PullRequestTarget(ctx context.Context, userID, projectID int64) (PullRequestTarget, error)
+	// OpenPullRequest opens a pull request on the project's upstream from a
+	// branch devpad has pushed where PullRequestTarget said. Its status is
+	// ok where the forge opened it, and says why not otherwise. It fails
+	// with ErrInvalidPullRequest for a title or description devpad won't
+	// send, and with ErrForkChanged where the project's fork is no longer
+	// the one named.
+	OpenPullRequest(ctx context.Context, userID, projectID int64, in PullRequestInput) (OpenedPullRequest, error)
 	// ProjectIssues lists the open issues of the project's upstream with
 	// the user's token. It fails with ErrInvalidQuery for a search or label
 	// devpad won't send.
@@ -324,7 +371,7 @@ func (s *service) Disconnect(ctx context.Context, userID int64, host string) err
 }
 
 func (s *service) ProjectRepo(ctx context.Context, userID, projectID int64) (ProjectRepo, error) {
-	t, reach, err := s.projectTarget(ctx, userID, projectID)
+	remotes, t, reach, err := s.projectTarget(ctx, userID, projectID)
 	if err != nil || t == nil {
 		return ProjectRepo{Reach: reach}, err
 	}
@@ -334,9 +381,22 @@ func (s *service) ProjectRepo(ctx context.Context, userID, projectID int64) (Pro
 		return out, s.failed(&out.Reach, err, fmt.Sprintf("reading %s/%s for project %d", t.host.Name, t.path, projectID))
 	}
 	out.Status = RepoOK
-	out.Repo = &RepoInfo{
+	out.Repo = repoInfo(t.host, repo)
+	if remotes.Fork != "" {
+		fork, err := s.readFork(ctx, userID, t, repo, remotes.Fork)
+		if err != nil {
+			return ProjectRepo{}, err
+		}
+		out.Fork = &fork
+	}
+	return out, nil
+}
+
+// repoInfo is a repository on h as the browser shows it.
+func repoInfo(h Host, repo Repo) *RepoInfo {
+	info := &RepoInfo{
 		Path:          repo.Path,
-		URL:           webURL(t.host, repo.Path),
+		URL:           webURL(h, repo.Path),
 		DefaultBranch: repo.DefaultBranch,
 		Visibility:    repo.Visibility,
 		Fork:          repo.Fork,
@@ -344,9 +404,9 @@ func (s *service) ProjectRepo(ctx context.Context, userID, projectID int64) (Pro
 		Access:        repo.Access,
 	}
 	if repo.Parent != "" {
-		out.Repo.ParentURL = webURL(t.host, repo.Parent)
+		info.ParentURL = webURL(h, repo.Parent)
 	}
-	return out, nil
+	return info
 }
 
 // target is a repository on a forge devpad calls, with the user's token
@@ -356,23 +416,29 @@ type target struct {
 	host  Host
 	path  string
 	token string
+	// login is the token's account, and scopes its scopes, nil where the
+	// forge doesn't say, as for a fine-grained GitHub token.
+	login  string
+	scopes []string
 }
 
 // projectTarget finds the forge of the project's upstream and the user's
-// token for it. Where it can't, it returns no target and says why in reach.
-func (s *service) projectTarget(ctx context.Context, userID, projectID int64) (*target, Reach, error) {
-	upstream, err := s.projects.Upstream(ctx, userID, projectID)
+// token for it, with the project's remotes. Where it can't, it returns no
+// target and says why in reach.
+func (s *service) projectTarget(ctx context.Context, userID, projectID int64) (Remotes, *target, Reach, error) {
+	remotes, err := s.projects.Remotes(ctx, userID, projectID)
 	if err != nil {
-		return nil, Reach{}, err
+		return Remotes{}, nil, Reach{}, err
 	}
-	if upstream == "" {
-		return nil, Reach{Status: RepoNoUpstream}, nil
+	if remotes.Upstream == "" {
+		return remotes, nil, Reach{Status: RepoNoUpstream}, nil
 	}
-	remote, err := ParseRemote(upstream)
+	remote, err := ParseRemote(remotes.Upstream)
 	if err != nil {
-		return nil, Reach{Status: RepoUnrecognized}, nil
+		return remotes, nil, Reach{Status: RepoUnrecognized}, nil
 	}
-	return s.target(ctx, userID, remote.Host, remote.Path)
+	t, reach, err := s.target(ctx, userID, remote.Host, remote.Path)
+	return remotes, t, reach, err
 }
 
 // target finds the forge of a repository on host and the user's token for
@@ -400,7 +466,7 @@ func (s *service) target(ctx context.Context, userID int64, host, path string) (
 		return nil, reach, nil
 	}
 	reach.Login = a.Login
-	return &target{forge: f, host: h, path: path, token: token}, reach, nil
+	return &target{forge: f, host: h, path: path, token: token, login: a.Login, scopes: a.Scopes}, reach, nil
 }
 
 // failed says in reach why a call to the forge failed. An error that means

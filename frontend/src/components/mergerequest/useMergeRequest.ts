@@ -15,6 +15,7 @@ import {
   type GateConfirmation,
   type NewComment,
   type PipelineGateRefusal,
+  type PullRequestDraft,
   type Push,
   type Review,
   type ReviewComment,
@@ -30,7 +31,8 @@ import { useToastStore } from '@/stores/toasts'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import type { Pipeline } from '@/api/pipelines'
 import { PIPELINE_COPY } from '@/components/pipeline/pipelineCopy'
-import { STRATEGIES, authorName, autoMergeReason, dirName, errorText, plural, type Author, type Tone } from './format'
+import { sentence } from '@/components/pipeline/pipelineFormat'
+import { STRATEGIES, authorName, autoMergeReason, dirName, errorText, plural, tooLong, type Author, type Tone } from './format'
 import { createMrPipelines } from './useMrPipelines'
 
 // The key of the toast that says what an action here did, so only the
@@ -145,6 +147,22 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   const sendBackNote = ref('')
   const sendBackError = ref('')
 
+  // The Open pull request popover: where the pull request goes and what it
+  // starts from, read again each time it opens, the head it pushes, which
+  // is the merge request's as it was then, and what you make of it, kept
+  // while you look elsewhere in the merge request. pullRequestRead says
+  // the draft has been read since the popover last opened, so what it
+  // shows goes with the head it pushes.
+  const pullRequestOpen = ref(false)
+  const pullRequestDraft = ref<PullRequestDraft | null>(null)
+  const pullRequestLoading = ref(false)
+  const pullRequestRead = ref(false)
+  const pullRequestHead = ref('')
+  const pullRequestTitle = ref('')
+  const pullRequestBody = ref('')
+  const pullRequestAsDraft = ref(false)
+  const pullRequestError = ref('')
+
   // The project workspace's copy of the source branch against the project's,
   // or null when the workspace can't say, such as when it is stopped or has
   // no such branch.
@@ -240,6 +258,24 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   const canSendBack = computed(
     () => isOpen.value && ['in_review', 'changes_requested', 'failed'].includes(task.value?.status ?? ''),
   )
+  // The pull request's title or description, changed from what it started
+  // from, which closing the modal would lose.
+  const pullRequestEdited = computed(() => {
+    const d = pullRequestDraft.value
+    return d !== null && (pullRequestTitle.value !== d.title || pullRequestBody.value !== d.body)
+  })
+  // Why the forge wouldn't be sent the title or the description as it
+  // stands: longer than it takes, as one started from a long merge request's
+  // can be. Empty when it would.
+  const pullRequestTitleProblem = computed(() =>
+    tooLong('title', pullRequestTitle.value.trim(), pullRequestDraft.value?.target.titleMax ?? 0),
+  )
+  const pullRequestBodyProblem = computed(() =>
+    tooLong('description', pullRequestBody.value, pullRequestDraft.value?.target.bodyMax ?? 0),
+  )
+  // An open merge request of a project with an upstream can become a pull
+  // request there, once.
+  const canOpenPullRequest = computed(() => isOpen.value && Boolean(project.value?.upstreamUrl) && !mr.value?.pullRequest)
   // The reviews of the current head sent back with the note: all but approvals.
   const sendBackReviews = computed(() =>
     timelineReviews.value.filter((r) => r.status === 'submitted' && r.verdict !== 'approve' && r.headSha === mr.value?.headSha),
@@ -331,6 +367,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
         drafts.value.length > 0 ||
         draftBody.value.trim() !== '' ||
         sendBackNote.value.trim() !== '' ||
+        pullRequestEdited.value ||
         newComment.value.trim() !== '' ||
         Object.values(replyDrafts.value).some((d) => d.trim() !== '')),
   )
@@ -714,6 +751,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
       if (!status || status === 'open') return
       reviewOpen.value = false
       sendBackOpen.value = false
+      pullRequestOpen.value = false
       reviewBody.value = ''
       drafts.value = []
       draftLine.value = null
@@ -740,6 +778,12 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     reviewOpen.value = false
     sendBackOpen.value = false
     sendBackNote.value = ''
+    pullRequestOpen.value = false
+    pullRequestDraft.value = null
+    pullRequestRead.value = false
+    pullRequestTitle.value = ''
+    pullRequestBody.value = ''
+    pullRequestAsDraft.value = false
     newComment.value = ''
     replyDrafts.value = {}
     activityFilter.value = 'all'
@@ -973,6 +1017,80 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     }, sendBackError)
   }
 
+  // What would hold a local merge back, which doesn't hold a pull request
+  // back but is worth knowing before the maintainers see it.
+  const pullRequestWarnings = computed(() => {
+    const warnings: string[] = []
+    const gate = pipelines.gate.value
+    if (gate && !gate.clear) warnings.push(`Its pipeline hasn't let it merge here: ${sentence(gate.reason)}`)
+    if ([...latestReviews.value.values()].some((r) => r.status === 'submitted' && r.verdict === 'request_changes')) {
+      warnings.push('A review asked for changes to it.')
+    }
+    return warnings
+  })
+
+  // Opening the popover reads where the pull request goes and what it
+  // starts from. A title or description you haven't changed follows the
+  // merge request's, which each round of its task rewrites, so it goes with
+  // the head the popover pushes; one you have changed is kept.
+  watch(pullRequestOpen, (open) => {
+    if (!open) return
+    pullRequestHead.value = mr.value?.headSha ?? ''
+    void loadPullRequestDraft()
+  })
+
+  async function loadPullRequestDraft() {
+    const gen = generation
+    pullRequestLoading.value = true
+    pullRequestRead.value = false
+    pullRequestError.value = ''
+    try {
+      const res = await mergeRequestApi.pullRequestDraft(projectId.value, mrId.value)
+      if (gen !== generation) return
+      const was = pullRequestDraft.value
+      if (!was || pullRequestTitle.value === was.title) pullRequestTitle.value = res.draft.title
+      if (!was || pullRequestBody.value === was.body) pullRequestBody.value = res.draft.body
+      pullRequestDraft.value = res.draft
+      pullRequestRead.value = true
+    } catch (e) {
+      if (gen === generation) pullRequestError.value = errorText(e, 'Failed to read where the pull request goes')
+    } finally {
+      if (gen === generation) pullRequestLoading.value = false
+    }
+  }
+
+  // Pushes the branch at the head the popover opened on and opens the pull
+  // request; the server refuses it if the merge request has moved since.
+  // Not before the draft is read for that head, nor with a title or
+  // description the forge wouldn't be sent, which would push the branch for
+  // a pull request that couldn't open.
+  function openPullRequest() {
+    if (!pullRequestRead.value) return
+    if (!pullRequestTitle.value.trim()) {
+      pullRequestError.value = 'Give the pull request a title'
+      return
+    }
+    if (pullRequestTitleProblem.value || pullRequestBodyProblem.value) return
+    void act(async () => {
+      const res = await mergeRequestApi.openPullRequest(projectId.value, mrId.value, {
+        title: pullRequestTitle.value.trim(),
+        body: pullRequestBody.value,
+        draft: pullRequestAsDraft.value,
+        headSha: pullRequestHead.value,
+      })
+      pullRequestOpen.value = false
+      pullRequestDraft.value = null
+      const pr = res.pullRequest
+      const named = `${pr.draft ? 'draft ' : ''}pull request #${pr.number} on ${pr.repo}`
+      showNotice(
+        res.existing
+          ? `Linked your ${named}, which was open from ${pr.headBranch} already. Its title and description are as they were.`
+          : `Opened ${named}.`,
+      )
+      await refreshAll()
+    }, pullRequestError)
+  }
+
   // Merges the merge request. While its pipeline keeps it from merging,
   // it asks first (overrideAsk), and merges over the gate only as you saw
   // it, its state, pipeline, head and target, which the server refuses,
@@ -1083,6 +1201,20 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     sendBackOpen,
     sendBackNote,
     sendBackError,
+    pullRequestOpen,
+    pullRequestDraft,
+    pullRequestLoading,
+    pullRequestRead,
+    pullRequestHead,
+    pullRequestTitle,
+    pullRequestBody,
+    pullRequestAsDraft,
+    pullRequestError,
+    pullRequestTitleProblem,
+    pullRequestBodyProblem,
+    pullRequestWarnings,
+    canOpenPullRequest,
+    openPullRequest,
     strategy,
     pushAfterMerge,
     conflicts,

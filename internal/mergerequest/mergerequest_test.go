@@ -51,6 +51,10 @@ type fakeProjects struct {
 	landed  string
 	pushed  []string
 	pushErr error
+	// branchPushes are the branches pushed for pull requests, and
+	// branchPushErr what pushing one fails with.
+	branchPushes  []project.PushBranchInput
+	branchPushErr error
 	// setup is what AwaitSetup reports; while setupGate is open (non-nil
 	// and not closed) it waits. awaited records each wait's sandbox.
 	setup     *project.Setup
@@ -213,6 +217,16 @@ func (f *fakeProjects) Push(_ context.Context, _, _ int64, branch string) (*agen
 		return nil, f.pushErr
 	}
 	return &agent.RepoBranch{Branch: branch}, nil
+}
+
+func (f *fakeProjects) PushBranch(_ context.Context, _, _ int64, in project.PushBranchInput) (*agent.RepoBranch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.branchPushes = append(f.branchPushes, in)
+	if f.branchPushErr != nil {
+		return nil, f.branchPushErr
+	}
+	return &agent.RepoBranch{Branch: in.Branch, SHA: in.SHA}, nil
 }
 
 type fakeWorkspaces struct {

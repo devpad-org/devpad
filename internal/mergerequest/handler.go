@@ -99,6 +99,77 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"mergeRequest": body})
 }
 
+// HandlePullRequestDraft says where a pull request from a merge request
+// goes, whether one can open, and the title and description it starts from.
+func (h *Handler) HandlePullRequestDraft(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	d, err := h.service.PullRequestDraft(r.Context(), user.ID, projectID, mrID)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	t := d.Target
+	var issue any
+	if d.Issue != 0 {
+		issue = d.Issue
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"draft": map[string]any{
+		"title": d.Title,
+		"body":  d.Body,
+		// The upstream's issue the description says the pull request fixes.
+		"issue": issue,
+		"target": map[string]any{
+			"ready":       t.Ready,
+			"problem":     t.Problem,
+			"host":        t.Host,
+			"label":       t.Label,
+			"repo":        t.Repo,
+			"repoUrl":     t.RepoURL,
+			"headRepo":    t.HeadRepo,
+			"headRepoUrl": t.HeadRepoURL,
+			"viaFork":     t.ViaFork,
+			"login":       t.Login,
+			// The most characters of a title and of a description devpad
+			// sends the forge, 0 where it reaches none.
+			"titleMax": t.TitleMax,
+			"bodyMax":  t.BodyMax,
+		},
+	}})
+}
+
+// HandleOpenPullRequest pushes a merge request's branch and opens a pull
+// request from it on the project's upstream: 201 for one the forge opened,
+// 200 with existing set for the user's own that was open from the branch
+// already, which the merge request keeps as it is.
+func (h *Handler) HandleOpenPullRequest(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Title   string `json:"title"`
+		Body    string `json:"body"`
+		Draft   bool   `json:"draft"`
+		HeadSHA string `json:"headSha"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	pr, err := h.service.OpenPullRequest(r.Context(), user.ID, projectID, mrID, OpenPullRequestInput(req))
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if pr.Existing {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{"pullRequest": pullRequestResponse(pr), "existing": pr.Existing})
+}
+
 // HandleDiff lists the files a merge request changes, and those of them
 // devpad marks for a closer look (lookClosely). File contents come from the
 // project file endpoint at the returned mergeBase and headSha.
@@ -405,6 +476,12 @@ func handleServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "access denied")
 	case errors.Is(err, ErrInvalidInput), errors.Is(err, project.ErrInvalidInput), errors.Is(err, task.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrPullRequestRefused):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrPullRequestUnrecorded):
+		// Devpad's failure, which the service logged, but the pull request
+		// is open: the message names it and says what to do.
+		writeError(w, http.StatusInternalServerError, err.Error())
 	case errors.Is(err, ErrInvalidState), errors.Is(err, task.ErrInvalidState),
 		errors.Is(err, project.ErrNotReady), errors.Is(err, project.ErrSandboxLimit),
 		errors.Is(err, project.ErrBranchInUse), errors.Is(err, project.ErrBranchPublishing), errors.Is(err, project.ErrDeleting):
@@ -444,6 +521,27 @@ func mergeRequestResponse(mr *MergeRequest) map[string]any {
 		// The files of its change devpad marks for a closer look, null
 		// while it hasn't worked them out for the head.
 		"lookClosely": mr.LookClosely,
+		// The pull request it became on the project's upstream, null for
+		// none.
+		"pullRequest": pullRequestResponse(mr.PullRequest),
+	}
+}
+
+func pullRequestResponse(pr *PullRequest) map[string]any {
+	if pr == nil {
+		return nil
+	}
+	return map[string]any{
+		"host":       pr.Host,
+		"repo":       pr.Repo,
+		"number":     pr.Number,
+		"url":        pr.URL,
+		"headRepo":   pr.HeadRepo,
+		"headBranch": pr.HeadBranch,
+		"headSha":    pr.HeadSHA,
+		"baseBranch": pr.BaseBranch,
+		"draft":      pr.Draft,
+		"openedAt":   pr.OpenedAt,
 	}
 }
 

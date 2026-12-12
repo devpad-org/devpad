@@ -128,6 +128,9 @@ type MergeRequest struct {
 	// AgentReviewing says a review agent is at work on the merge request.
 	// Only listing a project's merge requests sets it.
 	AgentReviewing bool
+	// PullRequest is the pull request it became on the project's upstream,
+	// nil for none. Only List and Get set it.
+	PullRequest *PullRequest
 }
 
 // PipelineOverride is the user merging a merge request although its

@@ -41,6 +41,7 @@ const {
   unpublishedCommits,
   reviewOpen,
   sendBackOpen,
+  pullRequestOpen,
   refresh,
 } = state
 
@@ -55,6 +56,7 @@ function onKeydown(e: KeyboardEvent) {
   e.preventDefault()
   if (reviewOpen.value) reviewOpen.value = false
   else if (sendBackOpen.value) sendBackOpen.value = false
+  else if (pullRequestOpen.value) pullRequestOpen.value = false
   else emit('close')
 }
 

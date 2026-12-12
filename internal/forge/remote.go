@@ -91,3 +91,39 @@ func ParseRemote(raw string) (Remote, error) {
 	}
 	return Remote{Host: host, Path: path}, nil
 }
+
+// SameRepository reports whether two git remote URLs name the same
+// repository on the same host, however each is written: over SSH or HTTPS,
+// with or without .git, in another case. Two URLs devpad can't read a
+// repository from are the same only when they are equal.
+func SameRepository(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ra, errA := ParseRemote(a)
+	rb, errB := ParseRemote(b)
+	return errA == nil && errB == nil && ra.Host == rb.Host && strings.EqualFold(ra.Path, rb.Path)
+}
+
+// PushURL is the SSH URL devpad pushes to a repository on the upstream's
+// forge host with, such as git@github.com:me/widget.git for the path
+// me/widget: the form the repo container's SSH configuration and known
+// hosts are written for. It fails for an upstream on a host devpad doesn't
+// know and for a path that names no repository.
+func PushURL(upstreamURL, path string) (string, error) {
+	remote, err := ParseRemote(upstreamURL)
+	if err != nil {
+		return "", err
+	}
+	known := false
+	for _, h := range KnownHosts() {
+		known = known || h.Name == remote.Host
+	}
+	if !known {
+		return "", ErrUnknownHost
+	}
+	if !validPath(path) {
+		return "", ErrRepoNotFound
+	}
+	return "git@" + remote.Host + ":" + path + ".git", nil
+}

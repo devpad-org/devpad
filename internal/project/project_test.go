@@ -221,19 +221,21 @@ func (f *fakeContainers) DaemonArch(context.Context) (string, error) {
 
 // fakeRepoAgent stands in for the agent in a project's repo container.
 type fakeRepoAgent struct {
-	mu        sync.Mutex
-	version   string // reported agent version; empty means current
-	token     string
-	initErr   string
-	initReq   map[string]any
-	branches  []agent.RepoRef
-	ahead     map[string]int // head branch -> commits ahead of base
-	merges    []agent.RepoMergeRequest
-	mergeErr  map[string]any // error body returned with 409 when set
-	pushed    []string
-	bundled   []string // branches requested as bundles
-	imported  map[string][]byte
-	importErr string
+	mu       sync.Mutex
+	version  string // reported agent version; empty means current
+	token    string
+	initErr  string
+	initReq  map[string]any
+	branches []agent.RepoRef
+	ahead    map[string]int // head branch -> commits ahead of base
+	merges   []agent.RepoMergeRequest
+	mergeErr map[string]any // error body returned with 409 when set
+	pushed   []string
+	// branchPushes records each branch pushed for a pull request.
+	branchPushes []agent.RepoPushBranchRequest
+	bundled      []string // branches requested as bundles
+	imported     map[string][]byte
+	importErr    string
 	// importStatus is the status returned with importErr; 400 when unset.
 	importStatus int
 	// importedFF lists branches imported fast-forward only.
@@ -421,6 +423,19 @@ func (a *fakeRepoAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		json.NewEncoder(w).Encode(agent.RepoBranch{Branch: r.URL.Query().Get("branch"), SHA: "pushed"})
+	case "/api/repo/push-branch":
+		var req agent.RepoPushBranchRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		if req.URL == "" && !a.expectsOrigin(w, r) {
+			return
+		}
+		a.branchPushes = append(a.branchPushes, req)
+		if a.pushErr != "" {
+			w.WriteHeader(cmp.Or(a.pushStatus, http.StatusBadGateway))
+			json.NewEncoder(w).Encode(map[string]string{"error": a.pushErr})
+			return
+		}
+		json.NewEncoder(w).Encode(agent.RepoBranch{Branch: req.Branch, SHA: req.SHA})
 	case "/api/repo/compare":
 		q := r.URL.Query()
 		json.NewEncoder(w).Encode(agent.RepoComparison{Base: q.Get("base"), Head: q.Get("head"), Ahead: a.ahead[q.Get("head")]})

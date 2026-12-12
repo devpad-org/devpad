@@ -783,14 +783,17 @@ func Response(p *Project) map[string]any {
 		// The pipeline for commits without a pipeline file.
 		"pipelineConfig": p.PipelineConfig,
 		"upstreamUrl":    p.UpstreamURL,
-		"setupScript":    p.SetupScript,
-		"environment":    p.Environment,
-		"maxSandboxes":   p.MaxSandboxes,
-		"autoReview":     p.AutoReview,
-		"status":         p.Status,
-		"error":          p.Error,
-		"createdAt":      p.CreatedAt,
-		"updatedAt":      p.UpdatedAt,
+		// The path of the user's fork of the upstream, on its forge host,
+		// which pull requests push their branches to; empty for none.
+		"forkPath":     p.ForkPath,
+		"setupScript":  p.SetupScript,
+		"environment":  p.Environment,
+		"maxSandboxes": p.MaxSandboxes,
+		"autoReview":   p.AutoReview,
+		"status":       p.Status,
+		"error":        p.Error,
+		"createdAt":    p.CreatedAt,
+		"updatedAt":    p.UpdatedAt,
 	}
 }
 

@@ -4,27 +4,40 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/devpad-org/devpad/internal/forge"
+	"github.com/devpad-org/devpad/internal/mergerequest"
 	"github.com/devpad-org/devpad/internal/project"
 	"github.com/devpad-org/devpad/internal/task"
 )
 
-// forgeProjects lets the forge service read a project's upstream without
-// importing the project package, which will call forges itself.
+// forgeProjects lets the forge service read a project's upstream and keep
+// its fork without importing the project package, which calls forges.
 type forgeProjects struct {
 	projects project.Service
 }
 
-func (p forgeProjects) Upstream(ctx context.Context, userID, projectID int64) (string, error) {
+func (p forgeProjects) Remotes(ctx context.Context, userID, projectID int64) (forge.Remotes, error) {
 	proj, err := p.projects.Get(ctx, userID, projectID)
 	if errors.Is(err, project.ErrNotFound) || errors.Is(err, project.ErrForbidden) {
-		return "", forge.ErrProjectNotFound
+		return forge.Remotes{}, forge.ErrProjectNotFound
 	}
 	if err != nil {
-		return "", err
+		return forge.Remotes{}, err
 	}
-	return proj.UpstreamURL, nil
+	return forge.Remotes{Upstream: proj.UpstreamURL, Fork: proj.ForkPath}, nil
+}
+
+func (p forgeProjects) SetFork(ctx context.Context, userID, projectID int64, upstream, fork string) error {
+	_, err := p.projects.SetFork(ctx, userID, projectID, upstream, fork)
+	switch {
+	case errors.Is(err, project.ErrNotFound), errors.Is(err, project.ErrForbidden):
+		return forge.ErrProjectNotFound
+	case errors.Is(err, project.ErrUpstreamChanged), errors.Is(err, project.ErrNoUpstream):
+		return forge.ErrUpstreamChanged
+	}
+	return err
 }
 
 // forgeTasks lets the forge service read the issue a task was made from.
@@ -74,4 +87,86 @@ func (t taskIssues) Issue(ctx context.Context, userID, projectID, number int64) 
 		URL:    read.Issue.URL,
 		Title:  read.Issue.Title,
 	}, nil
+}
+
+// mergeRequestForges lets the merge request service open pull requests on a
+// project's upstream without importing the forge package.
+type mergeRequestForges struct {
+	forges forge.Service
+}
+
+func (f mergeRequestForges) Target(ctx context.Context, userID, projectID int64) (*mergerequest.PullRequestTarget, error) {
+	t, err := f.forges.PullRequestTarget(ctx, userID, projectID)
+	if errors.Is(err, forge.ErrProjectNotFound) {
+		return nil, project.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &mergerequest.PullRequestTarget{
+		Ready:       t.Status == forge.RepoOK,
+		Host:        t.Host,
+		Label:       t.Label,
+		Repo:        t.Path,
+		RepoURL:     t.RepoURL,
+		HeadRepo:    t.HeadRepo,
+		HeadRepoURL: t.HeadRepoURL,
+		ViaFork:     t.ViaFork,
+		Login:       t.Login,
+		TitleMax:    forge.MaxPullRequestTitleRunes,
+		BodyMax:     forge.MaxPullRequestBodyRunes,
+	}
+	if !out.Ready {
+		out.Problem = sentence(t.Problem())
+	}
+	return out, nil
+}
+
+func (f mergeRequestForges) Check(title, body string) error {
+	err := forge.CheckPullRequest(title, body)
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", mergerequest.ErrInvalidInput, strings.TrimPrefix(err.Error(), forge.ErrInvalidPullRequest.Error()+": "))
+}
+
+func (f mergeRequestForges) Open(ctx context.Context, userID, projectID int64, spec mergerequest.PullRequestSpec) (*mergerequest.OpenedPullRequest, error) {
+	o, err := f.forges.OpenPullRequest(ctx, userID, projectID, forge.PullRequestInput{
+		Fork:   spec.Fork,
+		Branch: spec.Branch,
+		Base:   spec.Base,
+		Title:  spec.Title,
+		Body:   spec.Body,
+		Draft:  spec.Draft,
+	})
+	switch {
+	case errors.Is(err, forge.ErrProjectNotFound):
+		return nil, project.ErrNotFound
+	case errors.Is(err, forge.ErrInvalidPullRequest), errors.Is(err, forge.ErrForkChanged):
+		return nil, fmt.Errorf("%w: %s", mergerequest.ErrPullRequestRefused, err.Error())
+	case err != nil:
+		return nil, err
+	}
+	if e := o.Existing; o.Status == forge.RepoPullRequestExists && e != nil && e.Own {
+		// The user's own pull request from this branch into this base is
+		// the one asked for, as one an earlier request opened without
+		// devpad hearing of it. Another account's is refused below.
+		return &mergerequest.OpenedPullRequest{Host: o.Host, Repo: o.Path, Number: e.Number, URL: e.URL, Draft: e.Draft, Existing: true}, nil
+	}
+	if o.Status != forge.RepoOK {
+		return nil, fmt.Errorf("%w: %s", mergerequest.ErrPullRequestRefused, o.Problem())
+	}
+	return &mergerequest.OpenedPullRequest{Host: o.Host, Repo: o.Path, Number: o.Number, URL: o.URL, Draft: o.Draft}, nil
+}
+
+// sentence makes a problem, which reads as part of a sentence, one.
+func sentence(s string) string {
+	if s == "" {
+		return s
+	}
+	s = strings.ToUpper(s[:1]) + s[1:]
+	if !strings.HasSuffix(s, ".") {
+		s += "."
+	}
+	return s
 }

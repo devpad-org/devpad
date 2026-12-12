@@ -67,6 +67,17 @@ type Service interface {
 	// ResolveThread resolves the thread a comment is in, or opens it again,
 	// and returns the thread's first comment.
 	ResolveThread(ctx context.Context, userID, projectID, mrID, commentID int64, resolved bool) (*Comment, error)
+	// PullRequestDraft says where a pull request from the merge request
+	// goes, and the title and description it starts from: the merge
+	// request's, saying it fixes the issue its task was made from where
+	// that is the upstream's.
+	PullRequestDraft(ctx context.Context, userID, projectID, mrID int64) (*PullRequestDraft, error)
+	// OpenPullRequest pushes an open merge request's branch, at the head
+	// the user saw, to the project's fork, or to its upstream where it has
+	// none, and opens a pull request from it on the upstream into the
+	// branch of its target's name, which the merge request keeps. Only the
+	// user opens one.
+	OpenPullRequest(ctx context.Context, userID, projectID, mrID int64, in OpenPullRequestInput) (*PullRequest, error)
 
 	// TaskReadyForReview opens or updates the task's merge request.
 	TaskReadyForReview(ctx context.Context, t *task.Task, summary string)
@@ -124,6 +135,7 @@ type Projects interface {
 	AwaitEnvironment(ctx context.Context, userID, projectID int64) (*project.Environment, error)
 	Merge(ctx context.Context, userID, projectID int64, in project.MergeInput) (*agent.RepoMergeResult, error)
 	Push(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
+	PushBranch(ctx context.Context, userID, projectID int64, in project.PushBranchInput) (*agent.RepoBranch, error)
 }
 
 // Workspaces is the workspace surface review sandboxes, and the tools of
@@ -194,6 +206,7 @@ type service struct {
 	defaults      AgentDefaults
 	budgets       Budgets
 	models        Models
+	pullRequests  PullRequests
 
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
@@ -257,6 +270,9 @@ type Deps struct {
 	Defaults      AgentDefaults
 	Budgets       Budgets
 	Models        Models
+	// PullRequests reaches the upstream's forge; without it, no merge
+	// request becomes a pull request.
+	PullRequests PullRequests
 }
 
 // NewService creates a merge request Service. Background work stops on
@@ -273,6 +289,7 @@ func NewService(d Deps) Service {
 		defaults:      d.Defaults,
 		budgets:       d.Budgets,
 		models:        d.Models,
+		pullRequests:  d.PullRequests,
 		rootCtx:       ctx,
 		rootCancel:    cancel,
 		locks:         make(map[string]*sync.Mutex),
@@ -318,9 +335,10 @@ func invalid(format string, args ...any) error {
 }
 
 // lock serializes changes to one merge request ("mr:<id>") or review
-// ("review:<id>"), the merge requests a task opens ("task:<id>"), and
-// merge requests opening against branches being deleted
-// ("sources:<project id>"). A task's branch needs no sources lock: the
+// ("review:<id>"), the merge requests a task opens ("task:<id>"), merge
+// requests opening against branches being deleted ("sources:<project
+// id>"), and opening one merge request's pull request ("pull:<id>"), under
+// which no other of these is taken. A task's branch needs no sources lock: the
 // task's own guard keeps it until the task is closed.
 func (s *service) lock(kind string, id int64) func() {
 	key := fmt.Sprintf("%s:%d", kind, id)
@@ -375,7 +393,22 @@ func (s *service) List(ctx context.Context, userID, projectID int64) ([]*MergeRe
 	if _, err := s.projects.Get(ctx, userID, projectID); err != nil {
 		return nil, err
 	}
-	return s.repo.ListByProjectID(ctx, projectID)
+	mrs, err := s.repo.ListByProjectID(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	prs, err := s.repo.ListPullRequests(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	byMR := make(map[int64]*PullRequest, len(prs))
+	for _, pr := range prs {
+		byMR[pr.MergeRequestID] = pr
+	}
+	for _, mr := range mrs {
+		mr.PullRequest = byMR[mr.ID]
+	}
+	return mrs, nil
 }
 
 // Create opens a merge request for a branch already in the canonical repo,
@@ -677,6 +710,9 @@ func (s *service) Get(ctx context.Context, userID, projectID, mrID int64) (*Deta
 		return nil, err
 	}
 	d := &Detail{MergeRequest: mr}
+	if mr.PullRequest, err = s.repo.GetPullRequest(ctx, mr.ID); err != nil {
+		return nil, err
+	}
 	if d.Reviews, err = s.repo.ListReviews(ctx, mr.ID); err != nil {
 		return nil, err
 	}

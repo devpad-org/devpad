@@ -1,9 +1,9 @@
 ---
 title: Forges
-summary: Connecting your GitHub and GitLab accounts, what devpad reads from them, and making tasks from issues.
+summary: Connecting your GitHub and GitLab accounts, what devpad reads from them, making tasks from issues, your fork, and opening pull requests.
 ---
 
-A forge is the service a project's upstream is hosted on, such as GitHub or GitLab. Devpad reaches the upstream's git repository with your [SSH key](/docs/getting-started#ssh-key). With an API token for the forge, it can also read what the forge knows about the repository: whether it's a fork and of what, what your account may do there, and its open issues, which you can make tasks from.
+A forge is the service a project's upstream is hosted on, such as GitHub or GitLab. Devpad reaches the upstream's git repository with your [SSH key](/docs/getting-started#ssh-key). With an API token for the forge, it can also read what the forge knows about the repository: whether it's a fork and of what, what your account may do there, and its open issues, which you can make tasks from. When you ask, it can fork the upstream and open pull requests on it from your merge requests.
 
 Devpad works with **github.com** and **gitlab.com**. It doesn't call any other forge's API, including self-hosted GitLab.
 
@@ -30,6 +30,8 @@ Each card links to the forge's page for making a token, with the name and scope 
 | GitLab | A personal access token | `api` |
 
 Give the token an expiry date you'll remember, and replace it under **Settings > Forges** before it runs out.
+
+These scopes let devpad write, which it does only when you ask it to [fork the upstream](#fork) or [open a pull request](#pull-requests). GitHub's fine-grained tokens can't do either on a repository your account isn't a member of, so devpad asks for a classic one.
 
 ## The project's forge repository {#project-repository}
 
@@ -59,8 +61,45 @@ Text from the forge shows only as text, as an agent's does in devpad: HTML in an
 
 The **Issues** view says instead when you haven't connected the forge, when your token can't be read or was rejected, when the repository has issues turned off, and when the forge is refusing calls for its rate limit, and until when. Searching uses GitHub's search, which allows fewer calls a minute than listing does.
 
+## Your fork {#fork}
+
+A pull request's branch has to be somewhere the upstream's forge can see it. If you can push to the upstream, the branch can go there. If you can't, as when you contribute to someone else's project, it goes to your fork: your copy of the upstream on the same forge.
+
+The **Fork** part of the **Forge repository** card says where pull requests push their branches:
+
+- **Create fork** asks the forge to fork the upstream into your own account, or finds the fork you have there already, and uses it. The forge may take a minute to finish a new fork before devpad can push to it.
+- **Use a fork you have** takes a fork's path, such as `you/widget`, or its URL, and **Save** uses it. Devpad first asks the forge whether it's a fork of the upstream that your account can push to, and refuses it otherwise. A fork in an organization works too.
+- **Change** and **Remove** replace or forget the fork. With no fork, pull requests push to the upstream itself, which the card says when you can push there.
+
+The card warns when devpad can no longer push to the fork, as when it has been deleted or you've lost access to it. The fork belongs to the project, not to a workspace: no workspace gets a remote for it, and only the project's repo container pushes to it. Pointing the project's upstream at another repository forgets the fork; writing the same upstream's URL another way, such as HTTPS for SSH, keeps it.
+
+## Pull requests {#pull-requests}
+
+A merge request can become a pull request on the upstream (a merge request, on GitLab). In a project with an upstream on github.com or gitlab.com, **Open pull request**, at the top of an open merge request, opens a form:
+
+- It says where the pull request goes. Devpad pushes the merge request's branch, at the commit the merge request shows, to [your fork](#fork), or to the upstream itself when the project has no fork. It then opens the pull request on the upstream, into the branch with the same name as the merge request's target.
+- **Title** and **Description** start from the merge request's. Where the merge request's task was [made from one of the upstream's issues](#issues), the description ends with `Fixes #N`, which closes the issue when the pull request merges. Edit both before you send them: the upstream's maintainers, and anyone who can see the upstream, read them. A title or description longer than the forge takes, as one that started from a long merge request's can be, is marked, and the form doesn't send it until you shorten it.
+- **Open as a draft** opens a draft pull request. On GitLab, that's one whose title starts with `Draft:`.
+- It warns when the merge request's [pipeline](/docs/pipelines#merge-gate) hasn't let it merge, or when a review asked for changes. Neither stops you: the upstream's maintainers decide what they take.
+
+A pull request from a fork in your own account lets the upstream's maintainers push to its branch, as **Allow edits by maintainers** does on GitHub.
+
+If you close the form and open it again later, it reads the merge request again. A title or description you haven't edited follows the merge request's, which changes when its task's agent pushes another round, so it describes the commit the form pushes. One you have edited is kept.
+
+Devpad never pushes over commits it doesn't have: if the branch on your fork or on the upstream has commits the merge request's branch lacks, it refuses and says so. It also refuses when the merge request has moved to another commit since you opened the form. It checks the title and description before it pushes anything.
+
+The forge takes one open pull request from a branch into a branch. If one is already open from the merge request's branch into its target, what devpad does depends on whose it is:
+
+- **Your own account's**: the merge request links to it, and devpad says it did. That pull request keeps the title, description and draft state it has; the ones in the form aren't sent. This is how a pull request that opened without devpad hearing of it gets linked, as when the forge answered too late: press **Open pull request** again.
+- **Another account's**: devpad refuses and names the pull request.
+
+Once the pull request is open, the merge request links to it beside its branches, and **Open pull request** goes away: a merge request has one pull request at most. Nothing else changes in devpad. The merge request stays open, and can still be merged, closed or sent back to its task's agent. Only you open pull requests: no agent or assistant can, and devpad never opens one by itself.
+
+Devpad pushes with your SSH key, as it does for syncing, to `git@github.com:you/widget.git` or the same on gitlab.com, so the key must be added to your account on the forge.
+
 ## How devpad uses your token {#token-use}
 
 - Your token is stored encrypted with the server's encryption key and never shown again, not even to you. If an admin changes that key, the card says to enter your token again.
 - Only devpad's server calls the forge, and only github.com's and gitlab.com's APIs. No workspace, sandbox, agent or pipeline job ever gets your token.
-- Devpad uses it only to read: who you are, the project's repository when you open the **Project** page, its issues when you open the **Issues** view or make a task from one, and a task's issue when you open the task. Devpad keeps what it read of an issue for a minute, then asks the forge whether it changed.
+- Devpad reads with it: who you are, the project's repository and your fork when you open the **Project** page, its issues when you open the **Issues** view or make a task from one, a task's issue when you open the task, and where a pull request would go when you open a merge request's **Open pull request** form. Devpad keeps what it read of an issue for a minute, then asks the forge whether it changed.
+- Devpad writes with it only when you press a button: **Create fork** forks the upstream into your account, and **Open pull request** opens a pull request. No agent, assistant or background work ever writes to a forge.

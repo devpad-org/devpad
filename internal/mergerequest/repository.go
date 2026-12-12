@@ -67,6 +67,15 @@ type Repository interface {
 	// SetResolved resolves the thread a comment starts, or opens it again
 	// when by is empty. It does nothing to a reply.
 	SetResolved(ctx context.Context, commentID int64, by Author) error
+
+	// CreatePullRequest records the pull request a merge request became.
+	CreatePullRequest(ctx context.Context, pr *PullRequest) error
+	// GetPullRequest returns the pull request a merge request became, nil
+	// when it became none.
+	GetPullRequest(ctx context.Context, mergeRequestID int64) (*PullRequest, error)
+	// ListPullRequests lists the pull requests a project's merge requests
+	// became.
+	ListPullRequests(ctx context.Context, projectID int64) ([]*PullRequest, error)
 }
 
 type repository struct {
@@ -226,6 +235,40 @@ func (r *repository) ListPushes(ctx context.Context, mergeRequestID int64) ([]*P
 		err := row.Scan(&p.ID, &p.MergeRequestID, &p.Source, &p.BeforeSHA, &p.HeadSHA, &p.CreatedAt)
 		return &p, err
 	})
+}
+
+const pullRequestColumns = `merge_request_id, host, repo, number, url, head_repo, head_branch, head_sha, base_branch, draft, opened_at`
+
+func scanPullRequest(row rowScanner) (*PullRequest, error) {
+	var pr PullRequest
+	err := row.Scan(&pr.MergeRequestID, &pr.Host, &pr.Repo, &pr.Number, &pr.URL, &pr.HeadRepo, &pr.HeadBranch, &pr.HeadSHA, &pr.BaseBranch, &pr.Draft, &pr.OpenedAt)
+	return &pr, err
+}
+
+func (r *repository) CreatePullRequest(ctx context.Context, pr *PullRequest) error {
+	now := time.Now()
+	if _, err := r.db.ExecContext(ctx,
+		`INSERT INTO merge_request_pull_requests (`+pullRequestColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		pr.MergeRequestID, pr.Host, pr.Repo, pr.Number, pr.URL, pr.HeadRepo, pr.HeadBranch, pr.HeadSHA, pr.BaseBranch, pr.Draft, now,
+	); err != nil {
+		return fmt.Errorf("recording pull request: %w", err)
+	}
+	pr.OpenedAt = now
+	return nil
+}
+
+func (r *repository) GetPullRequest(ctx context.Context, mergeRequestID int64) (*PullRequest, error) {
+	return oneOrNil(scanPullRequest(r.db.QueryRowContext(ctx,
+		`SELECT `+pullRequestColumns+` FROM merge_request_pull_requests WHERE merge_request_id = ?`, mergeRequestID)))
+}
+
+func (r *repository) ListPullRequests(ctx context.Context, projectID int64) ([]*PullRequest, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT `+pullRequestColumns+` FROM merge_request_pull_requests WHERE merge_request_id IN (SELECT id FROM merge_requests WHERE project_id = ?)`, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("listing pull requests: %w", err)
+	}
+	return collect(rows, scanPullRequest)
 }
 
 const reviewColumns = `id, merge_request_id, author, status, verdict, body, head_sha, target_sha, workspace_id, conversation_id, run_id, agent_id, model, effort, auto_fix, round, budget_usd, cost_usd, error, auto_merge_error, run_settled, created_at, updated_at`

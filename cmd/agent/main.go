@@ -111,6 +111,7 @@ func main() {
 	authedMux.HandleFunc("POST /api/repo/read", handleRepoRead)
 	authedMux.HandleFunc("POST /api/repo/merge", handleRepoMerge)
 	authedMux.HandleFunc("POST /api/repo/push", handleRepoPush)
+	authedMux.HandleFunc("POST /api/repo/push-branch", handleRepoPushBranch)
 	authedMux.HandleFunc("POST /api/repo/head", handleRepoSetHead)
 	authedMux.HandleFunc("DELETE /api/repo/branch", handleRepoDeleteBranch)
 	authedMux.HandleFunc("POST /api/repo/fetch-base", handleRepoFetchBase)

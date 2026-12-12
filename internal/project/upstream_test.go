@@ -403,7 +403,7 @@ type failingUpstreamRepo struct {
 	agent *fakeRepoAgent
 }
 
-func (r failingUpstreamRepo) SetUpstreamURL(context.Context, int64, string) error {
+func (r failingUpstreamRepo) SetUpstreamURL(context.Context, int64, string, bool) error {
 	r.agent.mu.Lock()
 	r.agent.setUpstreamErr = "a fetch from or push to the upstream is still running"
 	r.agent.mu.Unlock()
@@ -514,7 +514,7 @@ func TestSyncFailsWhenTheUpstreamChangesDuringTheFetch(t *testing.T) {
 	// The real repo refuses while it fetches; this changes the record
 	// alone, as a change landing between the fetch and the fast-forward
 	// would look.
-	if err := e.svc.repo.SetUpstreamURL(ctx, p.ID, "https://example.com/other.git"); err != nil {
+	if err := e.svc.repo.SetUpstreamURL(ctx, p.ID, "https://example.com/other.git", false); err != nil {
 		t.Fatal(err)
 	}
 	close(gate)

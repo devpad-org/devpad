@@ -52,6 +52,10 @@ export type ProjectForgeStatus =
   | 'unavailable'
   | 'issues_disabled'
   | 'issue_not_found'
+  | 'no_push_access'
+  | 'fork_invalid'
+  | 'pull_request_exists'
+  | 'refused'
 
 export interface ForgeReach {
   status: ProjectForgeStatus
@@ -65,8 +69,20 @@ export interface ForgeReach {
   message?: string
 }
 
+// Your fork of the project's upstream, which pull requests push their
+// branches to.
+export interface ForgeFork {
+  path: string
+  url: string
+  // Why devpad can't push a pull request's branch there, as what follows
+  // its name; absent when it can.
+  problem?: string
+}
+
 export interface ProjectForge extends ForgeReach {
   repo?: ForgeRepo
+  // The project's fork, once devpad has read the upstream.
+  fork?: ForgeFork
 }
 
 // An issue on a forge. Its title, author and labels were written there by
@@ -143,6 +159,13 @@ export function reachProblem(r: ForgeReach): string {
     }
     case 'unavailable':
       return `Couldn't read it from ${name}: ${r.message ?? ''}`
+    case 'no_push_access':
+      return `You can't push to ${r.path}, so a pull request needs a fork.`
+    case 'fork_invalid':
+    case 'pull_request_exists':
+      return r.message ?? ''
+    case 'refused':
+      return `${name} refused: ${r.message ?? ''}`
   }
 }
 
@@ -172,6 +195,19 @@ export const forgesApi = {
 
   projectRepo(projectId: number): Promise<{ forge: ProjectForge }> {
     return apiClient.get(`/api/projects/${projectId}/forge`)
+  },
+
+  // Makes a repository, given as its path or URL, the project's fork once
+  // the forge says it's a fork of the upstream you can push to; an empty
+  // one leaves the project with none.
+  setFork(projectId: number, fork: string): Promise<{ forge: ProjectForge }> {
+    return apiClient.put(`/api/projects/${projectId}/forge/fork`, { fork })
+  },
+
+  // Forks the upstream into your own account, or finds the fork you have,
+  // and makes it the project's fork.
+  createFork(projectId: number): Promise<{ forge: ProjectForge }> {
+    return apiClient.post(`/api/projects/${projectId}/forge/fork`, {})
   },
 
   // A page of the open issues of the project's upstream, newest first, or

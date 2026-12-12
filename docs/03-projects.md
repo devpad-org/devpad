@@ -86,13 +86,13 @@ The setup script runs once in each newly made workspace, in `/workspace`, after 
 A project's upstream is the repository on GitHub, GitLab or elsewhere that it was cloned from. Devpad reaches it from the project's repo container with your SSH key; workspaces never do.
 
 - **Syncing** fetches the upstream and fast-forwards the project's protected branches that are strictly behind it. It never creates, deletes or force-moves a branch. Sync with **Sync from upstream** in the **Protected branches** card on the Project page, or with `git fetch origin` in your workspace; `git fetch devpad` syncs too when the last sync is over a minute old.
-- **Pushing** sends a protected branch upstream: tick **Push … upstream** when merging, or press **Push** beside the branch in the Protected branches card. Only protected branches are ever pushed.
+- **Pushing** sends a protected branch upstream: tick **Push … upstream** when merging, or press **Push** beside the branch in the Protected branches card. Any other branch is pushed only when you [open a pull request](/docs/forges#pull-requests) from its merge request, to your fork or to the upstream.
 - In your workspace, `origin` shows the upstream's branches as `origin/<branch>`. Pushing to it is refused: publish to `devpad` and let devpad push upstream.
 - If a protected branch has diverged from the upstream, merge `origin/<branch>` into a branch in your workspace and open a merge request into it.
 
-You can add, change or remove the upstream with **Edit project**. Changing it forgets what was synced from the old one; removing it makes the project local only.
+You can add, change or remove the upstream with **Edit project**. Changing it forgets what was synced from the old one, and the project's [fork](/docs/forges#fork) unless the new URL names the same repository; removing it makes the project local only.
 
-For an upstream on github.com or gitlab.com, the **Forge repository** card on the Project page shows it as the forge has it, such as whether it's a fork and whether you can push to it, once you've connected that forge. See [Forges](/docs/forges#project-repository).
+For an upstream on github.com or gitlab.com, the **Forge repository** card on the Project page shows it as the forge has it, such as whether it's a fork and whether you can push to it, once you've connected that forge. The same card sets your fork of it, which [pull requests](/docs/forges#pull-requests) push their branches to. See [Forges](/docs/forges#project-repository).
 
 ## Run configurations {#run-configurations}
 
