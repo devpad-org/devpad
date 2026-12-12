@@ -147,6 +147,38 @@ func TestGitHubPullRequestStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("checks the token may read some of", func(t *testing.T) {
+		srv := newFakeForge(t)
+		srv.answer("GET /repos/acme/widget/pulls/12", 200, nil, `{"number":12,"state":"open","head":{"sha":"`+headSHA+`"}}`)
+		srv.answer("GET /repos/acme/widget/pulls/12/reviews", 200, nil, `[]`)
+		srv.answer("GET /repos/acme/widget/commits/"+headSHA+"/check-runs", 200, nil, `{"check_runs":[
+			{"status":"completed","conclusion":"success","app":{"slug":"github-actions"}},
+			{"status":"completed","conclusion":"failure","app":{"slug":"github-actions"}}
+		]}`)
+		srv.answer("GET /repos/acme/widget/commits/"+headSHA+"/status", 403, nil, `{"message":"Resource not accessible by personal access token"}`)
+		srv.answer("GET /repos/acme/widget/commits/"+headSHA+"/check-suites", 403, nil, `{"message":"Resource not accessible by personal access token"}`)
+		st, err := newForge(t, srv.host(KindGitHub)).PullRequestStatus(ctx, "ghp_x", "acme/widget", 12, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The check runs it read stand without the statuses it couldn't.
+		if st.Checks != (Checks{State: ChecksFailed, Total: 2, Failed: 1}) {
+			t.Fatalf("checks %+v", st.Checks)
+		}
+	})
+
+	t.Run("a rate limit on a later read of the checks fails the read", func(t *testing.T) {
+		srv := newFakeForge(t)
+		srv.answer("GET /repos/acme/widget/pulls/12", 200, nil, `{"number":12,"state":"open","head":{"sha":"`+headSHA+`"}}`)
+		srv.answer("GET /repos/acme/widget/pulls/12/reviews", 200, nil, `[]`)
+		srv.answer("GET /repos/acme/widget/commits/"+headSHA+"/check-runs", 200, nil, `{"check_runs":[]}`)
+		srv.answer("GET /repos/acme/widget/commits/"+headSHA+"/status", 429, map[string]string{"Retry-After": "60"}, `{"message":"slow down"}`)
+		_, err := newForge(t, srv.host(KindGitHub)).PullRequestStatus(ctx, "ghp_x", "acme/widget", 12, nil)
+		if !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("got %v", err)
+		}
+	})
+
 	t.Run("a rate limit fails the read", func(t *testing.T) {
 		srv := newFakeForge(t)
 		srv.answer("GET /repos/acme/widget/pulls/12", 200, nil, `{"number":12,"state":"open","head":{"sha":"`+headSHA+`"}}`)

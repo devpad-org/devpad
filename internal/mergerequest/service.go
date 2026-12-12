@@ -84,7 +84,7 @@ type Service interface {
 	// PullRequestSeen records that the user has seen what happened to the
 	// merge request's pull request, which then no longer needs them.
 	PullRequestSeen(ctx context.Context, userID, projectID, mrID int64) error
-	// PullRequestsNeedingYou lists the user's merge requests, in every
+	// PullRequestsNeedingYou lists the user's open merge requests, in every
 	// project, whose pull request needs them: a maintainer approved it or
 	// asked for changes, or it closed, or merged without commits of its
 	// merge request, since they last opened the merge request.

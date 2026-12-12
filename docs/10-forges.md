@@ -111,7 +111,7 @@ If the merge request moved on after devpad pushed it, as when its task's agent a
 
 When the pull request is closed upstream without merging, the merge request stays open and says so: close it, or open the pull request again on the forge, which devpad notices while the merge request is on screen.
 
-A pull request needs you when a maintainer approves it or asks for changes, when it's closed, or when it merges without commits of its merge request. It shows in the **Inbox**, in the project's **Needs you** panel, and on the project's card on the **Projects** page, until you open its merge request. Anything else that happens to it later brings it back.
+A pull request needs you when a maintainer approves it or asks for changes, when it's closed, or when it merges without commits of its merge request. It shows in the **Inbox**, in the project's **Needs you** panel, and on the project's card on the **Projects** page, until you open its merge request. It comes back if one of these happens again later, such as a maintainer approving it after asking for changes.
 
 Devpad stops reading a pull request once it has merged, and once it's closed while its merge request is closed too. When it can't read one, the card says why. If the forge rejected your token, devpad doesn't send that token again until you save another under **Settings > Forges**. While the forge refuses calls for its rate limit, devpad waits until the time it gave.
 

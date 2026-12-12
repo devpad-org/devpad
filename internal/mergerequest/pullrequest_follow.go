@@ -331,13 +331,18 @@ func (s *service) recordPullRequest(ctx context.Context, mrID int64, read *PullR
 		// It opened again, so its closing is no longer news.
 		pr.NeedsYou = NeedNone
 	}
-	if err := s.repo.RecordPullRequestRead(ctx, pr); err != nil {
-		return err
-	}
 	if mergesUpstream {
-		return s.mergedUpstream(ctx, mr, pr)
+		// The merge request merges before the read is recorded: devpad
+		// merges it only as the pull request becomes merged, so where
+		// merging fails, as when devpad stops meanwhile, the next read
+		// must still find the pull request open to try again. Where
+		// recording fails after, the next read finds the merge request no
+		// longer open.
+		if err := s.mergedUpstream(ctx, mr, pr); err != nil {
+			return err
+		}
 	}
-	return nil
+	return s.repo.RecordPullRequestRead(ctx, pr)
 }
 
 // pullRequestNeed is what happened to a pull request between two reads that

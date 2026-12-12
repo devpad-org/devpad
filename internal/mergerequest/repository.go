@@ -91,8 +91,10 @@ type Repository interface {
 	// ClearPullRequestNeed records that the user has seen what happened to
 	// a merge request's pull request.
 	ClearPullRequestNeed(ctx context.Context, mergeRequestID int64) error
-	// ListNeedingYou lists the user's merge requests whose pull request
-	// needs them, without the pull request.
+	// ListNeedingYou lists the user's open merge requests whose pull
+	// request needs them, without the pull request. Only an open merge
+	// request's pull request comes to need the user, and one that closed or
+	// merged since needs them no more.
 	ListNeedingYou(ctx context.Context, userID int64) ([]*MergeRequest, error)
 }
 
@@ -345,7 +347,7 @@ func (r *repository) ClearPullRequestNeed(ctx context.Context, mergeRequestID in
 func (r *repository) ListNeedingYou(ctx context.Context, userID int64) ([]*MergeRequest, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT `+mrColumns+` FROM merge_requests
-		 WHERE user_id = ? AND id IN (SELECT merge_request_id FROM merge_request_pull_requests WHERE needs_you != '')
+		 WHERE user_id = ? AND status = 'open' AND id IN (SELECT merge_request_id FROM merge_request_pull_requests WHERE needs_you != '')
 		 ORDER BY id`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("listing merge requests needing you: %w", err)

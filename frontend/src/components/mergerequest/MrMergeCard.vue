@@ -164,6 +164,11 @@ const gateShut = computed(() => {
           {{ mr.targetBranch }} in devpad gets it when devpad syncs from the upstream, which takes your SSH key, so it waits for you.
         </p>
       </div>
+      <div v-else>
+        <strong>Closed without merging</strong>
+        <p class="muted outcome-detail" :title="fullTime(mr.updatedAt)">{{ timeAgo(mr.updatedAt) }}</p>
+      </div>
+      <!-- After both outcomes, so the closed one stays the merged one's v-else. -->
       <button
         v-if="mr.status === 'merged' && mr.mergedBy === 'upstream' && project?.upstreamUrl"
         class="btn btn-secondary btn-sm outcome-action"
@@ -175,10 +180,6 @@ const gateShut = computed(() => {
         <MrIcon v-else name="retry" :size="13" />
         Sync from upstream
       </button>
-      <div v-else>
-        <strong>Closed without merging</strong>
-        <p class="muted outcome-detail" :title="fullTime(mr.updatedAt)">{{ timeAgo(mr.updatedAt) }}</p>
-      </div>
     </section>
   </template>
 </template>

@@ -136,16 +136,16 @@ END;
 -- needs_you is what happened to it that the user hasn't seen: a
 -- maintainer approved it or asked for changes, or it closed, or merged
 -- without commits of its merge request. Opening the merge request clears it.
-ALTER TABLE merge_request_pull_requests ADD COLUMN state TEXT NOT NULL DEFAULT 'open'
-    CHECK (state IN ('open', 'closed', 'merged'));
+--
+-- Their value lists (state, review, checks, needs_you) are triggers, below,
+-- not CHECKs, so a new value needs no rebuild of the table.
+ALTER TABLE merge_request_pull_requests ADD COLUMN state TEXT NOT NULL DEFAULT 'open';
 ALTER TABLE merge_request_pull_requests ADD COLUMN forge_head_sha TEXT NOT NULL DEFAULT '';
 ALTER TABLE merge_request_pull_requests ADD COLUMN merge_sha TEXT NOT NULL DEFAULT '';
 ALTER TABLE merge_request_pull_requests ADD COLUMN merger TEXT NOT NULL DEFAULT '';
 ALTER TABLE merge_request_pull_requests ADD COLUMN ended_at DATETIME;
-ALTER TABLE merge_request_pull_requests ADD COLUMN review TEXT NOT NULL DEFAULT ''
-    CHECK (review IN ('', 'approved', 'changes_requested'));
-ALTER TABLE merge_request_pull_requests ADD COLUMN checks TEXT NOT NULL DEFAULT ''
-    CHECK (checks IN ('', 'pending', 'waiting', 'passed', 'failed'));
+ALTER TABLE merge_request_pull_requests ADD COLUMN review TEXT NOT NULL DEFAULT '';
+ALTER TABLE merge_request_pull_requests ADD COLUMN checks TEXT NOT NULL DEFAULT '';
 ALTER TABLE merge_request_pull_requests ADD COLUMN checks_total INTEGER NOT NULL DEFAULT 0 CHECK (checks_total >= 0);
 ALTER TABLE merge_request_pull_requests ADD COLUMN checks_failed INTEGER NOT NULL DEFAULT 0 CHECK (checks_failed >= 0);
 ALTER TABLE merge_request_pull_requests ADD COLUMN checks_pending INTEGER NOT NULL DEFAULT 0 CHECK (checks_pending >= 0);
@@ -153,5 +153,45 @@ ALTER TABLE merge_request_pull_requests ADD COLUMN checks_url TEXT NOT NULL DEFA
 ALTER TABLE merge_request_pull_requests ADD COLUMN checked_at DATETIME;
 ALTER TABLE merge_request_pull_requests ADD COLUMN follow_problem TEXT NOT NULL DEFAULT '';
 ALTER TABLE merge_request_pull_requests ADD COLUMN unmerged_commits INTEGER NOT NULL DEFAULT 0 CHECK (unmerged_commits >= 0);
-ALTER TABLE merge_request_pull_requests ADD COLUMN needs_you TEXT NOT NULL DEFAULT ''
-    CHECK (needs_you IN ('', 'approved', 'changes_requested', 'closed', 'merged'));
+ALTER TABLE merge_request_pull_requests ADD COLUMN needs_you TEXT NOT NULL DEFAULT '';
+
+CREATE TRIGGER merge_request_pull_requests_state_insert BEFORE INSERT ON merge_request_pull_requests
+WHEN NEW.state NOT IN ('open', 'closed', 'merged')
+BEGIN
+    SELECT RAISE(ABORT, 'a pull request is open, closed or merged');
+END;
+CREATE TRIGGER merge_request_pull_requests_state_update BEFORE UPDATE OF state ON merge_request_pull_requests
+WHEN NEW.state NOT IN ('open', 'closed', 'merged')
+BEGIN
+    SELECT RAISE(ABORT, 'a pull request is open, closed or merged');
+END;
+CREATE TRIGGER merge_request_pull_requests_review_insert BEFORE INSERT ON merge_request_pull_requests
+WHEN NEW.review NOT IN ('', 'approved', 'changes_requested')
+BEGIN
+    SELECT RAISE(ABORT, 'a pull request''s review is approved, changes_requested or neither');
+END;
+CREATE TRIGGER merge_request_pull_requests_review_update BEFORE UPDATE OF review ON merge_request_pull_requests
+WHEN NEW.review NOT IN ('', 'approved', 'changes_requested')
+BEGIN
+    SELECT RAISE(ABORT, 'a pull request''s review is approved, changes_requested or neither');
+END;
+CREATE TRIGGER merge_request_pull_requests_checks_insert BEFORE INSERT ON merge_request_pull_requests
+WHEN NEW.checks NOT IN ('', 'pending', 'waiting', 'passed', 'failed')
+BEGIN
+    SELECT RAISE(ABORT, 'a pull request''s checks are pending, waiting, passed, failed or none');
+END;
+CREATE TRIGGER merge_request_pull_requests_checks_update BEFORE UPDATE OF checks ON merge_request_pull_requests
+WHEN NEW.checks NOT IN ('', 'pending', 'waiting', 'passed', 'failed')
+BEGIN
+    SELECT RAISE(ABORT, 'a pull request''s checks are pending, waiting, passed, failed or none');
+END;
+CREATE TRIGGER merge_request_pull_requests_needs_you_insert BEFORE INSERT ON merge_request_pull_requests
+WHEN NEW.needs_you NOT IN ('', 'approved', 'changes_requested', 'closed', 'merged')
+BEGIN
+    SELECT RAISE(ABORT, 'a pull request needs you for an approval, a request for changes, closing or merging, or not at all');
+END;
+CREATE TRIGGER merge_request_pull_requests_needs_you_update BEFORE UPDATE OF needs_you ON merge_request_pull_requests
+WHEN NEW.needs_you NOT IN ('', 'approved', 'changes_requested', 'closed', 'merged')
+BEGIN
+    SELECT RAISE(ABORT, 'a pull request needs you for an approval, a request for changes, closing or merging, or not at all');
+END;

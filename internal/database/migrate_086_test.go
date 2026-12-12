@@ -103,7 +103,11 @@ func TestMigration086RebuildsMergeRequestsKeepingWhatReferencesThem(t *testing.T
 		`INSERT INTO merge_requests (project_id, user_id, title, source_branch, target_branch, status) VALUES (1, 1, 'x', 'x', 'main', 'lost')`,
 		`INSERT INTO merge_requests (project_id, user_id, title, source_branch, target_branch, opened_by) VALUES (1, 1, 'x', 'x', 'main', 'someone')`,
 		`UPDATE merge_request_pull_requests SET state = 'lost'`,
+		`UPDATE merge_request_pull_requests SET review = 'lgtm'`,
+		`UPDATE merge_request_pull_requests SET checks = 'green'`,
 		`UPDATE merge_request_pull_requests SET needs_you = 'everything'`,
+		`INSERT INTO merge_request_pull_requests (merge_request_id, host, repo, number, url, head_repo, head_branch, head_sha, base_branch, needs_you)
+		 VALUES (2, 'github.com', 'acme/widget', 13, 'https://github.com/acme/widget/pull/13', 'me/widget', 'develop', 'bbb', 'main', 'everything')`,
 	} {
 		if _, err := db.conn.Exec(refused); err == nil {
 			t.Errorf("%s was taken", strings.Join(strings.Fields(refused), " "))
@@ -121,6 +125,11 @@ func TestMigration086RebuildsMergeRequestsKeepingWhatReferencesThem(t *testing.T
 	var state, needsYou string
 	if err := db.conn.QueryRow(`SELECT state, needs_you FROM merge_request_pull_requests WHERE merge_request_id = 1`).Scan(&state, &needsYou); err != nil || state != "open" || needsYou != "" {
 		t.Fatalf("pull request %q needing %q (%v)", state, needsYou, err)
+	}
+	// The pull request's value lists take each of their values.
+	if _, err := db.conn.Exec(`UPDATE merge_request_pull_requests
+		SET state = 'merged', review = 'changes_requested', checks = 'waiting', needs_you = 'merged' WHERE merge_request_id = 1`); err != nil {
+		t.Fatalf("recording a read: %v", err)
 	}
 
 	// What references a merge request references the new table: deleting

@@ -375,48 +375,79 @@ func (g *gitHub) reviewDecision(ctx context.Context, token, path, author string,
 // checks reads what the checks of a commit came to: its check runs, the
 // statuses set on it, and whether GitHub Actions waits for a maintainer to
 // approve running its workflows, which GitHub shows as a check suite of
-// theirs needing action.
+// theirs needing action. A read the token may not make, as a fine-grained
+// token without the permission for commit statuses, leaves out only what it
+// would have read; where the token may make none, checks fails with the
+// first of those errors.
 func (g *gitHub) checks(ctx context.Context, token, commit string, cond *Conditional) (Checks, error) {
 	var sum checkSum
+	var refused error
+	reads := 0
+	// tally says whether a read came back, keeping the first the token may
+	// not make; any other error fails the checks.
+	tally := func(err error) (bool, error) {
+		switch {
+		case err == nil:
+			reads++
+			return true, nil
+		case secondary(err):
+			if refused == nil {
+				refused = err
+			}
+			return false, nil
+		}
+		return false, err
+	}
+
 	runs, err := getConditional[gitHubCheckRuns](ctx, g.c, token, commit+"/check-runs?per_page=100", cond)
+	ok, err := tally(err)
 	if err != nil {
 		return Checks{}, err
 	}
-	for _, run := range runs.CheckRuns {
-		actions := run.App != nil && run.App.Slug == "github-actions"
-		switch {
-		case run.Status != "completed":
-			sum.add(ChecksPending)
-		case run.Conclusion == "success", run.Conclusion == "neutral", run.Conclusion == "skipped":
-			sum.add(ChecksPassed)
-		case run.Conclusion == "action_required" && actions:
-			sum.add(ChecksWaiting)
-		default:
-			sum.add(ChecksFailed)
+	if ok {
+		for _, run := range runs.CheckRuns {
+			actions := run.App != nil && run.App.Slug == "github-actions"
+			switch {
+			case run.Status != "completed":
+				sum.add(ChecksPending)
+			case run.Conclusion == "success", run.Conclusion == "neutral", run.Conclusion == "skipped":
+				sum.add(ChecksPassed)
+			case run.Conclusion == "action_required" && actions:
+				sum.add(ChecksWaiting)
+			default:
+				sum.add(ChecksFailed)
+			}
 		}
 	}
 	statuses, err := getConditional[gitHubCombinedStatus](ctx, g.c, token, commit+"/status?per_page=100", cond)
-	if err != nil {
+	if ok, err = tally(err); err != nil {
 		return Checks{}, err
 	}
-	for _, s := range statuses.Statuses {
-		switch s.State {
-		case "success":
-			sum.add(ChecksPassed)
-		case "pending":
-			sum.add(ChecksPending)
-		default:
-			sum.add(ChecksFailed)
+	if ok {
+		for _, s := range statuses.Statuses {
+			switch s.State {
+			case "success":
+				sum.add(ChecksPassed)
+			case "pending":
+				sum.add(ChecksPending)
+			default:
+				sum.add(ChecksFailed)
+			}
 		}
 	}
 	suites, err := getConditional[gitHubCheckSuites](ctx, g.c, token, commit+"/check-suites?per_page=100", cond)
-	if err != nil {
+	if ok, err = tally(err); err != nil {
 		return Checks{}, err
 	}
-	for _, suite := range suites.CheckSuites {
-		if suite.App != nil && suite.App.Slug == "github-actions" && suite.Conclusion == "action_required" {
-			sum.waiting = true
+	if ok {
+		for _, suite := range suites.CheckSuites {
+			if suite.App != nil && suite.App.Slug == "github-actions" && suite.Conclusion == "action_required" {
+				sum.waiting = true
+			}
 		}
+	}
+	if reads == 0 {
+		return Checks{}, refused
 	}
 	return sum.checks(), nil
 }

@@ -91,6 +91,45 @@ func TestPullRequestMergedUpstreamMergesItsMergeRequest(t *testing.T) {
 	}
 }
 
+func TestPullRequestMergedUpstreamIsMergedAgainWhereMergingFailed(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	mr, forge := e.openPullRequest(t)
+
+	// Recording the merge fails, as when devpad stops meanwhile.
+	if _, err := e.db.Exec(`CREATE TRIGGER refuse_upstream BEFORE UPDATE OF merged_by ON merge_requests
+		WHEN NEW.merged_by = 'upstream' BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	forge.read(PullRequestReading{State: PullRequestMerged, HeadSHA: "head1", MergeSHA: "upstream1"})
+	e.svc.readPullRequest(ctx, mr.ID)
+	if got := e.mergeRequest(t, mr.ID); got.Status != StatusOpen {
+		t.Fatalf("merge request %+v", got)
+	}
+	// The pull request isn't recorded merged, so it is still followed.
+	if pr := e.pullRequest(t, mr.ID); pr.State != PullRequestOpen || pr.CheckedAt != nil {
+		t.Fatalf("pull request %+v", pr)
+	}
+	followed, err := e.svc.repo.ListFollowedPullRequests(ctx)
+	if err != nil || len(followed) != 1 {
+		t.Fatalf("following %+v (%v)", followed, err)
+	}
+
+	if _, err := e.db.Exec(`DROP TRIGGER refuse_upstream`); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.readPullRequest(ctx, mr.ID)
+	if got := e.mergeRequest(t, mr.ID); got.Status != StatusMerged || got.MergedBy != MergedByUpstream {
+		t.Fatalf("merge request %+v", got)
+	}
+	if pr := e.pullRequest(t, mr.ID); pr.State != PullRequestMerged || pr.NeedsYou != NeedNone {
+		t.Fatalf("pull request %+v", pr)
+	}
+	if !slices.Equal(e.tasks.merged, []int64{e.taskID}) {
+		t.Fatalf("tasks merged: %v", e.tasks.merged)
+	}
+}
+
 func TestPullRequestMergedWithoutLaterCommitsLeavesItsMergeRequestOpen(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
@@ -165,6 +204,26 @@ func TestPullRequestClosedUpstreamNeedsYou(t *testing.T) {
 	e.svc.readPullRequest(ctx, mr.ID)
 	if pr := e.pullRequest(t, mr.ID); pr.State != PullRequestOpen || pr.NeedsYou != NeedNone {
 		t.Fatalf("reopened: %+v", pr)
+	}
+}
+
+func TestPullRequestOfAClosedMergeRequestNeedsYouNoMore(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	mr, forge := e.openPullRequest(t)
+
+	forge.read(PullRequestReading{State: PullRequestClosed})
+	e.svc.readPullRequest(ctx, mr.ID)
+	if needing, err := e.svc.PullRequestsNeedingYou(ctx, e.owner); err != nil || len(needing) != 1 {
+		t.Fatalf("needing you: %+v, %v", needing, err)
+	}
+	// Closed without the user opening it, as when its task is cancelled:
+	// neither is followed now, so no read clears what needed them.
+	if _, err := e.svc.Close(ctx, e.owner, e.pid(), mr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if needing, err := e.svc.PullRequestsNeedingYou(ctx, e.owner); err != nil || len(needing) != 0 {
+		t.Fatalf("a closed merge request still needs you: %+v, %v", needing, err)
 	}
 }
 
