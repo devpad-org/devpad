@@ -174,7 +174,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   font-weight: 500;
 }
 
@@ -183,12 +183,12 @@ onUnmounted(() => {
   align-items: center;
   gap: var(--space-2);
   color: var(--text-tertiary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .pop-route {
   margin: 0;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
