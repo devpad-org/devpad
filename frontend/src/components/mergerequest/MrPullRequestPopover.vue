@@ -9,8 +9,10 @@ import { useMergeRequest } from './useMergeRequest'
 // request's branch, at the head it showed when it opened, to your fork or
 // the upstream, and opens a pull request on the upstream from it. Its title
 // and description start from the merge request's, for you to edit first:
-// maintainers and anyone who can see the upstream read them. Escape closes
-// it through the modal, which knows what is on top.
+// maintainers and anyone who can see the upstream read them. One longer
+// than the forge takes, as a long merge request's can be, is said beside it
+// and can't be sent. Escape closes it through the modal, which knows what
+// is on top.
 const {
   mr,
   busy,
@@ -22,6 +24,8 @@ const {
   pullRequestBody,
   pullRequestAsDraft,
   pullRequestError,
+  pullRequestTitleProblem,
+  pullRequestBodyProblem,
   pullRequestWarnings,
   openPullRequest,
 } = useMergeRequest()
@@ -34,6 +38,15 @@ const ready = computed(() => Boolean(target.value?.ready))
 // The merge request has moved since the popover opened, so the commit it
 // would push isn't the one it shows now.
 const moved = computed(() => Boolean(mr.value && pullRequestHead.value && mr.value.headSha !== pullRequestHead.value))
+// It opens only with a title and description the forge would be sent.
+const canOpen = computed(
+  () =>
+    ready.value &&
+    !moved.value &&
+    pullRequestTitle.value.trim() !== '' &&
+    !pullRequestTitleProblem.value &&
+    !pullRequestBodyProblem.value,
+)
 
 watch(pullRequestOpen, (open) => {
   if (open) void nextTick(() => titleInput.value?.focus())
@@ -105,11 +118,21 @@ onUnmounted(() => {
             v-model="pullRequestTitle"
             class="form-input"
             type="text"
-            maxlength="240"
+            :maxlength="target.titleMax || undefined"
+            :aria-invalid="pullRequestTitleProblem ? true : undefined"
             autocomplete="off"
           />
+          <p v-if="pullRequestTitleProblem" class="form-error">{{ pullRequestTitleProblem }}</p>
           <label class="form-label" for="mr-pr-body">Description</label>
-          <textarea id="mr-pr-body" v-model="pullRequestBody" class="form-input form-textarea" rows="8" placeholder="Markdown" />
+          <textarea
+            id="mr-pr-body"
+            v-model="pullRequestBody"
+            class="form-input form-textarea"
+            rows="8"
+            placeholder="Markdown"
+            :aria-invalid="pullRequestBodyProblem ? true : undefined"
+          />
+          <p v-if="pullRequestBodyProblem" class="form-error">{{ pullRequestBodyProblem }}</p>
           <p v-if="pullRequestDraft?.issue" class="form-hint pop-hint">
             <span class="mono">Fixes #{{ pullRequestDraft.issue }}</span> closes the issue the task was made from once the pull request merges.
           </p>
@@ -126,7 +149,7 @@ onUnmounted(() => {
         <p v-if="pullRequestError" class="form-error">{{ pullRequestError }}</p>
         <div class="pop-actions">
           <button class="btn btn-secondary btn-sm" @click="pullRequestOpen = false">Cancel</button>
-          <button class="btn btn-primary btn-sm" :disabled="busy || !ready || moved || !pullRequestTitle.trim()" @click="openPullRequest">
+          <button class="btn btn-primary btn-sm" :disabled="busy || !canOpen" @click="openPullRequest">
             <span v-if="busy" class="spinner spinner-sm" />
             <MrIcon v-else name="external" :size="13" />
             {{ busy ? 'Opening…' : 'Open pull request' }}

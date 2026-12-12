@@ -32,7 +32,7 @@ import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import type { Pipeline } from '@/api/pipelines'
 import { PIPELINE_COPY } from '@/components/pipeline/pipelineCopy'
 import { sentence } from '@/components/pipeline/pipelineFormat'
-import { STRATEGIES, authorName, autoMergeReason, dirName, errorText, plural, type Author, type Tone } from './format'
+import { STRATEGIES, authorName, autoMergeReason, dirName, errorText, plural, tooLong, type Author, type Tone } from './format'
 import { createMrPipelines } from './useMrPipelines'
 
 // The key of the toast that says what an action here did, so only the
@@ -261,6 +261,15 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     const d = pullRequestDraft.value
     return d !== null && (pullRequestTitle.value !== d.title || pullRequestBody.value !== d.body)
   })
+  // Why the forge wouldn't be sent the title or the description as it
+  // stands: longer than it takes, as one started from a long merge request's
+  // can be. Empty when it would.
+  const pullRequestTitleProblem = computed(() =>
+    tooLong('title', pullRequestTitle.value.trim(), pullRequestDraft.value?.target.titleMax ?? 0),
+  )
+  const pullRequestBodyProblem = computed(() =>
+    tooLong('description', pullRequestBody.value, pullRequestDraft.value?.target.bodyMax ?? 0),
+  )
   // An open merge request of a project with an upstream can become a pull
   // request there, once.
   const canOpenPullRequest = computed(() => isOpen.value && Boolean(project.value?.upstreamUrl) && !mr.value?.pullRequest)
@@ -1046,11 +1055,14 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
 
   // Pushes the branch at the head the popover opened on and opens the pull
   // request; the server refuses it if the merge request has moved since.
+  // Not with a title or description the forge wouldn't be sent, which
+  // would push the branch for a pull request that couldn't open.
   function openPullRequest() {
     if (!pullRequestTitle.value.trim()) {
       pullRequestError.value = 'Give the pull request a title'
       return
     }
+    if (pullRequestTitleProblem.value || pullRequestBodyProblem.value) return
     void act(async () => {
       const res = await mergeRequestApi.openPullRequest(projectId.value, mrId.value, {
         title: pullRequestTitle.value.trim(),
@@ -1061,7 +1073,12 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
       pullRequestOpen.value = false
       pullRequestDraft.value = null
       const pr = res.pullRequest
-      showNotice(`Opened ${pr.draft ? 'draft ' : ''}pull request #${pr.number} on ${pr.repo}.`)
+      const named = `${pr.draft ? 'draft ' : ''}pull request #${pr.number} on ${pr.repo}`
+      showNotice(
+        res.existing
+          ? `Linked your ${named}, which was open from ${pr.headBranch} already. Its title and description are as they were.`
+          : `Opened ${named}.`,
+      )
       await refreshAll()
     }, pullRequestError)
   }
@@ -1184,6 +1201,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     pullRequestBody,
     pullRequestAsDraft,
     pullRequestError,
+    pullRequestTitleProblem,
+    pullRequestBodyProblem,
     pullRequestWarnings,
     canOpenPullRequest,
     openPullRequest,

@@ -130,15 +130,39 @@ func TestGitHubOpenPullRequest(t *testing.T) {
 		srv := newFakeForge(t)
 		srv.answer("POST /repos/acme/widget/pulls", 422, nil, `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"A pull request already exists for me:task/7-fix."}]}`)
 		srv.mux.HandleFunc("GET /repos/acme/widget/pulls", func(w http.ResponseWriter, r *http.Request) {
-			if q := r.URL.Query(); q.Get("head") != "me:task/7-fix" || q.Get("state") != "open" {
+			if q := r.URL.Query(); q.Get("head") != "me:task/7-fix" || q.Get("base") != "main" || q.Get("state") != "open" {
 				t.Errorf("asked for %v", q)
 			}
-			w.Write([]byte(`[{"number":9}]`))
+			// The same branch of another fork the account has is another
+			// pull request, as is one whose fork is gone.
+			w.Write([]byte(`[
+				{"number":7,"head":{"ref":"task/7-fix","repo":null},"base":{"ref":"main"}},
+				{"number":8,"head":{"ref":"task/7-fix","repo":{"full_name":"me/widget-old"}},"base":{"ref":"main"}},
+				{"number":9,"draft":true,"user":{"login":"Me"},"head":{"ref":"task/7-fix","repo":{"full_name":"Me/Widget"}},"base":{"ref":"main"}}
+			]`))
 		})
 		_, err := newForge(t, srv.host(KindGitHub)).OpenPullRequest(ctx, "ghp_x", "acme/widget", spec)
 		var exists *PullRequestExistsError
-		if !errors.As(err, &exists) || exists.Number != 9 || !errors.Is(err, ErrPullRequestExists) {
+		if !errors.As(err, &exists) || exists.Number != 9 || exists.Author != "Me" || !exists.Draft || !errors.Is(err, ErrPullRequestExists) {
 			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("a pull request that isn't from the branch into the base isn't the one", func(t *testing.T) {
+		for _, listed := range []string{
+			// GitHub ignores a head it can't read and lists them all.
+			`[{"number":3,"head":{"ref":"other","repo":{"full_name":"me/widget"}},"base":{"ref":"main"}}]`,
+			`[{"number":4,"head":{"ref":"task/7-fix","repo":{"full_name":"me/widget"}},"base":{"ref":"release"}}]`,
+			`[{"number":5}]`,
+		} {
+			srv := newFakeForge(t)
+			srv.answer("POST /repos/acme/widget/pulls", 422, nil, `{"message":"Validation Failed"}`)
+			srv.answer("GET /repos/acme/widget/pulls", 200, nil, listed)
+			_, err := newForge(t, srv.host(KindGitHub)).OpenPullRequest(ctx, "ghp_x", "acme/widget", spec)
+			var apiErr *APIError
+			if errors.Is(err, ErrPullRequestExists) || !errors.As(err, &apiErr) || apiErr.Status != 422 {
+				t.Errorf("%s: got %v", listed, err)
+			}
 		}
 	})
 
@@ -269,15 +293,30 @@ func TestGitLabOpenPullRequest(t *testing.T) {
 		projects(srv)
 		srv.answer("POST /api/v4/projects/{id}/merge_requests", 409, nil, `{"message":["Another open merge request already exists for this source branch: !2"]}`)
 		srv.mux.HandleFunc("GET /api/v4/projects/{id}/merge_requests", func(w http.ResponseWriter, r *http.Request) {
-			if r.PathValue("id") != "acme/widget" || r.URL.Query().Get("source_branch") != "task/7-fix" {
+			if q := r.URL.Query(); r.PathValue("id") != "acme/widget" || q.Get("source_branch") != "task/7-fix" || q.Get("target_branch") != "main" || q.Get("state") != "opened" {
 				t.Errorf("listed %s %v", r.PathValue("id"), r.URL.Query())
 			}
 			// The same branch name, from another fork, is someone else's.
-			w.Write([]byte(`[{"iid":1,"source_project_id":99},{"iid":2,"source_project_id":7}]`))
+			w.Write([]byte(`[
+				{"iid":1,"source_project_id":99,"source_branch":"task/7-fix","target_branch":"main","author":{"username":"them"}},
+				{"iid":2,"source_project_id":7,"source_branch":"task/7-fix","target_branch":"main","work_in_progress":true,"author":{"username":"me"}}
+			]`))
 		})
 		_, err := newForge(t, srv.host(KindGitLab)).OpenPullRequest(ctx, "glpat-x", "acme/widget", spec)
 		var exists *PullRequestExistsError
-		if !errors.As(err, &exists) || exists.Number != 2 {
+		if !errors.As(err, &exists) || exists.Number != 2 || exists.Author != "me" || !exists.Draft {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("a merge request into another branch isn't the one", func(t *testing.T) {
+		srv := newFakeForge(t)
+		projects(srv)
+		srv.answer("POST /api/v4/projects/{id}/merge_requests", 409, nil, `{"message":["Another open merge request already exists for this source branch: !2"]}`)
+		srv.answer("GET /api/v4/projects/{id}/merge_requests", 200, nil, `[{"iid":2,"source_project_id":7,"source_branch":"task/7-fix","target_branch":"release"}]`)
+		_, err := newForge(t, srv.host(KindGitLab)).OpenPullRequest(ctx, "glpat-x", "acme/widget", spec)
+		var apiErr *APIError
+		if errors.Is(err, ErrPullRequestExists) || !errors.As(err, &apiErr) || apiErr.Status != 409 {
 			t.Fatalf("got %v", err)
 		}
 	})

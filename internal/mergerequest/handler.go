@@ -132,12 +132,18 @@ func (h *Handler) HandlePullRequestDraft(w http.ResponseWriter, r *http.Request)
 			"headRepoUrl": t.HeadRepoURL,
 			"viaFork":     t.ViaFork,
 			"login":       t.Login,
+			// The most characters of a title and of a description devpad
+			// sends the forge, 0 where it reaches none.
+			"titleMax": t.TitleMax,
+			"bodyMax":  t.BodyMax,
 		},
 	}})
 }
 
 // HandleOpenPullRequest pushes a merge request's branch and opens a pull
-// request from it on the project's upstream.
+// request from it on the project's upstream: 201 for one the forge opened,
+// 200 with existing set for the user's own that was open from the branch
+// already, which the merge request keeps as it is.
 func (h *Handler) HandleOpenPullRequest(w http.ResponseWriter, r *http.Request) {
 	user, projectID, mrID, ok := params(w, r)
 	if !ok {
@@ -157,7 +163,11 @@ func (h *Handler) HandleOpenPullRequest(w http.ResponseWriter, r *http.Request) 
 		handleServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"pullRequest": pullRequestResponse(pr)})
+	status := http.StatusCreated
+	if pr.Existing {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{"pullRequest": pullRequestResponse(pr), "existing": pr.Existing})
 }
 
 // HandleDiff lists the files a merge request changes, and those of them
@@ -468,6 +478,10 @@ func handleServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrPullRequestRefused):
 		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrPullRequestUnrecorded):
+		// Devpad's failure, which the service logged, but the pull request
+		// is open: the message names it and says what to do.
+		writeError(w, http.StatusInternalServerError, err.Error())
 	case errors.Is(err, ErrInvalidState), errors.Is(err, task.ErrInvalidState),
 		errors.Is(err, project.ErrNotReady), errors.Is(err, project.ErrSandboxLimit),
 		errors.Is(err, project.ErrBranchInUse), errors.Is(err, project.ErrBranchPublishing), errors.Is(err, project.ErrDeleting):

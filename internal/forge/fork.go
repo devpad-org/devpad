@@ -11,12 +11,12 @@ import (
 )
 
 const (
-	// maxPullRequestTitleRunes bounds a pull request's title; GitHub's are
+	// MaxPullRequestTitleRunes bounds a pull request's title; GitHub's are
 	// 256 at most, GitLab's 255 with its "Draft: " prefix taken off.
-	maxPullRequestTitleRunes = 240
-	// maxPullRequestBodyRunes bounds a pull request's description, under
+	MaxPullRequestTitleRunes = 240
+	// MaxPullRequestBodyRunes bounds a pull request's description, under
 	// GitHub's limit of 65536.
-	maxPullRequestBodyRunes = 60000
+	MaxPullRequestBodyRunes = 60000
 )
 
 // ForkError is a repository that can't be the project's fork, saying why as
@@ -274,8 +274,8 @@ type OpenedPullRequest struct {
 	Draft  bool
 	// HeadRepo is the repository its branch is on.
 	HeadRepo string
-	// Existing is the pull request open from the branch already, where the
-	// forge refused another for it and devpad found it.
+	// Existing is the pull request open from the branch into the base
+	// already, where the forge refused another for it and devpad found it.
 	Existing *PullRequestRef
 }
 
@@ -283,6 +283,10 @@ type OpenedPullRequest struct {
 type PullRequestRef struct {
 	Number int64
 	URL    string
+	// Own says the forge names the user's own account as the one that
+	// opened it, and Draft that it is a draft.
+	Own   bool
+	Draft bool
 }
 
 func (s *service) OpenPullRequest(ctx context.Context, userID, projectID int64, in PullRequestInput) (OpenedPullRequest, error) {
@@ -327,7 +331,12 @@ func (s *service) OpenPullRequest(ctx context.Context, userID, projectID int64, 
 		out.Status = RepoPullRequestExists
 		out.Message = fmt.Sprintf("a pull request is open from %s on %s already", in.Branch, head)
 		if exists.Number > 0 {
-			out.Existing = &PullRequestRef{Number: exists.Number, URL: pullRequestURL(t.host, t.path, exists.Number)}
+			out.Existing = &PullRequestRef{
+				Number: exists.Number,
+				URL:    pullRequestURL(t.host, t.path, exists.Number),
+				Own:    t.login != "" && strings.EqualFold(exists.Author, t.login),
+				Draft:  exists.Draft,
+			}
 			out.Message = fmt.Sprintf("pull request #%d is open from %s on %s already: %s", exists.Number, in.Branch, head, out.Existing.URL)
 		}
 		return out, nil
@@ -357,6 +366,15 @@ func validBranch(name string) bool {
 	return name != "" && len(name) <= 255 && !strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) })
 }
 
+// CheckPullRequest says why devpad won't send a pull request's title or
+// description, with ErrInvalidPullRequest, and nil where it will. It is
+// what OpenPullRequest checks, for a caller to ask before it pushes the
+// branch of a pull request that couldn't open.
+func CheckPullRequest(title, body string) error {
+	_, _, err := cleanPullRequest(title, body)
+	return err
+}
+
 // cleanPullRequest checks a pull request's title and description: a title
 // of one line, and a description cleaned as an issue's is, of characters
 // that can hide text or reorder what's shown, each no longer than a forge
@@ -366,16 +384,16 @@ func cleanPullRequest(title, body string) (string, string, error) {
 	switch {
 	case title == "":
 		return "", "", fmt.Errorf("%w: give it a title", ErrInvalidPullRequest)
-	case utf8.RuneCountInString(title) > maxPullRequestTitleRunes:
-		return "", "", fmt.Errorf("%w: the title is longer than %d characters", ErrInvalidPullRequest, maxPullRequestTitleRunes)
+	case utf8.RuneCountInString(title) > MaxPullRequestTitleRunes:
+		return "", "", fmt.Errorf("%w: the title is longer than %d characters", ErrInvalidPullRequest, MaxPullRequestTitleRunes)
 	case strings.ContainsFunc(title, func(r rune) bool {
 		return r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 	}):
 		return "", "", fmt.Errorf("%w: the title must be one line of text", ErrInvalidPullRequest)
 	}
-	if utf8.RuneCountInString(body) > maxPullRequestBodyRunes {
-		return "", "", fmt.Errorf("%w: the description is longer than %d characters", ErrInvalidPullRequest, maxPullRequestBodyRunes)
+	if utf8.RuneCountInString(body) > MaxPullRequestBodyRunes {
+		return "", "", fmt.Errorf("%w: the description is longer than %d characters", ErrInvalidPullRequest, MaxPullRequestBodyRunes)
 	}
-	body, _ = cleanBody(strings.TrimSpace(body), maxPullRequestBodyRunes)
+	body, _ = cleanBody(strings.TrimSpace(body), MaxPullRequestBodyRunes)
 	return title, body, nil
 }

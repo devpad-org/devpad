@@ -113,11 +113,21 @@ func (f mergeRequestForges) Target(ctx context.Context, userID, projectID int64)
 		HeadRepoURL: t.HeadRepoURL,
 		ViaFork:     t.ViaFork,
 		Login:       t.Login,
+		TitleMax:    forge.MaxPullRequestTitleRunes,
+		BodyMax:     forge.MaxPullRequestBodyRunes,
 	}
 	if !out.Ready {
 		out.Problem = sentence(t.Problem())
 	}
 	return out, nil
+}
+
+func (f mergeRequestForges) Check(title, body string) error {
+	err := forge.CheckPullRequest(title, body)
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", mergerequest.ErrInvalidInput, strings.TrimPrefix(err.Error(), forge.ErrInvalidPullRequest.Error()+": "))
 }
 
 func (f mergeRequestForges) Open(ctx context.Context, userID, projectID int64, spec mergerequest.PullRequestSpec) (*mergerequest.OpenedPullRequest, error) {
@@ -136,6 +146,12 @@ func (f mergeRequestForges) Open(ctx context.Context, userID, projectID int64, s
 		return nil, fmt.Errorf("%w: %s", mergerequest.ErrPullRequestRefused, err.Error())
 	case err != nil:
 		return nil, err
+	}
+	if e := o.Existing; o.Status == forge.RepoPullRequestExists && e != nil && e.Own {
+		// The user's own pull request from this branch into this base is
+		// the one asked for, as one an earlier request opened without
+		// devpad hearing of it. Another account's is refused below.
+		return &mergerequest.OpenedPullRequest{Host: o.Host, Repo: o.Path, Number: e.Number, URL: e.URL, Draft: e.Draft, Existing: true}, nil
 	}
 	if o.Status != forge.RepoOK {
 		return nil, fmt.Errorf("%w: %s", mergerequest.ErrPullRequestRefused, o.Problem())

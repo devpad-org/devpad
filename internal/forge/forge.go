@@ -175,10 +175,14 @@ type PullRequest struct {
 }
 
 // PullRequestExistsError is the forge refusing a pull request because one is
-// open from its branch already. Number is that one's, 0 where devpad
-// couldn't find it. It matches ErrPullRequestExists.
+// open from its branch into its base already. Number is that one's, 0 where
+// devpad couldn't find it, Author the login of the account that opened it
+// and Draft whether it is a draft, as the forge says. It matches
+// ErrPullRequestExists.
 type PullRequestExistsError struct {
 	Number int64
+	Author string
+	Draft  bool
 }
 
 func (e *PullRequestExistsError) Error() string {
@@ -219,9 +223,9 @@ type Forge interface {
 	CreateFork(ctx context.Context, token, path string) (Repo, error)
 	// OpenPullRequest opens a pull request on the repository at path. It
 	// fails with a *PullRequestExistsError where one is open from the
-	// branch already, with ErrRepoNotFound as Repo does, and with an
-	// *APIError where the forge refuses it, as for a base branch it doesn't
-	// have or a branch with nothing the base lacks.
+	// branch into the base already, with ErrRepoNotFound as Repo does, and
+	// with an *APIError where the forge refuses it, as for a base branch it
+	// doesn't have or a branch with nothing the base lacks.
 	OpenPullRequest(ctx context.Context, token, path string, spec PullRequestSpec) (PullRequest, error)
 }
 

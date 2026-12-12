@@ -217,11 +217,28 @@ func TestOpenPullRequest(t *testing.T) {
 		env := forkEnv(t)
 		env.projects.forks[1] = "me/widget"
 		env.github.answer("POST /repos/acme/widget/pulls", 422, nil, `{"message":"Validation Failed"}`)
-		env.github.answer("GET /repos/acme/widget/pulls", 200, nil, `[{"number":9}]`)
+		env.github.answer("GET /repos/acme/widget/pulls", 200, nil, `[{"number":9,"draft":true,"user":{"login":"Me"},"head":{"ref":"task/7-fix","repo":{"full_name":"me/widget"}},"base":{"ref":"main"}}]`)
 		got, err := env.svc.OpenPullRequest(ctx, 1, 1, in)
 		if err != nil || got.Status != RepoPullRequestExists || got.Existing == nil || got.Existing.URL != "https://github.com/acme/widget/pull/9" ||
 			!strings.Contains(got.Problem(), "pull request #9 is open from task/7-fix") {
 			t.Fatalf("got %+v, %v", got, err)
+		}
+		// It is the account's own, a draft, which the forge's answer says.
+		if got.Path != "acme/widget" || got.Host != "github.com" || !got.Existing.Own || !got.Existing.Draft {
+			t.Fatalf("got %+v of %+v", got.Existing, got)
+		}
+	})
+
+	t.Run("one another account opened isn't the user's own", func(t *testing.T) {
+		for _, author := range []string{`{"login":"them"}`, `{}`} {
+			env := forkEnv(t)
+			env.projects.forks[1] = "me/widget"
+			env.github.answer("POST /repos/acme/widget/pulls", 422, nil, `{"message":"Validation Failed"}`)
+			env.github.answer("GET /repos/acme/widget/pulls", 200, nil, `[{"number":9,"user":`+author+`,"head":{"ref":"task/7-fix","repo":{"full_name":"me/widget"}},"base":{"ref":"main"}}]`)
+			got, err := env.svc.OpenPullRequest(ctx, 1, 1, in)
+			if err != nil || got.Status != RepoPullRequestExists || got.Existing == nil || got.Existing.Number != 9 || got.Existing.Own {
+				t.Fatalf("%s: got %+v, %v", author, got, err)
+			}
 		}
 	})
 
@@ -242,8 +259,8 @@ func TestOpenPullRequest(t *testing.T) {
 		for _, bad := range []PullRequestInput{
 			{Fork: "me/widget", Branch: "b", Base: "main", Title: "  "},
 			{Fork: "me/widget", Branch: "b", Base: "main", Title: "two\nlines"},
-			{Fork: "me/widget", Branch: "b", Base: "main", Title: strings.Repeat("x", maxPullRequestTitleRunes+1)},
-			{Fork: "me/widget", Branch: "b", Base: "main", Title: "t", Body: strings.Repeat("x", maxPullRequestBodyRunes+1)},
+			{Fork: "me/widget", Branch: "b", Base: "main", Title: strings.Repeat("x", MaxPullRequestTitleRunes+1)},
+			{Fork: "me/widget", Branch: "b", Base: "main", Title: "t", Body: strings.Repeat("x", MaxPullRequestBodyRunes+1)},
 			{Fork: "me/widget", Branch: "a b", Base: "main", Title: "t"},
 		} {
 			if _, err := env.svc.OpenPullRequest(ctx, 1, 1, bad); !errors.Is(err, ErrInvalidPullRequest) {

@@ -80,6 +80,10 @@ export interface PullRequestTarget {
   viaFork: boolean
   // Your account on the forge, whose token opens it.
   login: string
+  // The most characters of a title and of a description devpad sends the
+  // forge; 0 where it reaches none.
+  titleMax: number
+  bodyMax: number
 }
 
 // What opening a pull request from a merge request starts from.
@@ -361,12 +365,14 @@ export const mergeRequestApi = {
 
   // Pushes the branch, at headSha, which must still be the merge request's
   // head, to your fork or the upstream, and opens a pull request from it on
-  // the upstream.
+  // the upstream. Where your own pull request was open from the branch
+  // already, the merge request keeps that one as it is, and existing says
+  // so: its title, description and draft state are the forge's, not input's.
   openPullRequest(
     projectId: number,
     id: number,
     input: { title: string; body: string; draft: boolean; headSha: string },
-  ): Promise<{ pullRequest: PullRequest }> {
+  ): Promise<{ pullRequest: PullRequest; existing: boolean }> {
     return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/pull-request`, input)
   },
 

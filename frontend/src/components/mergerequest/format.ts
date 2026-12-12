@@ -152,3 +152,15 @@ export function fileStatusLabel(file: RepoDiffFile): string {
 export function errorText(e: unknown, fallback: string): string {
   return e instanceof Error ? e.message : fallback
 }
+
+// Says that text is longer than max characters, counted as the server
+// counts them (a character outside the basic plane is one, not two); empty
+// when it isn't, or when there is no limit (0).
+export function tooLong(what: string, text: string, max: number): string {
+  // No text has more characters than UTF-16 units, so most need no count.
+  if (!max || text.length <= max) return ''
+  let count = 0
+  for (const _ of text) count++
+  if (count <= max) return ''
+  return `The ${what} is ${count.toLocaleString('en-US')} characters long. It can be ${max.toLocaleString('en-US')} at most.`
+}

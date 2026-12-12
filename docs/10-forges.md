@@ -78,13 +78,18 @@ The card warns when devpad can no longer push to the fork, as when it has been d
 A merge request can become a pull request on the upstream (a merge request, on GitLab). In a project with an upstream on github.com or gitlab.com, **Open pull request**, at the top of an open merge request, opens a form:
 
 - It says where the pull request goes. Devpad pushes the merge request's branch, at the commit the merge request shows, to [your fork](#fork), or to the upstream itself when the project has no fork. It then opens the pull request on the upstream, into the branch with the same name as the merge request's target.
-- **Title** and **Description** start from the merge request's. Where the merge request's task was [made from one of the upstream's issues](#issues), the description ends with `Fixes #N`, which closes the issue when the pull request merges. Edit both before you send them: the upstream's maintainers, and anyone who can see the upstream, read them.
+- **Title** and **Description** start from the merge request's. Where the merge request's task was [made from one of the upstream's issues](#issues), the description ends with `Fixes #N`, which closes the issue when the pull request merges. Edit both before you send them: the upstream's maintainers, and anyone who can see the upstream, read them. A title or description longer than the forge takes, as one that started from a long merge request's can be, is marked, and the form doesn't send it until you shorten it.
 - **Open as a draft** opens a draft pull request. On GitLab, that's one whose title starts with `Draft:`.
 - It warns when the merge request's [pipeline](/docs/pipelines#merge-gate) hasn't let it merge, or when a review asked for changes. Neither stops you: the upstream's maintainers decide what they take.
 
 A pull request from a fork in your own account lets the upstream's maintainers push to its branch, as **Allow edits by maintainers** does on GitHub.
 
-Devpad never pushes over commits it doesn't have: if the branch on your fork or on the upstream has commits the merge request's branch lacks, it refuses and says so. It also refuses when the merge request has moved to another commit since you opened the form, and when a pull request is already open from that branch, which it names.
+Devpad never pushes over commits it doesn't have: if the branch on your fork or on the upstream has commits the merge request's branch lacks, it refuses and says so. It also refuses when the merge request has moved to another commit since you opened the form. It checks the title and description before it pushes anything.
+
+The forge takes one open pull request from a branch into a branch. If one is already open from the merge request's branch into its target, what devpad does depends on whose it is:
+
+- **Your own account's**: the merge request links to it, and devpad says it did. That pull request keeps the title, description and draft state it has; the ones in the form aren't sent. This is how a pull request that opened without devpad hearing of it gets linked, as when the forge answered too late: press **Open pull request** again.
+- **Another account's**: devpad refuses and names the pull request.
 
 Once the pull request is open, the merge request links to it beside its branches, and **Open pull request** goes away: a merge request has one pull request at most. Nothing else changes in devpad. The merge request stays open, and can still be merged, closed or sent back to its task's agent. Only you open pull requests: no agent or assistant can, and devpad never opens one by itself.
 

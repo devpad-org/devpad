@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 	"unicode"
@@ -19,11 +20,27 @@ import (
 // to open a pull request from it into the branch of its target's name. The
 // merge request keeps the pull request, one at most, and can still merge
 // locally.
+//
+// The forge can open the pull request without devpad hearing of it: the
+// answer is lost, devpad stops, or the record fails. Asking again then finds
+// the user's own pull request open from the branch into the base already,
+// and the merge request keeps that one. One another account opened is still
+// refused.
 
-// ErrPullRequestRefused is a pull request that couldn't open: the forge
-// can't be reached with the user's token, has nowhere to push the branch,
-// or refused it. Its message says why.
-var ErrPullRequestRefused = errors.New("couldn't open the pull request")
+var (
+	// ErrPullRequestRefused is a pull request that couldn't open: the forge
+	// can't be reached with the user's token, has nowhere to push the
+	// branch, or refused it. Its message says why.
+	ErrPullRequestRefused = errors.New("couldn't open the pull request")
+	// ErrPullRequestUnrecorded is a pull request the forge opened that
+	// devpad couldn't record. Its message names the pull request and says
+	// what to do.
+	ErrPullRequestUnrecorded = errors.New("devpad couldn't record the pull request")
+)
+
+// pullRequestOpenTimeout bounds asking the forge for a pull request and
+// recording it, which the request that asked ending doesn't stop.
+const pullRequestOpenTimeout = time.Minute
 
 // PullRequest is the pull request a merge request became on the project's
 // upstream.
@@ -47,6 +64,10 @@ type PullRequest struct {
 	BaseBranch string
 	Draft      bool
 	OpenedAt   time.Time
+	// Existing says the forge had it open already when the user asked for
+	// it, so it has the title and description it had, not those asked for.
+	// Only OpenPullRequest sets it.
+	Existing bool
 }
 
 // PullRequestTarget is where a pull request from a project's merge requests
@@ -69,6 +90,10 @@ type PullRequestTarget struct {
 	ViaFork     bool
 	// Login is the account whose token devpad uses on the forge.
 	Login string
+	// TitleMax and BodyMax are the most characters of a title and of a
+	// description devpad sends the forge; 0 where it reaches none.
+	TitleMax int
+	BodyMax  int
 }
 
 // PullRequestSpec is a pull request to open on the project's upstream, from
@@ -91,6 +116,9 @@ type OpenedPullRequest struct {
 	Number int64
 	URL    string
 	Draft  bool
+	// Existing says the forge opened nothing new: the user's own pull
+	// request was open from the branch into the base already.
+	Existing bool
 }
 
 // PullRequests reaches the forge of a project's upstream, with the user's
@@ -99,8 +127,12 @@ type PullRequests interface {
 	// Target says where a pull request from the project goes, and whether
 	// one can open.
 	Target(ctx context.Context, userID, projectID int64) (*PullRequestTarget, error)
-	// Open opens a pull request. It fails with ErrPullRequestRefused,
-	// saying why, where the forge didn't open it.
+	// Check says why Open wouldn't send a pull request's title or
+	// description, with ErrInvalidInput, before its branch is pushed.
+	Check(title, body string) error
+	// Open opens a pull request, or finds the user's own that is open from
+	// the branch into the base already. It fails with
+	// ErrPullRequestRefused, saying why, where the forge didn't open it.
 	Open(ctx context.Context, userID, projectID int64, spec PullRequestSpec) (*OpenedPullRequest, error)
 }
 
@@ -210,6 +242,13 @@ func (s *service) OpenPullRequest(ctx context.Context, userID, projectID, mrID i
 	if strings.ContainsAny(title, "\r\n") {
 		return nil, invalid("the pull request's title must be one line")
 	}
+	// Whatever else the forge wouldn't be sent is refused here too, before
+	// the branch is pushed for a pull request that couldn't open.
+	if s.pullRequests != nil {
+		if err := s.pullRequests.Check(title, in.Body); err != nil {
+			return nil, err
+		}
+	}
 	// One at a time for a merge request, so a second click can't open a
 	// second pull request. The lock is a leaf: nothing under it takes
 	// another of this service's locks.
@@ -251,6 +290,11 @@ func (s *service) OpenPullRequest(ctx context.Context, userID, projectID, mrID i
 	if _, err := s.projects.PushBranch(ctx, userID, projectID, project.PushBranchInput{Branch: mr.SourceBranch, SHA: mr.HeadSHA, Fork: fork}); err != nil {
 		return nil, err
 	}
+	// The forge opens the pull request whether or not the request that
+	// asked is still there to hear of it, as when its tab reloads, so from
+	// here on the request's end stops nothing.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pullRequestOpenTimeout)
+	defer cancel()
 	opened, err := s.pullRequests.Open(ctx, userID, projectID, PullRequestSpec{
 		Fork:   fork,
 		Branch: mr.SourceBranch,
@@ -273,11 +317,13 @@ func (s *service) OpenPullRequest(ctx context.Context, userID, projectID, mrID i
 		HeadSHA:        mr.HeadSHA,
 		BaseBranch:     mr.TargetBranch,
 		Draft:          opened.Draft,
+		Existing:       opened.Existing,
 	}
-	// The pull request is open on the forge however the request that asked
-	// for it ends, so devpad records it regardless.
-	if err := s.repo.CreatePullRequest(context.WithoutCancel(ctx), pr); err != nil {
-		return nil, fmt.Errorf("pull request #%d opened at %s, but devpad couldn't record it: %w", pr.Number, pr.URL, err)
+	if err := s.repo.CreatePullRequest(ctx, pr); err != nil {
+		// It is open on the forge all the same. Asking again finds it
+		// there and records it then.
+		log.Printf("merge request %d: recording pull request #%d (%s): %v", mr.ID, pr.Number, pr.URL, err)
+		return nil, fmt.Errorf("%w: pull request #%d is open at %s; press Open pull request again to link it here", ErrPullRequestUnrecorded, pr.Number, pr.URL)
 	}
 	return pr, nil
 }

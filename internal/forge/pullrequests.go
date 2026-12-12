@@ -68,8 +68,8 @@ func (g *gitHub) OpenPullRequest(ctx context.Context, token, path string, spec P
 	case errors.As(err, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity:
 		// GitHub refuses a second pull request from a branch as it refuses
 		// anything else wrong with one, so devpad asks whether one is open.
-		if n, findErr := g.openPullRequestFrom(ctx, token, owner, name, headOwner, spec.Branch); findErr == nil && n > 0 {
-			return PullRequest{}, &PullRequestExistsError{Number: n}
+		if exists, findErr := g.openPullRequestFrom(ctx, token, owner, name, headOwner, spec); findErr == nil && exists != nil {
+			return PullRequest{}, exists
 		}
 		return PullRequest{}, err
 	case err != nil:
@@ -82,22 +82,42 @@ func (g *gitHub) OpenPullRequest(ctx context.Context, token, path string, spec P
 }
 
 // openPullRequestFrom finds the open pull request on owner/name from
-// headOwner's branch: its number, 0 when there's none.
-func (g *gitHub) openPullRequestFrom(ctx context.Context, token, owner, name, headOwner, branch string) (int64, error) {
+// spec's branch of its head repository into its base, nil when there's
+// none. GitHub lists them by the head's owner and branch, which another of
+// that owner's forks can have too, so devpad reads what each one says of
+// itself rather than take the first.
+func (g *gitHub) openPullRequestFrom(ctx context.Context, token, owner, name, headOwner string, spec PullRequestSpec) (*PullRequestExistsError, error) {
 	v := url.Values{}
 	v.Set("state", "open")
-	v.Set("head", headOwner+":"+branch)
-	v.Set("per_page", "1")
+	v.Set("head", headOwner+":"+spec.Branch)
+	v.Set("base", spec.Base)
+	v.Set("per_page", "20")
 	var items []struct {
 		Number int64 `json:"number"`
+		Draft  bool  `json:"draft"`
+		User   struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Head struct {
+			Ref  string `json:"ref"`
+			Repo *struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 	}
 	if _, err := g.c.get(ctx, token, gitHubRepoAPI(owner, name)+"/pulls?"+v.Encode(), &items); err != nil {
-		return 0, err
+		return nil, err
 	}
-	if len(items) == 0 {
-		return 0, nil
+	for _, it := range items {
+		if it.Number > 0 && it.Head.Ref == spec.Branch && it.Base.Ref == spec.Base &&
+			it.Head.Repo != nil && strings.EqualFold(it.Head.Repo.FullName, spec.HeadRepo) {
+			return &PullRequestExistsError{Number: it.Number, Author: it.User.Login, Draft: it.Draft}, nil
+		}
 	}
-	return items[0].Number, nil
+	return nil, nil
 }
 
 func (g *gitLab) CreateFork(ctx context.Context, token, path string) (Repo, error) {
@@ -186,8 +206,8 @@ func (g *gitLab) OpenPullRequest(ctx context.Context, token, path string, spec P
 	case errors.Is(err, errNotFound):
 		return PullRequest{}, ErrRepoNotFound
 	case errors.As(err, &apiErr) && (apiErr.Status == http.StatusConflict || apiErr.Status == http.StatusUnprocessableEntity):
-		if n, findErr := g.openMergeRequestFrom(ctx, token, path, spec.HeadRepo, spec.Branch); findErr == nil && n > 0 {
-			return PullRequest{}, &PullRequestExistsError{Number: n}
+		if exists, findErr := g.openMergeRequestFrom(ctx, token, path, spec); findErr == nil && exists != nil {
+			return PullRequest{}, exists
 		}
 		return PullRequest{}, err
 	case err != nil:
@@ -217,29 +237,38 @@ func (g *gitLab) projectID(ctx context.Context, token, path string) (int64, erro
 }
 
 // openMergeRequestFrom finds the open merge request on the project at path
-// from branch of the project at headRepo: its number, 0 when there's none.
-func (g *gitLab) openMergeRequestFrom(ctx context.Context, token, path, headRepo, branch string) (int64, error) {
-	headID, err := g.projectID(ctx, token, headRepo)
+// from spec's branch of its head project into its base, nil when there's
+// none. The same branches of another fork are someone else's.
+func (g *gitLab) openMergeRequestFrom(ctx context.Context, token, path string, spec PullRequestSpec) (*PullRequestExistsError, error) {
+	headID, err := g.projectID(ctx, token, spec.HeadRepo)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	v := url.Values{}
 	v.Set("state", "opened")
-	v.Set("source_branch", branch)
+	v.Set("source_branch", spec.Branch)
+	v.Set("target_branch", spec.Base)
 	v.Set("per_page", "100")
 	var items []struct {
-		IID             int64 `json:"iid"`
-		SourceProjectID int64 `json:"source_project_id"`
+		IID             int64  `json:"iid"`
+		SourceProjectID int64  `json:"source_project_id"`
+		SourceBranch    string `json:"source_branch"`
+		TargetBranch    string `json:"target_branch"`
+		Draft           bool   `json:"draft"`
+		WorkInProgress  bool   `json:"work_in_progress"`
+		Author          struct {
+			Username string `json:"username"`
+		} `json:"author"`
 	}
 	if _, err := g.c.get(ctx, token, "/projects/"+url.PathEscape(path)+"/merge_requests?"+v.Encode(), &items); err != nil {
-		return 0, err
+		return nil, err
 	}
 	for _, it := range items {
-		if it.SourceProjectID == headID && it.IID > 0 {
-			return it.IID, nil
+		if it.IID > 0 && it.SourceProjectID == headID && it.SourceBranch == spec.Branch && it.TargetBranch == spec.Base {
+			return &PullRequestExistsError{Number: it.IID, Author: it.Author.Username, Draft: it.Draft || it.WorkInProgress}, nil
 		}
 	}
-	return 0, nil
+	return nil, nil
 }
 
 // pullRequestURL is the forge's web page for pull request number of the

@@ -25,6 +25,12 @@ type fakePullRequests struct {
 	openErr error
 	// onOpen, when set, runs as the forge opens one.
 	onOpen func()
+	// existing, when set, is the user's own pull request the forge has open
+	// from the branch already, which it answers with in place of a new one.
+	existing *OpenedPullRequest
+	// openCtxErr is what the context of the last Open said once onOpen had
+	// run.
+	openCtxErr error
 }
 
 func (f *fakePullRequests) Target(context.Context, int64, int64) (*PullRequestTarget, error) {
@@ -34,15 +40,29 @@ func (f *fakePullRequests) Target(context.Context, int64, int64) (*PullRequestTa
 	return &t, nil
 }
 
-func (f *fakePullRequests) Open(_ context.Context, _, _ int64, spec PullRequestSpec) (*OpenedPullRequest, error) {
+// Check refuses a title longer than the forge takes, as the forge service
+// does.
+func (f *fakePullRequests) Check(title, _ string) error {
+	if len(title) > f.target.TitleMax {
+		return invalid("the title is longer than %d characters", f.target.TitleMax)
+	}
+	return nil
+}
+
+func (f *fakePullRequests) Open(ctx context.Context, _, _ int64, spec PullRequestSpec) (*OpenedPullRequest, error) {
 	if f.onOpen != nil {
 		f.onOpen()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.openCtxErr = ctx.Err()
 	f.opened = append(f.opened, spec)
 	if f.openErr != nil {
 		return nil, f.openErr
+	}
+	if f.existing != nil {
+		found := *f.existing
+		return &found, nil
 	}
 	n := int64(40 + len(f.opened))
 	return &OpenedPullRequest{Host: f.target.Host, Repo: f.target.Repo, Number: n, URL: fmt.Sprintf("https://github.com/acme/shop/pull/%d", n), Draft: spec.Draft}, nil
@@ -62,7 +82,7 @@ func (e *env) withForge() *fakePullRequests {
 	e.projects.mu.Unlock()
 	f := &fakePullRequests{target: PullRequestTarget{
 		Ready: true, Host: "github.com", Label: "GitHub", Repo: "acme/shop", RepoURL: "https://github.com/acme/shop",
-		HeadRepo: "me/shop", HeadRepoURL: "https://github.com/me/shop", ViaFork: true, Login: "me",
+		HeadRepo: "me/shop", HeadRepoURL: "https://github.com/me/shop", ViaFork: true, Login: "me", TitleMax: 240, BodyMax: 60000,
 	}}
 	e.svc.pullRequests = f
 	return f
@@ -161,6 +181,17 @@ func TestOpenPullRequestRefusals(t *testing.T) {
 		untouched(t, e, forge)
 	})
 
+	t.Run("a title the forge wouldn't be sent, before anything is pushed", func(t *testing.T) {
+		e := setup(t)
+		forge := e.withForge()
+		mr := e.openTaskMR(t)
+		err := open(e, mr, OpenPullRequestInput{Title: strings.Repeat("x", 241)})
+		if !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), "longer than 240") {
+			t.Fatalf("got %v", err)
+		}
+		untouched(t, e, forge)
+	})
+
 	t.Run("nowhere to push the branch", func(t *testing.T) {
 		e := setup(t)
 		forge := e.withForge()
@@ -247,6 +278,122 @@ func TestOpenPullRequestRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// The forge opens a pull request whether or not the request that asked is
+// still there, so once the branch is pushed the request ending stops neither
+// asking the forge nor recording its answer.
+func TestOpenPullRequestOutlivesItsRequest(t *testing.T) {
+	e := setup(t)
+	forge := e.withForge()
+	mr := e.openTaskMR(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The tab reloads as devpad asks the forge.
+	forge.onOpen = cancel
+
+	pr, err := e.svc.OpenPullRequest(ctx, e.owner, e.pid(), mr.ID, OpenPullRequestInput{Title: "Add a cart", HeadSHA: "head1"})
+	if err != nil || pr.Number != 41 {
+		t.Fatalf("got %+v, %v", pr, err)
+	}
+	if ctx.Err() == nil || forge.openCtxErr != nil {
+		t.Fatalf("the request's context said %v, the forge call's %v", ctx.Err(), forge.openCtxErr)
+	}
+	if kept, err := e.svc.repo.GetPullRequest(context.Background(), mr.ID); err != nil || kept == nil || kept.Number != 41 {
+		t.Fatalf("kept %+v, %v", kept, err)
+	}
+}
+
+// The user's own pull request, open from the branch into the base already,
+// is the one the merge request keeps: the forge opens no second one.
+func TestOpenPullRequestKeepsTheUsersOwn(t *testing.T) {
+	e := setup(t)
+	forge := e.withForge()
+	forge.existing = &OpenedPullRequest{Host: "github.com", Repo: "acme/shop", Number: 12, URL: "https://github.com/acme/shop/pull/12", Draft: true, Existing: true}
+	mr := e.openTaskMR(t)
+	ctx := context.Background()
+
+	pr, err := e.svc.OpenPullRequest(ctx, e.owner, e.pid(), mr.ID, OpenPullRequestInput{Title: "Add a cart", HeadSHA: "head1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It is as the forge has it, a draft though none was asked for, at the
+	// commit devpad pushed to its branch.
+	if !pr.Existing || pr.Number != 12 || pr.URL != "https://github.com/acme/shop/pull/12" || !pr.Draft || pr.HeadSHA != "head1" || pr.HeadRepo != "me/shop" {
+		t.Fatalf("got %+v", pr)
+	}
+	if len(e.branchPushes()) != 1 || forge.openCount() != 1 {
+		t.Fatalf("pushed %d times and asked the forge %d times", len(e.branchPushes()), forge.openCount())
+	}
+	d, err := e.svc.Get(ctx, e.owner, e.pid(), mr.ID)
+	if err != nil || d.MergeRequest.PullRequest == nil || d.MergeRequest.PullRequest.Number != 12 {
+		t.Fatalf("detail: %+v, %v", d.MergeRequest.PullRequest, err)
+	}
+}
+
+// The browser hears that the pull request was there already: 200, not 201,
+// with existing set.
+func TestOpenPullRequestHandlerSaysItExisted(t *testing.T) {
+	e := setup(t)
+	forge := e.withForge()
+	forge.existing = &OpenedPullRequest{Host: "github.com", Repo: "acme/shop", Number: 12, URL: "https://github.com/acme/shop/pull/12", Existing: true}
+	mr := e.openTaskMR(t)
+	rec := e.postPullRequest(mr, `{"title":"Add a cart","headSha":"head1"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"number":12`) || !strings.Contains(rec.Body.String(), `"existing":true`) {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// postPullRequest asks the handler to open a merge request's pull request
+// as the project's owner.
+func (e *env) postPullRequest(mr *MergeRequest, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+	req.SetPathValue("id", itoa(e.pid()))
+	req.SetPathValue("mrId", itoa(mr.ID))
+	req = req.WithContext(context.WithValue(req.Context(), auth.UserContextKey, &auth.User{ID: e.owner}))
+	rec := httptest.NewRecorder()
+	NewHandler(e.svc).HandleOpenPullRequest(rec, req)
+	return rec
+}
+
+// failingRecord is a repository that can't record a pull request.
+type failingRecord struct {
+	Repository
+}
+
+func (failingRecord) CreatePullRequest(context.Context, *PullRequest) error {
+	return errors.New("recording pull request: database is locked")
+}
+
+// A pull request the forge opened but devpad couldn't record is named to
+// the user, and asking again finds it on the forge and records it.
+func TestOpenPullRequestUnrecorded(t *testing.T) {
+	e := setup(t)
+	forge := e.withForge()
+	mr := e.openTaskMR(t)
+	ctx := context.Background()
+	repo := e.svc.repo
+	e.svc.repo = failingRecord{repo}
+
+	rec := e.postPullRequest(mr, `{"title":"Add a cart","headSha":"head1"}`)
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "pull request #41 is open at https://github.com/acme/shop/pull/41") ||
+		strings.Contains(rec.Body.String(), "database is locked") {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+	if _, err := e.svc.OpenPullRequest(ctx, e.owner, e.pid(), mr.ID, OpenPullRequestInput{Title: "Add a cart", HeadSHA: "head1"}); !errors.Is(err, ErrPullRequestUnrecorded) {
+		t.Fatalf("got %v", err)
+	}
+
+	// The record works again, and the forge says #41 is open already.
+	e.svc.repo = repo
+	forge.existing = &OpenedPullRequest{Host: "github.com", Repo: "acme/shop", Number: 41, URL: "https://github.com/acme/shop/pull/41", Existing: true}
+	pr, err := e.svc.OpenPullRequest(ctx, e.owner, e.pid(), mr.ID, OpenPullRequestInput{Title: "Add a cart", HeadSHA: "head1"})
+	if err != nil || pr.Number != 41 || !pr.Existing {
+		t.Fatalf("again: %+v, %v", pr, err)
+	}
+	if kept, err := repo.GetPullRequest(ctx, mr.ID); err != nil || kept == nil || kept.Number != 41 {
+		t.Fatalf("kept %+v, %v", kept, err)
+	}
 }
 
 // Two requests at once open one pull request.
@@ -378,11 +525,14 @@ func TestPullRequestHandlers(t *testing.T) {
 				Ready    bool   `json:"ready"`
 				HeadRepo string `json:"headRepo"`
 				ViaFork  bool   `json:"viaFork"`
+				TitleMax int    `json:"titleMax"`
+				BodyMax  int    `json:"bodyMax"`
 			} `json:"target"`
 		} `json:"draft"`
 	}
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &draft) != nil || draft.Draft.Title != mr.Title || draft.Draft.Issue != nil ||
-		!draft.Draft.Target.Ready || draft.Draft.Target.HeadRepo != "me/shop" || !draft.Draft.Target.ViaFork {
+		!draft.Draft.Target.Ready || draft.Draft.Target.HeadRepo != "me/shop" || !draft.Draft.Target.ViaFork ||
+		draft.Draft.Target.TitleMax != 240 || draft.Draft.Target.BodyMax != 60000 {
 		t.Fatalf("draft: %d %s", rec.Code, rec.Body)
 	}
 
@@ -396,13 +546,17 @@ func TestPullRequestHandlers(t *testing.T) {
 	if rec := do(http.MethodPost, one+"/pull-request", `{"title":"Add a cart","body":"b","headSha":"head0"}`); rec.Code != http.StatusConflict {
 		t.Fatalf("moved head: %d %s", rec.Code, rec.Body)
 	}
+	if rec := do(http.MethodPost, one+"/pull-request", `{"title":"`+strings.Repeat("x", 241)+`","headSha":"head1"}`); rec.Code != http.StatusBadRequest ||
+		!strings.Contains(rec.Body.String(), "longer than 240") {
+		t.Fatalf("long title: %d %s", rec.Code, rec.Body)
+	}
 	rec = do(http.MethodPost, one+"/pull-request", `{"title":"Add a cart","body":"b","draft":true,"headSha":"head1"}`)
-	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"number":41`) || !strings.Contains(rec.Body.String(), `"draft":true`) {
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"number":41`) || !strings.Contains(rec.Body.String(), `"draft":true`) ||
+		!strings.Contains(rec.Body.String(), `"existing":false`) {
 		t.Fatalf("open: %d %s", rec.Code, rec.Body)
 	}
 	rec = do(http.MethodGet, one, "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"pullRequest":{`) || !strings.Contains(rec.Body.String(), `"url":"https://github.com/acme/shop/pull/41"`) {
 		t.Fatalf("get: %d %s", rec.Code, rec.Body)
 	}
-
 }
