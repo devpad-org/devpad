@@ -6,11 +6,12 @@ import MrLookClosely from './MrLookClosely.vue'
 import MrMergeCard from './MrMergeCard.vue'
 import MrPipelineCard from './MrPipelineCard.vue'
 import MrProposedPipelineCard from './MrProposedPipelineCard.vue'
+import MrPullRequestCard from './MrPullRequestCard.vue'
 import MrSidebar from './MrSidebar.vue'
 import { useMergeRequest } from './useMergeRequest'
 
 // The Overview section: description, the look-closely mark, merge widget,
-// pipelines and activity, with the details sidebar beside them. Each
+// the pull request it became, pipelines and activity, with the details sidebar beside them. Each
 // column scrolls on its own.
 const { mr } = useMergeRequest()
 </script>
@@ -31,6 +32,7 @@ const { mr } = useMergeRequest()
 
       <MrLookClosely />
       <MrMergeCard />
+      <MrPullRequestCard />
       <MrPipelineCard />
       <MrProposedPipelineCard />
       <MrActivity />

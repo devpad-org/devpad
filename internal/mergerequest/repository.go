@@ -76,6 +76,24 @@ type Repository interface {
 	// ListPullRequests lists the pull requests a project's merge requests
 	// became.
 	ListPullRequests(ctx context.Context, projectID int64) ([]*PullRequest, error)
+	// ListFollowedPullRequests lists the pull requests devpad follows: the
+	// open ones, and the closed ones of open merge requests, which can open
+	// again.
+	ListFollowedPullRequests(ctx context.Context) ([]*FollowedPullRequest, error)
+	// RecordPullRequestRead saves what devpad read of a pull request from
+	// its forge: its state, draft, forge head, merge, review, checks,
+	// unmerged commits and what needs the user, with when it read it and no
+	// problem.
+	RecordPullRequestRead(ctx context.Context, pr *PullRequest) error
+	// SetPullRequestProblem records why devpad couldn't read a merge
+	// request's pull request, keeping what it read before.
+	SetPullRequestProblem(ctx context.Context, mergeRequestID int64, problem string) error
+	// ClearPullRequestNeed records that the user has seen what happened to
+	// a merge request's pull request.
+	ClearPullRequestNeed(ctx context.Context, mergeRequestID int64) error
+	// ListNeedingYou lists the user's merge requests whose pull request
+	// needs them, without the pull request.
+	ListNeedingYou(ctx context.Context, userID int64) ([]*MergeRequest, error)
 }
 
 type repository struct {
@@ -237,24 +255,102 @@ func (r *repository) ListPushes(ctx context.Context, mergeRequestID int64) ([]*P
 	})
 }
 
-const pullRequestColumns = `merge_request_id, host, repo, number, url, head_repo, head_branch, head_sha, base_branch, draft, opened_at`
+const pullRequestColumns = `merge_request_id, host, repo, number, url, head_repo, head_branch, head_sha, base_branch, draft, opened_at,
+	state, forge_head_sha, merge_sha, merger, ended_at, review, checks, checks_total, checks_failed, checks_pending, checks_url,
+	checked_at, follow_problem, unmerged_commits, needs_you`
 
 func scanPullRequest(row rowScanner) (*PullRequest, error) {
 	var pr PullRequest
-	err := row.Scan(&pr.MergeRequestID, &pr.Host, &pr.Repo, &pr.Number, &pr.URL, &pr.HeadRepo, &pr.HeadBranch, &pr.HeadSHA, &pr.BaseBranch, &pr.Draft, &pr.OpenedAt)
+	var endedAt, checkedAt sql.NullTime
+	err := row.Scan(&pr.MergeRequestID, &pr.Host, &pr.Repo, &pr.Number, &pr.URL, &pr.HeadRepo, &pr.HeadBranch, &pr.HeadSHA, &pr.BaseBranch, &pr.Draft, &pr.OpenedAt,
+		&pr.State, &pr.ForgeHeadSHA, &pr.MergeSHA, &pr.Merger, &endedAt, &pr.Review, &pr.Checks.State, &pr.Checks.Total, &pr.Checks.Failed, &pr.Checks.Pending, &pr.Checks.URL,
+		&checkedAt, &pr.FollowProblem, &pr.UnmergedCommits, &pr.NeedsYou)
+	if endedAt.Valid {
+		pr.EndedAt = &endedAt.Time
+	}
+	if checkedAt.Valid {
+		pr.CheckedAt = &checkedAt.Time
+	}
 	return &pr, err
 }
 
 func (r *repository) CreatePullRequest(ctx context.Context, pr *PullRequest) error {
 	now := time.Now()
 	if _, err := r.db.ExecContext(ctx,
-		`INSERT INTO merge_request_pull_requests (`+pullRequestColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO merge_request_pull_requests (merge_request_id, host, repo, number, url, head_repo, head_branch, head_sha, base_branch, draft, opened_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		pr.MergeRequestID, pr.Host, pr.Repo, pr.Number, pr.URL, pr.HeadRepo, pr.HeadBranch, pr.HeadSHA, pr.BaseBranch, pr.Draft, now,
 	); err != nil {
 		return fmt.Errorf("recording pull request: %w", err)
 	}
 	pr.OpenedAt = now
+	if pr.State == "" {
+		pr.State = PullRequestOpen
+	}
 	return nil
+}
+
+func (r *repository) ListFollowedPullRequests(ctx context.Context) ([]*FollowedPullRequest, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT p.merge_request_id, m.user_id, m.project_id, m.status = 'open', p.state, p.checked_at
+		 FROM merge_request_pull_requests p JOIN merge_requests m ON m.id = p.merge_request_id
+		 WHERE p.state = 'open' OR (p.state = 'closed' AND m.status = 'open')
+		 ORDER BY p.merge_request_id`)
+	if err != nil {
+		return nil, fmt.Errorf("listing followed pull requests: %w", err)
+	}
+	return collect(rows, func(row rowScanner) (*FollowedPullRequest, error) {
+		var p FollowedPullRequest
+		var checkedAt sql.NullTime
+		if err := row.Scan(&p.MergeRequestID, &p.UserID, &p.ProjectID, &p.MergeRequestOpen, &p.State, &checkedAt); err != nil {
+			return nil, err
+		}
+		if checkedAt.Valid {
+			p.CheckedAt = &checkedAt.Time
+		}
+		return &p, nil
+	})
+}
+
+func (r *repository) RecordPullRequestRead(ctx context.Context, pr *PullRequest) error {
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE merge_request_pull_requests SET state = ?, draft = ?, forge_head_sha = ?, merge_sha = ?, merger = ?, ended_at = ?,
+		 review = ?, checks = ?, checks_total = ?, checks_failed = ?, checks_pending = ?, checks_url = ?,
+		 checked_at = ?, follow_problem = '', unmerged_commits = ?, needs_you = ?
+		 WHERE merge_request_id = ?`,
+		pr.State, pr.Draft, pr.ForgeHeadSHA, pr.MergeSHA, pr.Merger, pr.EndedAt,
+		pr.Review, pr.Checks.State, pr.Checks.Total, pr.Checks.Failed, pr.Checks.Pending, pr.Checks.URL,
+		pr.CheckedAt, pr.UnmergedCommits, pr.NeedsYou, pr.MergeRequestID,
+	); err != nil {
+		return fmt.Errorf("recording what devpad read of the pull request: %w", err)
+	}
+	pr.FollowProblem = ""
+	return nil
+}
+
+func (r *repository) SetPullRequestProblem(ctx context.Context, mergeRequestID int64, problem string) error {
+	if _, err := r.db.ExecContext(ctx, `UPDATE merge_request_pull_requests SET follow_problem = ? WHERE merge_request_id = ?`, problem, mergeRequestID); err != nil {
+		return fmt.Errorf("recording why devpad couldn't read the pull request: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) ClearPullRequestNeed(ctx context.Context, mergeRequestID int64) error {
+	if _, err := r.db.ExecContext(ctx, `UPDATE merge_request_pull_requests SET needs_you = '' WHERE merge_request_id = ? AND needs_you != ''`, mergeRequestID); err != nil {
+		return fmt.Errorf("recording the pull request seen: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) ListNeedingYou(ctx context.Context, userID int64) ([]*MergeRequest, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT `+mrColumns+` FROM merge_requests
+		 WHERE user_id = ? AND id IN (SELECT merge_request_id FROM merge_request_pull_requests WHERE needs_you != '')
+		 ORDER BY id`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("listing merge requests needing you: %w", err)
+	}
+	return collect(rows, func(row rowScanner) (*MergeRequest, error) { return scanMergeRequest(row) })
 }
 
 func (r *repository) GetPullRequest(ctx context.Context, mergeRequestID int64) (*PullRequest, error) {

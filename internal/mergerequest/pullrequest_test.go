@@ -31,6 +31,32 @@ type fakePullRequests struct {
 	// openCtxErr is what the context of the last Open said once onOpen had
 	// run.
 	openCtxErr error
+	// reading is what Status reads of a pull request, an open one when nil,
+	// and statusErr what it fails with. reads counts its calls.
+	reading   *PullRequestReading
+	statusErr error
+	reads     int
+}
+
+func (f *fakePullRequests) Status(_ context.Context, _ int64, _ *PullRequest) (*PullRequestReading, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
+	if f.reading == nil {
+		return &PullRequestReading{State: PullRequestOpen}, nil
+	}
+	read := *f.reading
+	return &read, nil
+}
+
+// read sets what the forge says of the pull request from now on.
+func (f *fakePullRequests) read(r PullRequestReading) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reading = &r
 }
 
 func (f *fakePullRequests) Target(context.Context, int64, int64) (*PullRequestTarget, error) {

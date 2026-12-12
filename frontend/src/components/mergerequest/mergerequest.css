@@ -215,6 +215,50 @@
   color: var(--hue-blue);
 }
 
+/* A card's list of checks: an icon, a title and a detail each. */
+.checks {
+  list-style: none;
+}
+
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.check + .check {
+  border-top: 0.5px solid var(--border-hairline);
+}
+
+.check-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  background: var(--bg-neutral);
+}
+
+.check-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.check-title {
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+}
+
+.check-detail {
+  font-size: var(--font-size-xs);
+  color: var(--text-tertiary);
+}
+
 /* Tinted icons for checks and timeline events. */
 .tone-success .check-icon,
 .event-node.tone-success {

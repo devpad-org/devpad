@@ -26,6 +26,15 @@ const {
   rereview,
 } = useMergeRequest()
 
+// The pull request's link says how it stands upstream.
+const pullRequestLabel = computed(() => {
+  const pr = mr.value?.pullRequest
+  if (!pr) return ''
+  if (pr.state === 'merged') return 'Merged pull request'
+  if (pr.state === 'closed') return 'Closed pull request'
+  return pr.draft ? 'Draft pull request' : 'Pull request'
+})
+
 // The task's agent is about to change the branch, so a review now would be
 // of a commit on its way out.
 const rereviewHint = computed(() => {
@@ -71,7 +80,7 @@ const rereviewHint = computed(() => {
           :title="`Opened ${fullTime(mr.pullRequest.openedAt)} from ${mr.pullRequest.headRepo}`"
         >
           <MrIcon name="external" :size="12" />
-          {{ mr.pullRequest.draft ? 'Draft pull request' : 'Pull request' }} #{{ mr.pullRequest.number }} on
+          {{ pullRequestLabel }} #{{ mr.pullRequest.number }} on
           <span class="mono">{{ mr.pullRequest.repo }}</span>
         </a>
       </div>

@@ -141,6 +141,8 @@ func (r Reach) Problem() string {
 		return fmt.Sprintf("%s has issues turned off", r.Path)
 	case RepoIssueNotFound:
 		return fmt.Sprintf("%s has no such issue that your account can see", r.Path)
+	case RepoPullRequestNotFound:
+		return fmt.Sprintf("%s has no such pull request that your account can see", r.Path)
 	case RepoRateLimited:
 		if r.RetryAt != nil {
 			return fmt.Sprintf("%s is refusing devpad's calls for its rate limit until %s", name, r.RetryAt.UTC().Format("15:04 MST"))

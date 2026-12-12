@@ -189,6 +189,12 @@ type Service interface {
 	// repository the task was made in. It fails with ErrNoIssue for a task
 	// made from none.
 	TaskIssue(ctx context.Context, userID, projectID, taskID int64) (ProjectIssue, error)
+	// PullRequestStatus reads a pull request devpad opened on the
+	// repository at path on host as it is now, with the user's token, as
+	// devpad follows it in the background. Its status says why devpad
+	// couldn't read it, as for a token the forge rejected, which devpad
+	// doesn't send again until the user saves another.
+	PullRequestStatus(ctx context.Context, userID int64, host, path string, number int64) (FollowedPullRequest, error)
 }
 
 type limitKey struct {
@@ -212,6 +218,12 @@ type service struct {
 	// issues are the issues each user read lately, to answer again for a
 	// while without asking, then to ask whether they changed.
 	issues map[issueKey]cachedIssue
+	// pulls are the answers devpad kept of each pull request it follows,
+	// to ask the forge next time only whether they changed.
+	pulls map[pullKey]*Conditional
+	// rejected is each user's token, sealed as saved, that a forge
+	// rejected while devpad followed their pull requests.
+	rejected map[limitKey]string
 }
 
 // NewService creates the forge service for the given hosts, normally
@@ -239,6 +251,8 @@ func newService(repo Repository, cipher Cipher, projects Projects, tasks Tasks, 
 		now:      time.Now,
 		limited:  make(map[limitKey]time.Time),
 		issues:   make(map[issueKey]cachedIssue),
+		pulls:    make(map[pullKey]*Conditional),
+		rejected: make(map[limitKey]string),
 	}
 }
 
@@ -310,8 +324,10 @@ func (s *service) Connect(ctx context.Context, userID int64, host, token string)
 	if err := s.repo.Save(ctx, a); err != nil {
 		return AccountInfo{}, err
 	}
-	// The new token may be another account's, which sees other issues.
+	// The new token may be another account's, which sees other issues and
+	// pull requests.
 	s.forgetIssues(userID, host)
+	s.forgetPulls(userID, host)
 	info := AccountInfo{Host: host, Label: f.Host().Label, Kind: f.Host().Kind}
 	s.describe(&info, f.Host(), &a)
 	return info, nil
@@ -367,6 +383,7 @@ func (s *service) Disconnect(ctx context.Context, userID int64, host string) err
 		return err
 	}
 	s.forgetIssues(userID, host)
+	s.forgetPulls(userID, host)
 	return nil
 }
 
@@ -420,6 +437,9 @@ type target struct {
 	// forge doesn't say, as for a fine-grained GitHub token.
 	login  string
 	scopes []string
+	// sealed is the token as it is saved, which tells one token of the
+	// user's from the next.
+	sealed string
 }
 
 // projectTarget finds the forge of the project's upstream and the user's
@@ -466,7 +486,7 @@ func (s *service) target(ctx context.Context, userID int64, host, path string) (
 		return nil, reach, nil
 	}
 	reach.Login = a.Login
-	return &target{forge: f, host: h, path: path, token: token, login: a.Login, scopes: a.Scopes}, reach, nil
+	return &target{forge: f, host: h, path: path, token: token, login: a.Login, scopes: a.Scopes, sealed: a.Token}, reach, nil
 }
 
 // failed says in reach why a call to the forge failed. An error that means
@@ -482,6 +502,8 @@ func (s *service) failed(reach *Reach, err error, doing string) error {
 		reach.Status = RepoIssueNotFound
 	case errors.Is(err, ErrIssuesDisabled):
 		reach.Status = RepoIssuesDisabled
+	case errors.Is(err, ErrPullRequestNotFound):
+		reach.Status = RepoPullRequestNotFound
 	case errors.As(err, &limit):
 		reach.Status = RepoRateLimited
 		until := limit.Until.UTC()
@@ -529,7 +551,7 @@ func record[T any](s *service, userID int64, host string, fn func() (T, error)) 
 		s.mu.Unlock()
 		return v, err
 	case errors.Is(err, ErrTokenRejected), errors.Is(err, ErrRepoNotFound), errors.Is(err, ErrIssueNotFound),
-		errors.Is(err, ErrIssuesDisabled), errors.Is(err, errNotModified):
+		errors.Is(err, ErrIssuesDisabled), errors.Is(err, ErrPullRequestNotFound), errors.Is(err, errNotModified):
 		return v, err
 	default:
 		return v, fmt.Errorf("%w: %w", ErrUnavailable, err)

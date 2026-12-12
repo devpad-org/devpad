@@ -159,6 +159,71 @@ func (f mergeRequestForges) Open(ctx context.Context, userID, projectID int64, s
 	return &mergerequest.OpenedPullRequest{Host: o.Host, Repo: o.Path, Number: o.Number, URL: o.URL, Draft: o.Draft}, nil
 }
 
+func (f mergeRequestForges) Status(ctx context.Context, userID int64, pr *mergerequest.PullRequest) (*mergerequest.PullRequestReading, error) {
+	read, err := f.forges.PullRequestStatus(ctx, userID, pr.Host, pr.Repo, pr.Number)
+	if err != nil {
+		return nil, err
+	}
+	if read.Status != forge.RepoOK || read.PullRequest == nil {
+		return &mergerequest.PullRequestReading{Problem: sentence(read.Problem())}, nil
+	}
+	return pullRequestReading(read.PullRequest, read.ChecksURL)
+}
+
+// pullRequestReading maps a pull request as the forge read it to the merge
+// request service's terms, value by value: one devpad doesn't know is an
+// error, never a guess.
+func pullRequestReading(st *forge.PullRequestStatus, checksURL string) (*mergerequest.PullRequestReading, error) {
+	out := &mergerequest.PullRequestReading{
+		Draft:    st.Draft,
+		HeadSHA:  st.HeadSHA,
+		MergeSHA: st.MergeSHA,
+		Merger:   st.Merger,
+		EndedAt:  st.EndedAt,
+		Checks: mergerequest.PullRequestChecks{
+			Total:   st.Checks.Total,
+			Failed:  st.Checks.Failed,
+			Pending: st.Checks.Pending,
+			URL:     checksURL,
+		},
+	}
+	switch st.State {
+	case forge.PullRequestOpen:
+		out.State = mergerequest.PullRequestOpen
+	case forge.PullRequestClosed:
+		out.State = mergerequest.PullRequestClosed
+	case forge.PullRequestMerged:
+		out.State = mergerequest.PullRequestMerged
+	default:
+		return nil, fmt.Errorf("unknown pull request state %q", st.State)
+	}
+	switch st.Review {
+	case forge.ReviewNone:
+		out.Review = mergerequest.PullRequestReviewNone
+	case forge.ReviewApproved:
+		out.Review = mergerequest.PullRequestApproved
+	case forge.ReviewChangesRequested:
+		out.Review = mergerequest.PullRequestChangesRequired
+	default:
+		return nil, fmt.Errorf("unknown review decision %q", st.Review)
+	}
+	switch st.Checks.State {
+	case forge.ChecksNone:
+		out.Checks.State = mergerequest.ChecksNone
+	case forge.ChecksPending:
+		out.Checks.State = mergerequest.ChecksPending
+	case forge.ChecksWaiting:
+		out.Checks.State = mergerequest.ChecksWaiting
+	case forge.ChecksPassed:
+		out.Checks.State = mergerequest.ChecksPassed
+	case forge.ChecksFailed:
+		out.Checks.State = mergerequest.ChecksFailed
+	default:
+		return nil, fmt.Errorf("unknown checks state %q", st.Checks.State)
+	}
+	return out, nil
+}
+
 // sentence makes a problem, which reads as part of a sentence, one.
 func sentence(s string) string {
 	if s == "" {

@@ -153,7 +153,9 @@ func createPreWaitingUserAgentRunSchema(t *testing.T, db *DB) {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			username TEXT NOT NULL,
 			email TEXT NOT NULL,
-			password TEXT NOT NULL
+			password TEXT NOT NULL,
+			-- From 002, which the tests mark applied.
+			is_admin BOOLEAN NOT NULL DEFAULT 0
 		);
 		CREATE TABLE user_preferences (
 			user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

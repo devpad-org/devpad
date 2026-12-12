@@ -2,15 +2,18 @@
 import { computed, ref, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import type { AgentRun, AttentionItem } from '@/api/ai'
-import { attentionItemKey, useAttentionStore } from '@/stores/attention'
+import type { PullRequestAttention } from '@/api/mergeRequests'
+import { attentionItemKey, pullRequestAttentionKey, useAttentionStore } from '@/stores/attention'
 import { useProjectStore } from '@/stores/projects'
 import { useWorkspaceStore } from '@/stores/workspaces'
+import { pullRequestNeedTitle } from '@/utils/pullRequests'
 import { fullTime, timeAgo } from '@/utils/time'
 import AttentionItemCard from '@/components/ide/AttentionItemCard.vue'
 
-// Agents waiting for the user, across every project and workspace, a row each
-// under the project it works in. A row opens to answer it in place and links
-// to where its work lives.
+// What waits for the user, across every project and workspace, a row each
+// under the project it is in: agents waiting for an answer, each of which
+// opens to answer it in place and links to where its work lives, and pull
+// requests something happened to upstream, which open their merge request.
 const props = defineProps<{
   // Where the user is: its items lead, and its own assistant opens in place.
   currentProjectId?: number | null
@@ -32,11 +35,21 @@ interface ItemSource {
   sandbox: RouteLocationRaw | null
 }
 
-interface Row {
+interface RunRow {
+  kind: 'run'
   key: string
   item: AttentionItem
   source: ItemSource
 }
+
+interface PullRequestRow {
+  kind: 'pr'
+  key: string
+  item: PullRequestAttention
+  to: RouteLocationRaw
+}
+
+type Row = RunRow | PullRequestRow
 
 interface Group {
   key: string
@@ -111,20 +124,46 @@ const groups = computed<Group[]>(() => {
       group = { key: s.groupKey, label: s.groupLabel, current, rows: [] }
       byKey.set(s.groupKey, group)
     }
-    group.rows.push({ key: attentionItemKey(item), item, source: s })
+    group.rows.push({ kind: 'run', key: attentionItemKey(item), item, source: s })
+  }
+  for (const item of attention.pullRequests) {
+    const key = `project-${item.projectId}`
+    let group = byKey.get(key)
+    if (!group) {
+      group = {
+        key,
+        label: projectNames.value.get(item.projectId) ?? `Project ${item.projectId}`,
+        current: item.projectId === props.currentProjectId,
+        rows: [],
+      }
+      byKey.set(key, group)
+    }
+    group.rows.push({
+      kind: 'pr',
+      key: pullRequestAttentionKey(item),
+      item,
+      to: { name: 'project', params: { id: item.projectId }, query: { mr: String(item.mergeRequestId) } },
+    })
   }
   return [...byKey.values()].sort((a, b) => Number(b.current) - Number(a.current))
 })
 
+// When it happened: when the pull request merged or closed, else when
+// devpad read the review.
+function pullRequestTime(item: PullRequestAttention): string {
+  return item.pullRequest.endedAt ?? item.pullRequest.checkedAt ?? item.pullRequest.openedAt
+}
+
 // Items arrive from workspaces the stores may not know yet, such as a task's
 // new sandbox; fetch them so each row names where it comes from.
-const unknownSource = computed(() =>
-  attention.items.some((item) => {
-    const link = projects.workspaceLinks.get(item.run.workspaceId)
-    if (link) return !projectNames.value.has(link.projectId)
-    const ws = workspacesById.value.get(item.run.workspaceId)
-    return !ws || ws.projectId != null
-  }),
+const unknownSource = computed(
+  () =>
+    attention.items.some((item) => {
+      const link = projects.workspaceLinks.get(item.run.workspaceId)
+      if (link) return !projectNames.value.has(link.projectId)
+      const ws = workspacesById.value.get(item.run.workspaceId)
+      return !ws || ws.projectId != null
+    }) || attention.pullRequests.some((item) => !projectNames.value.has(item.projectId)),
 )
 
 watch(
@@ -179,39 +218,51 @@ function openChat(run: AgentRun) {
         <span class="group-count">{{ group.rows.length }}</span>
       </h3>
 
-      <div v-for="row in group.rows" :key="row.key" class="row" :class="{ open: expanded.has(row.key) }">
-        <button class="row-summary" :aria-expanded="expanded.has(row.key)" @click="toggle(row.key)">
-          <span class="row-top">
-            <span class="row-kind">{{ kind(row.item) }}</span>
-            <span class="row-time" :title="fullTime(row.item.run.updatedAt)">{{ timeAgo(row.item.run.updatedAt) }}</span>
-            <svg class="row-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </span>
-          <span class="row-detail">{{ row.source.detail }}</span>
-          <span
-            v-if="!expanded.has(row.key) && preview(row.item)"
-            class="row-preview"
-            :class="{ mono: row.item.approval && !row.item.approval.title }"
-          >{{ preview(row.item) }}</span>
-        </button>
+      <template v-for="row in group.rows" :key="row.key">
+        <div v-if="row.kind === 'pr'" class="row">
+          <RouterLink class="row-summary" :to="row.to" @click="emit('navigate')">
+            <span class="row-top">
+              <span class="row-kind">{{ pullRequestNeedTitle(row.item.pullRequest) }}</span>
+              <span class="row-time" :title="fullTime(pullRequestTime(row.item))">{{ timeAgo(pullRequestTime(row.item)) }}</span>
+            </span>
+            <span class="row-detail">!{{ row.item.mergeRequestId }} &middot; #{{ row.item.pullRequest.number }} on {{ row.item.pullRequest.repo }}</span>
+            <span class="row-preview">{{ row.item.title }}</span>
+          </RouterLink>
+        </div>
+        <div v-else class="row" :class="{ open: expanded.has(row.key) }">
+          <button class="row-summary" :aria-expanded="expanded.has(row.key)" @click="toggle(row.key)">
+            <span class="row-top">
+              <span class="row-kind">{{ kind(row.item) }}</span>
+              <span class="row-time" :title="fullTime(row.item.run.updatedAt)">{{ timeAgo(row.item.run.updatedAt) }}</span>
+              <svg class="row-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </span>
+            <span class="row-detail">{{ row.source.detail }}</span>
+            <span
+              v-if="!expanded.has(row.key) && preview(row.item)"
+              class="row-preview"
+              :class="{ mono: row.item.approval && !row.item.approval.title }"
+            >{{ preview(row.item) }}</span>
+          </button>
 
-        <AttentionItemCard v-if="expanded.has(row.key)" :item="row.item" embedded class="row-card">
-          <template #links>
-            <button v-if="opensChat(row.item)" class="btn btn-secondary btn-sm" @click="openChat(row.item.run)">
-              Open chat
-            </button>
-            <template v-else>
-              <RouterLink v-if="row.source.sandbox" class="btn btn-secondary btn-sm" :to="row.source.sandbox" @click="emit('navigate')">
-                Sandbox
-              </RouterLink>
-              <RouterLink class="btn btn-secondary btn-sm" :to="row.source.to" @click="emit('navigate')">
-                {{ row.source.toLabel }}
-              </RouterLink>
+          <AttentionItemCard v-if="expanded.has(row.key)" :item="row.item" embedded class="row-card">
+            <template #links>
+              <button v-if="opensChat(row.item)" class="btn btn-secondary btn-sm" @click="openChat(row.item.run)">
+                Open chat
+              </button>
+              <template v-else>
+                <RouterLink v-if="row.source.sandbox" class="btn btn-secondary btn-sm" :to="row.source.sandbox" @click="emit('navigate')">
+                  Sandbox
+                </RouterLink>
+                <RouterLink class="btn btn-secondary btn-sm" :to="row.source.to" @click="emit('navigate')">
+                  {{ row.source.toLabel }}
+                </RouterLink>
+              </template>
             </template>
-          </template>
-        </AttentionItemCard>
-      </div>
+          </AttentionItemCard>
+        </div>
+      </template>
     </section>
   </div>
 </template>
@@ -262,18 +313,18 @@ function openChat(run: AgentRun) {
 
 .group-count {
   margin-left: auto;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .row {
-  border: 0.5px solid var(--border-default);
+  border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   transition: border-color var(--transition-fast);
 }
 
 .row.open {
-  border-color: var(--border-active);
+  border-color: var(--border-strong);
 }
 
 .row-summary {
@@ -289,6 +340,11 @@ function openChat(run: AgentRun) {
 
 .row-summary:hover {
   background: var(--bg-hover);
+}
+
+a.row-summary {
+  color: inherit;
+  text-decoration: none;
 }
 
 .row-top {
@@ -311,12 +367,12 @@ function openChat(run: AgentRun) {
 .row-time {
   flex-shrink: 0;
   font-size: var(--font-size-xs);
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .row-chevron {
   flex-shrink: 0;
-  color: var(--text-muted);
+  color: var(--text-tertiary);
   transition: transform var(--transition-fast);
 }
 

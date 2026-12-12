@@ -236,6 +236,13 @@ const projectAttention = computed(() => {
   return attention.items.filter((item) => ids.has(item.run.workspaceId))
 })
 
+// Everything in this project that needs the user: its agents waiting, and
+// its pull requests something happened to upstream.
+const projectAttentionCount = computed(() => {
+  if (!isProjectMode.value) return 0
+  return projectAttention.value.length + attention.pullRequests.filter((item) => item.projectId === projectStore.projectId).length
+})
+
 // A pipeline to show on the Pipelines surface, asked for from elsewhere in
 // the IDE, such as beside a commit; seq tells one ask from the next.
 const pipelineFocus = ref<{ id: number; seq: number } | null>(null)
@@ -438,7 +445,7 @@ async function loadProject(id: number, seq: number) {
   if (isMobile.value) {
     // A phone opens on what needs the user, or else the tasks, as a list;
     // never on the editor.
-    activeActivity.value = projectStore.conversion ? 'project' : projectAttention.value.length > 0 ? 'inbox' : 'tasks'
+    activeActivity.value = projectStore.conversion ? 'project' : projectAttentionCount.value > 0 ? 'inbox' : 'tasks'
     mobileSidebarOpen.value = true
   } else {
     activeActivity.value = desktopActivity()
@@ -1390,8 +1397,8 @@ const backLabel = computed(() => {
               <path d="M22 12h-6l-2 3h-4l-2-3H2" />
               <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
             </svg>
-            <span v-if="projectAttention.length > 0" class="mobile-tab-badge attention" :aria-label="`${projectAttention.length} waiting for you`">
-              {{ projectAttention.length }}
+            <span v-if="projectAttentionCount > 0" class="mobile-tab-badge attention" :aria-label="`${projectAttentionCount} waiting for you`">
+              {{ projectAttentionCount }}
             </span>
           </span>
           <span class="mobile-tab-label">Inbox</span>
