@@ -5,14 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && node scripts/check-themes.mjs && node scripts/check-log-lines.mjs && node scripts/check-git-results.mjs && vite build",
+    "build": "vue-tsc --noEmit && node scripts/check-themes.mjs && node scripts/check-type-scale.mjs && node scripts/check-log-lines.mjs && node scripts/check-git-results.mjs && vite build",
     "preview": "vite preview",
     "type-check": "vue-tsc --noEmit",
     "check-themes": "node scripts/check-themes.mjs",
+    "check-type-scale": "node scripts/check-type-scale.mjs",
     "check-log-lines": "node scripts/check-log-lines.mjs",
     "check-git-results": "node scripts/check-git-results.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "dompurify": "^3.5.1",

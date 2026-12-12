@@ -89,7 +89,7 @@ const host = window.location.host
 }
 
 .auth-wordmark {
-  font-size: 1.25rem;
+  font-size: var(--font-size-xl);
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: -0.01em;
@@ -98,7 +98,7 @@ const host = window.location.host
 
 .auth-heading {
   margin-top: var(--space-1);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
 }
 
@@ -110,7 +110,7 @@ const host = window.location.host
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 

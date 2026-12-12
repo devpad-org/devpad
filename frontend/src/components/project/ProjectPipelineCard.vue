@@ -156,7 +156,7 @@ function onKeydown(e: KeyboardEvent) {
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   line-height: 1.55;
   tab-size: 2;
   resize: vertical;
@@ -190,6 +190,6 @@ function onKeydown(e: KeyboardEvent) {
 
 kbd {
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
 }
 </style>

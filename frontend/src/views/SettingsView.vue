@@ -92,7 +92,7 @@ watch(
 }
 
 .settings-title {
-  font-size: 1.5rem;
+  font-size: var(--font-size-2xl);
   font-weight: 500;
   color: var(--text-primary);
   margin-bottom: var(--space-4);
@@ -112,7 +112,7 @@ watch(
 
 .nav-group-label {
   padding: 0 var(--space-3) var(--space-1);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -122,7 +122,7 @@ watch(
 .nav-item {
   position: relative;
   padding: 6px var(--space-3);
-  font-size: 0.875rem;
+  font-size: var(--font-size-md);
   color: var(--text-secondary);
   text-decoration: none;
   border-radius: var(--radius-md);

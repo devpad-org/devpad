@@ -183,12 +183,12 @@ async function submit() {
 }
 
 .modal-title {
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
   font-weight: 600;
 }
 
 .modal-close {
-  font-size: 1.25rem;
+  font-size: var(--font-size-xl);
   color: var(--text-muted);
   padding: var(--space-1);
   transition: color var(--transition-fast);

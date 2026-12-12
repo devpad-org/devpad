@@ -76,7 +76,7 @@ const rereviewHint = computed(() => {
 <style scoped>
 .modal-title {
   margin: var(--space-1) 0 var(--space-2);
-  font-size: 1.1rem;
+  font-size: var(--font-size-lg);
 }
 
 .summary {
@@ -84,7 +84,7 @@ const rereviewHint = computed(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -106,7 +106,7 @@ const rereviewHint = computed(() => {
   padding: 1px var(--space-2) 1px 6px;
   border-radius: 999px;
   border: 0.5px solid transparent;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   text-transform: capitalize;
 }
@@ -140,7 +140,7 @@ const rereviewHint = computed(() => {
   border: 0.5px solid var(--border-default);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

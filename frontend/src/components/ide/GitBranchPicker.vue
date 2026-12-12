@@ -557,7 +557,7 @@ defineExpose({ show })
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
 }
 
@@ -566,7 +566,7 @@ defineExpose({ show })
   gap: 5px;
   flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--accent-amber);
 }
 
@@ -624,7 +624,7 @@ defineExpose({ show })
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
 }
 
 .branch-search input:focus-visible {
@@ -649,7 +649,7 @@ kbd {
   background: var(--bg-base);
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 0.62rem;
+  font-size: var(--font-size-2xs);
   line-height: 1;
 }
 
@@ -672,7 +672,7 @@ kbd {
   align-items: center;
   gap: 6px;
   padding: var(--space-1) var(--space-2) 2px;
-  font-size: 0.64rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -743,7 +743,7 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 0.74rem;
+  font-size: var(--font-size-xs);
 }
 
 .branch-item.current .branch-item-name {
@@ -761,7 +761,7 @@ kbd {
 }
 
 .branch-item-meta {
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -780,7 +780,7 @@ kbd {
   background: var(--bg-neutral);
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 0.62rem;
+  font-size: var(--font-size-2xs);
   line-height: 16px;
 }
 
@@ -831,7 +831,7 @@ kbd {
 
 .branch-empty {
   padding: var(--space-3) var(--space-2);
-  font-size: 0.74rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
   text-align: center;
 }
@@ -843,7 +843,7 @@ kbd {
   border-top: 0.5px solid var(--border-default);
   background: var(--bg-base);
   color: var(--text-muted);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   flex-shrink: 0;
 }
 
@@ -881,7 +881,7 @@ kbd {
 
   .branch-trigger-name,
   .branch-item-name {
-    font-size: 0.85rem;
+    font-size: var(--font-size-sm);
   }
 
   .branch-search input {

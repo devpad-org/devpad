@@ -1,0 +1,13 @@
+/*
+ * The app's fonts, which devpad serves itself: loading the app asks no other
+ * server for anything. Both families are variable fonts, so every weight from
+ * 100 to 900 is a real one, and both have true italics; a weight or italic
+ * that isn't loaded is one the browser fakes by smearing or slanting. Each is
+ * split by script, and a browser fetches only the files a page has text for.
+ * The names here are the ones --font-sans and --font-mono in main.css start
+ * with.
+ */
+@import '@fontsource-variable/geist/wght.css';
+@import '@fontsource-variable/geist/wght-italic.css';
+@import '@fontsource-variable/geist-mono/wght.css';
+@import '@fontsource-variable/geist-mono/wght-italic.css';

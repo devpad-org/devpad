@@ -406,7 +406,7 @@ function created(task: Task) {
 
 .view-switch .segment {
   padding: 1px var(--space-2);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .row-issue {
@@ -433,8 +433,9 @@ function created(task: Task) {
   color: var(--hue-blue);
 }
 
+/* Room for the track and its longest label, Changes requested. */
 .col-progress {
-  width: 190px;
+  width: 224px;
 }
 
 .col-mr {
@@ -456,7 +457,7 @@ function created(task: Task) {
   padding: 1px var(--space-2);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   background: var(--bg-neutral);
   border: 0.5px solid var(--border-subtle);
@@ -481,7 +482,7 @@ function created(task: Task) {
 
 .agent {
   display: block;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .cost {
@@ -497,7 +498,7 @@ function created(task: Task) {
 }
 
 .cost-budget {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 

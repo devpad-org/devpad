@@ -115,7 +115,7 @@ onUnmounted(() => {
   border-radius: var(--radius-lg);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-strong);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   pointer-events: auto;
 }
 
@@ -158,7 +158,7 @@ onUnmounted(() => {
 .toast-detail summary {
   width: fit-content;
   color: var(--text-tertiary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   cursor: pointer;
   transition: color var(--transition-fast);
 }
@@ -176,7 +176,7 @@ onUnmounted(() => {
   background: var(--bg-void);
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   white-space: pre-wrap;
   word-break: break-word;
 }

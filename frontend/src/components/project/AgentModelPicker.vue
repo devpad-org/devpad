@@ -75,6 +75,6 @@ onMounted(async () => {
 
 .picker-empty {
   color: var(--text-muted);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 </style>

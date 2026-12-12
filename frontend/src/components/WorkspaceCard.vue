@@ -223,7 +223,7 @@ function formatDate(dateStr: string) {
 }
 
 .card-name {
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -232,7 +232,7 @@ function formatDate(dateStr: string) {
 
 .card-desc {
   color: var(--text-secondary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -246,7 +246,7 @@ function formatDate(dateStr: string) {
   gap: var(--space-1);
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
@@ -319,7 +319,7 @@ function formatDate(dateStr: string) {
 
 .card-date {
   color: var(--text-muted);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .card-actions {
@@ -334,7 +334,7 @@ function formatDate(dateStr: string) {
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-3);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   border-radius: var(--radius-md);
   transition: all var(--transition-fast);
@@ -371,7 +371,7 @@ function formatDate(dateStr: string) {
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-3);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--accent-amber);
 }
@@ -381,7 +381,7 @@ function formatDate(dateStr: string) {
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-3);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   border-radius: var(--radius-md);
 }
@@ -448,11 +448,11 @@ function formatDate(dateStr: string) {
   padding: 1px var(--space-1);
   border-radius: var(--radius-sm);
   background: var(--bg-hover);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .service-badge-icon {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .service-badge-dot {

@@ -473,12 +473,12 @@ async function handoff() {
 }
 
 .modal-title {
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
   font-weight: 600;
 }
 
 .modal-close {
-  font-size: 1.25rem;
+  font-size: var(--font-size-xl);
   color: var(--text-muted);
   padding: var(--space-1);
   transition: color var(--transition-fast);
@@ -504,7 +504,7 @@ async function handoff() {
   border-radius: var(--radius-sm);
   background: var(--warning-bg);
   color: var(--accent-amber);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
 }
 
 .unsaved {
@@ -529,7 +529,7 @@ async function handoff() {
 .plan-steps {
   margin: var(--space-1) 0 0;
   padding-left: var(--space-5);
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   color: var(--text-secondary);
 }
@@ -545,7 +545,7 @@ async function handoff() {
 
 .step {
   margin-right: auto;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 </style>

@@ -735,7 +735,7 @@ watch(
   border-radius: var(--radius-md);
   background: var(--warning-bg);
   color: var(--warning);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
   flex-shrink: 0;
 }
@@ -764,7 +764,7 @@ watch(
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
   font-family: var(--font-sans);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   outline: none;
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
@@ -802,7 +802,7 @@ watch(
   gap: 6px;
   height: 28px;
   padding: 0 var(--space-3);
-  font-size: 0.74rem;
+  font-size: var(--font-size-xs);
   border-radius: var(--radius-md);
   border: 0.5px solid var(--border-subtle);
   color: var(--text-primary);
@@ -836,7 +836,7 @@ watch(
 .git-btn--small {
   height: 24px;
   padding: 0 var(--space-2);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .git-btn--wide {
@@ -860,7 +860,7 @@ watch(
   padding: 0 5px;
   border-radius: 8px;
   background: color-mix(in srgb, currentColor 18%, transparent);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   line-height: 16px;
 }
 
@@ -897,7 +897,7 @@ watch(
 }
 
 .git-section-title {
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -910,7 +910,7 @@ watch(
   border-radius: 8px;
   background: var(--bg-neutral);
   color: var(--text-secondary);
-  font-size: 0.64rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   line-height: 16px;
   text-align: center;
@@ -978,7 +978,7 @@ watch(
   width: 12px;
   flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   text-align: center;
   color: var(--text-tertiary);
@@ -1006,7 +1006,7 @@ watch(
 .git-file-name {
   flex-shrink: 0;
   max-width: 70%;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -1022,7 +1022,7 @@ watch(
 .git-file-dir {
   flex: 1;
   min-width: 0;
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
@@ -1054,7 +1054,7 @@ watch(
 }
 
 .git-commit-card-label {
-  font-size: 0.64rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1066,7 +1066,7 @@ watch(
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--hue-blue) 14%, transparent);
   color: var(--hue-blue);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   line-height: 18px;
 }
 
@@ -1079,7 +1079,7 @@ watch(
   padding: 0 6px 0 4px;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   transition: color var(--transition-fast), background var(--transition-fast);
 }
 
@@ -1090,7 +1090,7 @@ watch(
 
 .git-commit-card-message {
   margin-top: 6px;
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -1102,7 +1102,7 @@ watch(
 
 .git-commit-card-meta {
   margin-top: 2px;
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 
@@ -1119,7 +1119,7 @@ watch(
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-secondary);
   text-align: left;
 }
@@ -1163,7 +1163,7 @@ watch(
 
 .git-empty-title,
 .git-clean-title {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   color: var(--text-primary);
 }
@@ -1171,7 +1171,7 @@ watch(
 .git-empty-text,
 .git-clean-text {
   max-width: 240px;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
   color: var(--text-tertiary);
 }
@@ -1187,7 +1187,7 @@ watch(
   width: 100%;
   max-width: 260px;
   margin: var(--space-2) 0 var(--space-1);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-tertiary);
@@ -1234,7 +1234,7 @@ watch(
   padding: var(--space-4);
   text-align: center;
   color: var(--text-tertiary);
-  font-size: 0.74rem;
+  font-size: var(--font-size-xs);
 }
 
 .git-inline-error {
@@ -1244,7 +1244,7 @@ watch(
   border-radius: var(--radius-md);
   background: var(--error-bg);
   color: var(--error);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
@@ -1292,11 +1292,11 @@ watch(
   }
 
   .git-file-name {
-    font-size: 0.875rem;
+    font-size: var(--font-size-md);
   }
 
   .git-file-dir {
-    font-size: 0.75rem;
+    font-size: var(--font-size-xs);
   }
 
   .git-btn,

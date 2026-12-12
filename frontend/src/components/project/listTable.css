@@ -71,7 +71,7 @@
   border-radius: var(--radius-md);
   background: var(--accent);
   color: var(--text-on-accent);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   white-space: nowrap;
   transition: background var(--transition-fast);
@@ -112,7 +112,7 @@
   height: 26px;
   padding: 0 var(--space-2);
   border-radius: var(--radius-md);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   transition: all var(--transition-fast);
 }
@@ -133,7 +133,7 @@
   border-radius: 8px;
   background: var(--bg-neutral);
   color: var(--text-tertiary);
-  font-size: 0.65rem;
+  font-size: var(--font-size-2xs);
   line-height: 16px;
   text-align: center;
 }
@@ -168,7 +168,7 @@
   border: none;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .search input:focus {
@@ -186,7 +186,7 @@
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .list-table th {
@@ -197,7 +197,7 @@
   height: 30px;
   background: var(--ide-surface-bg);
   border-bottom: 0.5px solid var(--border-subtle);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   color: var(--text-tertiary);
   text-align: left;
@@ -272,7 +272,7 @@
   max-width: 100%;
   color: var(--text-primary);
   font-weight: 500;
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
   text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -291,7 +291,7 @@
   gap: var(--space-2);
   min-width: 0;
   margin-top: 2px;
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
@@ -299,7 +299,7 @@
 
 .row-note {
   margin-top: 2px;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -313,7 +313,7 @@
 .col-updated {
   width: 96px;
   white-space: nowrap;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .mono {
@@ -338,7 +338,7 @@
 .list-empty {
   padding: var(--space-6) var(--space-4);
   color: var(--text-tertiary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   text-align: center;
 }
 

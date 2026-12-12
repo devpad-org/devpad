@@ -55,7 +55,7 @@ function toggle(index: number) {
   flex-direction: column;
   gap: var(--space-2);
   margin: var(--space-2) 0 0;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .detail {
@@ -98,7 +98,7 @@ dd > code {
   background: var(--bg-neutral);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -118,7 +118,7 @@ dd > code {
 .expand {
   margin-top: var(--space-1);
   padding: 0;
-  font-size: 0.74rem;
+  font-size: var(--font-size-xs);
   color: var(--accent-blue);
 }
 
@@ -130,7 +130,7 @@ dd > code {
 @media (max-width: 768px), (pointer: coarse) and (max-height: 500px) {
   .expand {
     min-height: 40px;
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
   }
 }
 </style>

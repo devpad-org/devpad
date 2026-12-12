@@ -105,7 +105,7 @@ const priceColumns: { key: keyof TokenPrices; label: string }[] = [
 .pricing-table th {
   text-align: left;
   padding: var(--space-2) var(--space-3);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -116,7 +116,7 @@ const priceColumns: { key: keyof TokenPrices; label: string }[] = [
 
 .pricing-table td {
   padding: var(--space-2) var(--space-3);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   border-bottom: 0.5px solid var(--border-default);
 }
@@ -133,7 +133,7 @@ const priceColumns: { key: keyof TokenPrices; label: string }[] = [
   text-align: right;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .cell-model {
@@ -143,13 +143,13 @@ const priceColumns: { key: keyof TokenPrices; label: string }[] = [
 
 .cell-model-meta,
 .cell-long-context {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 400;
   color: var(--text-muted);
 }
 
 .cell-unpriced {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-muted);
 }
 </style>

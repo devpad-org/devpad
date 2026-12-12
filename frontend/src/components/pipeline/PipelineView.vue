@@ -198,7 +198,7 @@ async function onRunAgain() {
   align-items: baseline;
   gap: var(--space-2);
   min-width: 0;
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -208,7 +208,7 @@ async function onRunAgain() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -226,7 +226,7 @@ async function onRunAgain() {
 }
 
 .pv-detail {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -241,7 +241,7 @@ async function onRunAgain() {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -270,7 +270,7 @@ async function onRunAgain() {
 }
 
 .fact dt {
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -279,7 +279,7 @@ async function onRunAgain() {
 
 .fact dd {
   margin: 0;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
@@ -297,7 +297,7 @@ async function onRunAgain() {
 }
 
 .pv-label {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;

@@ -210,7 +210,7 @@ async function run() {
 }
 
 .toolbar-hint {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 
@@ -246,7 +246,7 @@ async function run() {
 .back {
   display: none;
   margin-bottom: var(--space-3);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 

@@ -176,7 +176,7 @@ async function handleDelete() {
 
 .section-hint {
   margin-top: 2px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 

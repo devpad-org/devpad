@@ -1839,7 +1839,7 @@ const backLabel = computed(() => {
   height: 100%;
   gap: var(--space-3);
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .ide-spinner {
@@ -1859,7 +1859,7 @@ const backLabel = computed(() => {
   height: 100%;
   gap: var(--space-3);
   color: var(--error);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .ide-error-actions {
@@ -1873,7 +1873,7 @@ const backLabel = computed(() => {
   color: var(--text-primary);
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   transition: all var(--transition-fast);
 }
 
@@ -1933,7 +1933,7 @@ const backLabel = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -1943,7 +1943,7 @@ const backLabel = computed(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   text-transform: capitalize;
   color: var(--text-tertiary);
 }
@@ -2004,15 +2004,15 @@ const backLabel = computed(() => {
   position: absolute;
   top: 1px;
   right: 0;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
   border-radius: 999px;
   background: var(--attention);
   color: var(--text-on-accent);
-  font-size: 0.6rem;
+  font-size: var(--font-size-2xs);
   font-weight: 700;
-  line-height: 14px;
+  line-height: 16px;
   text-align: center;
 }
 
@@ -2150,7 +2150,7 @@ const backLabel = computed(() => {
   color: var(--text-on-accent);
   border: 1px solid var(--ide-panel-bg);
   font-family: var(--font-sans);
-  font-size: 0.65rem;
+  font-size: var(--font-size-2xs);
   font-weight: 700;
   line-height: 14px;
   text-align: center;
@@ -2536,7 +2536,7 @@ const backLabel = computed(() => {
 }
 
 .mobile-tab-label {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   line-height: 1;
 }
@@ -2552,7 +2552,7 @@ const backLabel = computed(() => {
   background: var(--activity-accent);
   color: var(--text-on-accent);
   border: 1px solid var(--bg-elevated);
-  font-size: 0.65rem;
+  font-size: var(--font-size-2xs);
   font-weight: 700;
   line-height: 14px;
   text-align: center;
@@ -2613,7 +2613,7 @@ const backLabel = computed(() => {
   min-height: 48px;
   padding: 0 var(--space-2);
   border-radius: var(--radius-md);
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   color: var(--text-primary);
   text-align: left;
 }
@@ -2639,7 +2639,7 @@ const backLabel = computed(() => {
   border-radius: 999px;
   background: var(--bg-selected);
   color: var(--text-secondary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   line-height: 20px;
   text-align: center;
 }

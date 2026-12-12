@@ -249,7 +249,7 @@ onUnmounted(stopPolling)
   background: var(--bg-raised);
   color: var(--text-tertiary);
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   line-height: 17px;
   text-align: center;
 }
@@ -261,7 +261,7 @@ onUnmounted(stopPolling)
   border-radius: var(--radius-md);
   background: var(--error-bg);
   color: var(--error);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .process-state {
@@ -271,7 +271,7 @@ onUnmounted(stopPolling)
   gap: var(--space-2);
   flex: 1;
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .process-spinner {
@@ -292,7 +292,7 @@ onUnmounted(stopPolling)
 .process-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .process-table th,
@@ -309,7 +309,7 @@ onUnmounted(stopPolling)
   z-index: 1;
   background: var(--bg-elevated);
   color: var(--text-secondary);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;

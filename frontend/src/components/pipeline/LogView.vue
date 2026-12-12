@@ -89,7 +89,7 @@ onUnmounted(() => resize?.disconnect())
   border-radius: var(--radius-md);
   color: var(--term-fg);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   overscroll-behavior: contain;
 }
 

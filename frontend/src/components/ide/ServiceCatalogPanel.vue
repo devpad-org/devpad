@@ -250,7 +250,7 @@ async function deployService(row: CatalogRow) {
 
 .catalog-error {
   padding: var(--space-2) var(--space-3);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
   color: var(--error);
   background: var(--error-bg);
@@ -260,7 +260,7 @@ async function deployService(row: CatalogRow) {
 .catalog-empty {
   padding: var(--space-4) var(--space-3);
   color: var(--text-tertiary);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 /* ── Sections ─────────────────────────────────────────────────────────── */
@@ -279,7 +279,7 @@ async function deployService(row: CatalogRow) {
   gap: 6px;
   padding: 0 var(--space-3) var(--space-1);
   color: var(--text-tertiary);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -291,7 +291,7 @@ async function deployService(row: CatalogRow) {
   border-radius: 999px;
   background: var(--bg-neutral);
   color: var(--text-tertiary);
-  font-size: 0.64rem;
+  font-size: var(--font-size-2xs);
   line-height: 15px;
   text-align: center;
   letter-spacing: 0;
@@ -332,7 +332,7 @@ async function deployService(row: CatalogRow) {
   gap: 6px;
   min-width: 0;
   color: var(--text-primary);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   line-height: 1.3;
 }
@@ -347,7 +347,7 @@ async function deployService(row: CatalogRow) {
 .catalog-desc {
   overflow: hidden;
   color: var(--text-tertiary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   line-height: 1.35;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -371,7 +371,7 @@ async function deployService(row: CatalogRow) {
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   color: var(--text-tertiary);
-  font-size: 0.62rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   line-height: 14px;
 }
@@ -383,7 +383,7 @@ async function deployService(row: CatalogRow) {
   align-items: center;
   gap: 5px;
   color: var(--text-tertiary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -412,7 +412,7 @@ async function deployService(row: CatalogRow) {
   height: 24px;
   padding: 0 var(--space-2);
   border-radius: var(--radius-md);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   white-space: nowrap;
   transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
@@ -456,7 +456,7 @@ async function deployService(row: CatalogRow) {
   background: var(--bg-elevated);
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   line-height: 1.45;
 }
 

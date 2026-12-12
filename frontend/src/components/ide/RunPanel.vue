@@ -204,7 +204,7 @@ function preview(port: number) {
 
 .run-list-heading {
   padding: var(--space-2) var(--space-3) var(--space-1);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   color: var(--text-tertiary);
   text-transform: uppercase;
@@ -218,7 +218,7 @@ function preview(port: number) {
   align-items: flex-start;
   gap: var(--space-1);
   padding: var(--space-2) var(--space-3);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
   color: var(--text-secondary);
 }
@@ -238,7 +238,7 @@ function preview(port: number) {
 
 .run-link {
   padding: 0;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--accent);
 }
 
@@ -253,7 +253,7 @@ function preview(port: number) {
   width: 100%;
   min-height: 26px;
   padding: 0 var(--space-3);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   text-align: left;
   transition: background var(--transition-fast);
@@ -285,7 +285,7 @@ function preview(port: number) {
 
 .run-row-label--command {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .run-dot {
@@ -331,14 +331,14 @@ function preview(port: number) {
 }
 
 .run-detail-name {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-primary);
   white-space: nowrap;
 }
 
 .run-detail-status {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   white-space: nowrap;
 }
@@ -350,7 +350,7 @@ function preview(port: number) {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 
@@ -399,7 +399,7 @@ function preview(port: number) {
   align-items: center;
   justify-content: center;
   padding: var(--space-4);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
   color: var(--text-tertiary);
   text-align: center;

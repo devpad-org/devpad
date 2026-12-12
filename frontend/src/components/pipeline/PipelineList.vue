@@ -101,7 +101,7 @@ const now = useNow(running)
 .pl-title {
   display: flex;
   min-width: 0;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
 }
 
@@ -117,7 +117,7 @@ const now = useNow(running)
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 
@@ -127,7 +127,7 @@ const now = useNow(running)
   align-items: flex-end;
   gap: 2px;
   flex-shrink: 0;
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
   white-space: nowrap;
 }

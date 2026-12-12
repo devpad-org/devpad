@@ -44,7 +44,7 @@ const label = computed(() => props.label ?? LABELS[props.status] ?? props.status
   align-items: center;
   padding: 1px var(--space-2);
   border-radius: var(--radius-sm);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   white-space: nowrap;
   border: 0.5px solid var(--border-subtle);

@@ -64,11 +64,11 @@ const { mr } = useMergeRequest()
 }
 
 .field-head-end {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .description {
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .muted {

@@ -278,12 +278,12 @@ watch(() => [store.projectId, props.workspaceId, props.workspaceStatus], () => v
   background: var(--bg-elevated);
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
 }
 
 .svc-logo {
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   flex-shrink: 0;
 }
 
@@ -347,7 +347,7 @@ watch(() => [store.projectId, props.workspaceId, props.workspaceStatus], () => v
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
 }
 
