@@ -84,6 +84,8 @@ A merge request can become a pull request on the upstream (a merge request, on G
 
 A pull request from a fork in your own account lets the upstream's maintainers push to its branch, as **Allow edits by maintainers** does on GitHub.
 
+If you close the form and open it again later, it reads the merge request again. A title or description you haven't edited follows the merge request's, which changes when its task's agent pushes another round, so it describes the commit the form pushes. One you have edited is kept.
+
 Devpad never pushes over commits it doesn't have: if the branch on your fork or on the upstream has commits the merge request's branch lacks, it refuses and says so. It also refuses when the merge request has moved to another commit since you opened the form. It checks the title and description before it pushes anything.
 
 The forge takes one open pull request from a branch into a branch. If one is already open from the merge request's branch into its target, what devpad does depends on whose it is:

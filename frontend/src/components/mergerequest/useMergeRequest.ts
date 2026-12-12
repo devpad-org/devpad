@@ -150,10 +150,13 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   // The Open pull request popover: where the pull request goes and what it
   // starts from, read again each time it opens, the head it pushes, which
   // is the merge request's as it was then, and what you make of it, kept
-  // while you look elsewhere in the merge request.
+  // while you look elsewhere in the merge request. pullRequestRead says
+  // the draft has been read since the popover last opened, so what it
+  // shows goes with the head it pushes.
   const pullRequestOpen = ref(false)
   const pullRequestDraft = ref<PullRequestDraft | null>(null)
   const pullRequestLoading = ref(false)
+  const pullRequestRead = ref(false)
   const pullRequestHead = ref('')
   const pullRequestTitle = ref('')
   const pullRequestBody = ref('')
@@ -777,6 +780,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     sendBackNote.value = ''
     pullRequestOpen.value = false
     pullRequestDraft.value = null
+    pullRequestRead.value = false
     pullRequestTitle.value = ''
     pullRequestBody.value = ''
     pullRequestAsDraft.value = false
@@ -1025,9 +1029,10 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     return warnings
   })
 
-  // Opening the popover reads where the pull request goes, and starts the
-  // title and description from the merge request's, unless you have begun
-  // on them already.
+  // Opening the popover reads where the pull request goes and what it
+  // starts from. A title or description you haven't changed follows the
+  // merge request's, which each round of its task rewrites, so it goes with
+  // the head the popover pushes; one you have changed is kept.
   watch(pullRequestOpen, (open) => {
     if (!open) return
     pullRequestHead.value = mr.value?.headSha ?? ''
@@ -1037,15 +1042,16 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   async function loadPullRequestDraft() {
     const gen = generation
     pullRequestLoading.value = true
+    pullRequestRead.value = false
     pullRequestError.value = ''
     try {
       const res = await mergeRequestApi.pullRequestDraft(projectId.value, mrId.value)
       if (gen !== generation) return
-      if (!pullRequestDraft.value) {
-        pullRequestTitle.value = res.draft.title
-        pullRequestBody.value = res.draft.body
-      }
+      const was = pullRequestDraft.value
+      if (!was || pullRequestTitle.value === was.title) pullRequestTitle.value = res.draft.title
+      if (!was || pullRequestBody.value === was.body) pullRequestBody.value = res.draft.body
       pullRequestDraft.value = res.draft
+      pullRequestRead.value = true
     } catch (e) {
       if (gen === generation) pullRequestError.value = errorText(e, 'Failed to read where the pull request goes')
     } finally {
@@ -1055,9 +1061,11 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
 
   // Pushes the branch at the head the popover opened on and opens the pull
   // request; the server refuses it if the merge request has moved since.
-  // Not with a title or description the forge wouldn't be sent, which
-  // would push the branch for a pull request that couldn't open.
+  // Not before the draft is read for that head, nor with a title or
+  // description the forge wouldn't be sent, which would push the branch for
+  // a pull request that couldn't open.
   function openPullRequest() {
+    if (!pullRequestRead.value) return
     if (!pullRequestTitle.value.trim()) {
       pullRequestError.value = 'Give the pull request a title'
       return
@@ -1196,6 +1204,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     pullRequestOpen,
     pullRequestDraft,
     pullRequestLoading,
+    pullRequestRead,
     pullRequestHead,
     pullRequestTitle,
     pullRequestBody,

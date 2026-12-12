@@ -19,6 +19,7 @@ const {
   pullRequestOpen,
   pullRequestDraft,
   pullRequestLoading,
+  pullRequestRead,
   pullRequestHead,
   pullRequestTitle,
   pullRequestBody,
@@ -38,10 +39,12 @@ const ready = computed(() => Boolean(target.value?.ready))
 // The merge request has moved since the popover opened, so the commit it
 // would push isn't the one it shows now.
 const moved = computed(() => Boolean(mr.value && pullRequestHead.value && mr.value.headSha !== pullRequestHead.value))
-// It opens only with a title and description the forge would be sent.
+// It opens only once what it shows was read for the head it pushes, and
+// with a title and description the forge would be sent.
 const canOpen = computed(
   () =>
     ready.value &&
+    pullRequestRead.value &&
     !moved.value &&
     pullRequestTitle.value.trim() !== '' &&
     !pullRequestTitleProblem.value &&
