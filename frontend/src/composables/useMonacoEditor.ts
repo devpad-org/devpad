@@ -30,12 +30,29 @@ function getMonacoWorker(_workerId: string, label: string): Worker {
   }
 }
 
+/** The editors' font stack: --font-mono in main.css, so code in an editor and code in the UI are one font. */
+export function editorFontFamily(): string {
+  return getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim()
+}
+
+// Monaco places the cursor and selections by character widths it measures
+// once, when the first editor is laid out, which can be before the editor's
+// font has arrived: the widths are then the fallback font's. So it measures
+// again whenever font files finish loading, later ones (italics, another
+// script) included.
+function remeasureAsFontsArrive(m: typeof MonacoType) {
+  document.fonts.addEventListener('loadingdone', (event) => {
+    if (event.fontfaces.length > 0) m.editor.remeasureFonts()
+  })
+}
+
 export async function loadMonaco(): Promise<typeof MonacoType> {
   if (monaco) return monaco
   if (!monacoPromise) {
     self.MonacoEnvironment = { getWorker: getMonacoWorker }
     monacoPromise = import('monaco-editor').then((m) => {
       monaco = m
+      remeasureAsFontsArrive(m)
       return m
     })
   }
@@ -153,8 +170,7 @@ export function useMonacoEditor(
       },
       lineNumbers: 'on',
       fontSize: 14,
-      fontFamily: "'Geist Mono', 'JetBrains Mono', Menlo, monospace",
-      fontLigatures: true,
+      fontFamily: editorFontFamily(),
       tabSize: 2,
       insertSpaces: true,
       renderWhitespace: 'selection',
