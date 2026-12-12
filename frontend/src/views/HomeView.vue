@@ -390,7 +390,7 @@ async function handleCreate(input: ProjectInput) {
 }
 
 .card-title {
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -398,7 +398,7 @@ async function handleCreate(input: ProjectInput) {
 }
 
 .card-origin {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -412,7 +412,7 @@ async function handleCreate(input: ProjectInput) {
   border-radius: var(--radius-sm);
   background: var(--attention);
   color: var(--text-on-accent);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -422,7 +422,7 @@ async function handleCreate(input: ProjectInput) {
 }
 
 .card-description {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -431,7 +431,7 @@ async function handleCreate(input: ProjectInput) {
 }
 
 .card-error {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--error);
   overflow-wrap: anywhere;
 }
@@ -452,7 +452,7 @@ async function handleCreate(input: ProjectInput) {
   gap: var(--space-1);
   padding: 1px var(--space-2);
   border-radius: var(--radius-sm);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-secondary);
   background: var(--bg-neutral);
 }
@@ -494,7 +494,7 @@ async function handleCreate(input: ProjectInput) {
   margin-top: auto;
   padding-top: var(--space-3);
   border-top: 0.5px solid var(--border-hairline);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   min-width: 0;
 }
@@ -535,7 +535,7 @@ async function handleCreate(input: ProjectInput) {
 .slots-more {
   margin-left: var(--space-1);
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
 }
 
 /* The project workspace's state, after its sandbox slots: lit while it runs,
@@ -574,7 +574,7 @@ async function handleCreate(input: ProjectInput) {
   border: 0.5px dashed var(--border-strong);
   border-radius: var(--radius-lg);
   color: var(--text-tertiary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   transition: all var(--transition-fast);
 }
 
@@ -601,6 +601,6 @@ async function handleCreate(input: ProjectInput) {
 
 .empty-title {
   color: var(--text-secondary);
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
 }
 </style>

@@ -5,14 +5,14 @@
 }
 
 .card-note {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 
 .card-note code,
 .card-lead code {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .card-warn {
@@ -33,7 +33,7 @@
   border: 0.5px solid var(--border-hairline);
   border-radius: var(--radius-md);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
   color: var(--text-secondary);
   white-space: pre-wrap;
@@ -45,7 +45,7 @@
 }
 
 .card-label {
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;

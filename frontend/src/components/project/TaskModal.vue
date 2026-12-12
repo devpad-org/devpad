@@ -755,7 +755,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 .modal-title {
   margin: var(--space-1) 0 var(--space-2);
-  font-size: 1.1rem;
+  font-size: var(--font-size-lg);
 }
 
 .summary {
@@ -763,7 +763,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-3);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -788,7 +788,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   border: 0.5px solid var(--border-subtle);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -884,7 +884,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .step-number {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   font-family: var(--font-mono);
 }
@@ -912,7 +912,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 .step-label {
   max-width: 100%;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -946,7 +946,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .banner-text {
   flex: 1;
   min-width: 180px;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
@@ -975,7 +975,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .description {
   max-height: 45vh;
   overflow-y: auto;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .empty-description {
@@ -983,12 +983,12 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   flex-direction: column;
   align-items: flex-start;
   gap: var(--space-1);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .text-button {
   color: var(--accent);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .text-button:hover {
@@ -1025,7 +1025,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .feedback {
   padding: var(--space-1) 0 var(--space-1) var(--space-3);
   border-left: 2px solid var(--attention-border);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 /* Agent composer, set off from the task above by a hairline. */
@@ -1064,13 +1064,13 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   flex-direction: column;
   flex: 1;
   min-width: 0;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
 }
 
 .composer-head-text strong,
 .composer-toggle-text strong {
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
 }
 
@@ -1106,7 +1106,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: var(--space-2) var(--space-3);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .details dt {
@@ -1157,7 +1157,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .issue-open {
@@ -1231,12 +1231,12 @@ button.link-row:disabled {
 }
 
 .link-title {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
 }
 
 .link-sub {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1266,7 +1266,7 @@ button.link-row:disabled {
   gap: var(--space-2);
   padding: 6px var(--space-2);
   border-radius: var(--radius-md);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   text-align: left;
   transition: all var(--transition-fast);
@@ -1302,7 +1302,7 @@ button.link-row:disabled {
 }
 
 .confirm-text {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
 }
 

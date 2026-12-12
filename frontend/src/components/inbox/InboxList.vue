@@ -240,7 +240,7 @@ function openChat(run: AgentRun) {
   align-items: center;
   gap: var(--space-2);
   margin: 0;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -257,7 +257,7 @@ function openChat(run: AgentRun) {
   border-radius: var(--radius-sm);
   background: var(--accent-glow);
   color: var(--accent);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
 }
 
 .group-count {
@@ -300,7 +300,7 @@ function openChat(run: AgentRun) {
 .row-kind {
   flex: 1;
   min-width: 0;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   color: var(--attention);
   overflow: hidden;
@@ -310,7 +310,7 @@ function openChat(run: AgentRun) {
 
 .row-time {
   flex-shrink: 0;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 
@@ -325,12 +325,12 @@ function openChat(run: AgentRun) {
 }
 
 .row-detail {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
 .row-preview {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;

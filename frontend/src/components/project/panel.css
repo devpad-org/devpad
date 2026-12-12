@@ -87,7 +87,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -130,7 +130,7 @@ a.side-row:hover {
 }
 
 .side-row-title {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -141,7 +141,7 @@ a.side-row:hover {
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-muted);
   overflow: hidden;
   white-space: nowrap;
@@ -150,7 +150,7 @@ a.side-row:hover {
 .side-row-meta .mono {
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
 }
 
 .side-row-actions {
@@ -161,7 +161,7 @@ a.side-row:hover {
 }
 
 .side-empty {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
   padding: var(--space-1) 0;
 }
@@ -189,11 +189,11 @@ a.side-row:hover {
   }
 
   .side-row-title {
-    font-size: 0.875rem;
+    font-size: var(--font-size-md);
   }
 
   .side-row-meta,
   .side-row-meta .mono {
-    font-size: 0.75rem;
+    font-size: var(--font-size-xs);
   }
 }

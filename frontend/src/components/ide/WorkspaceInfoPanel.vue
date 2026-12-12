@@ -303,7 +303,7 @@ onUnmounted(() => {
   gap: var(--space-2);
   padding: var(--space-4) var(--space-3);
   color: var(--text-tertiary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .info-spinner {
@@ -318,7 +318,7 @@ onUnmounted(() => {
 .info-error {
   padding: var(--space-3);
   color: var(--error);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .info-content {
@@ -336,7 +336,7 @@ onUnmounted(() => {
 }
 
 .info-section-title {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -352,18 +352,18 @@ onUnmounted(() => {
 }
 
 .info-label {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
 .info-value {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
 }
 
 .info-value.mono {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .info-metric {
@@ -401,7 +401,7 @@ onUnmounted(() => {
 .info-empty {
   padding: var(--space-4) var(--space-3);
   color: var(--text-tertiary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   text-align: center;
 }
 
@@ -412,7 +412,7 @@ onUnmounted(() => {
   border: 0.5px solid var(--warning-border);
   border-radius: var(--radius-sm);
   color: var(--warning);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -425,7 +425,7 @@ onUnmounted(() => {
   border: 0.5px solid var(--warning-border);
   border-radius: var(--radius-sm);
   color: var(--warning);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   transition: background var(--transition-fast);
 }

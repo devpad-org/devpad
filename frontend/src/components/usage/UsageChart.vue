@@ -223,13 +223,13 @@ svg {
 .grid text,
 .x-axis text {
   fill: var(--text-tertiary);
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
   font-variant-numeric: tabular-nums;
 }
 
 .cap-label {
   fill: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
 }
 
@@ -259,7 +259,7 @@ svg {
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-popover);
   pointer-events: none;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .tooltip-title {
@@ -267,7 +267,7 @@ svg {
 }
 
 .tooltip-total {
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   font-weight: 600;
   margin-bottom: var(--space-1);
 }

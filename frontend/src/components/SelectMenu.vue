@@ -277,7 +277,7 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--bg-raised) 70%, var(--bg-elevated));
   border: 0.5px solid var(--border-subtle);
   color: var(--text-secondary);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   line-height: 1.3;
   transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
 }
@@ -332,7 +332,7 @@ onUnmounted(() => {
   padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
   background: var(--bg-base);
   color: var(--text-primary);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   text-align: left;
 }
 
@@ -357,7 +357,7 @@ onUnmounted(() => {
 }
 
 .is-field.mono .select-menu {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 /* Desktop popover */
@@ -397,7 +397,7 @@ onUnmounted(() => {
   border-radius: var(--radius-md);
   color: var(--text-secondary);
   text-align: left;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   transition: background var(--transition-fast), color var(--transition-fast);
 }
 
@@ -436,7 +436,7 @@ onUnmounted(() => {
 }
 
 .select-menu-option-description {
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 
@@ -482,7 +482,7 @@ onUnmounted(() => {
 
 .select-sheet-title {
   align-self: flex-start;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -498,7 +498,7 @@ onUnmounted(() => {
   min-height: 48px;
   padding: 10px var(--space-3);
   border-radius: var(--radius-lg);
-  font-size: 1.05rem;
+  font-size: var(--font-size-lg);
 }
 
 .is-sheet .select-menu-option:hover {
@@ -510,7 +510,7 @@ onUnmounted(() => {
 }
 
 .is-sheet .select-menu-option-description {
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .is-sheet .select-menu-check {
@@ -564,7 +564,7 @@ onUnmounted(() => {
   .select-menu {
     min-height: 30px;
     padding: 4px 8px 4px 10px;
-    font-size: 0.86rem;
+    font-size: var(--font-size-md);
     border-radius: var(--radius-lg);
   }
 
@@ -572,7 +572,7 @@ onUnmounted(() => {
   .is-field.mono .select-menu {
     min-height: 44px;
     padding: var(--space-2) var(--space-3);
-    font-size: 1rem;
+    font-size: var(--font-size-lg);
     border-radius: var(--radius-md);
   }
 }

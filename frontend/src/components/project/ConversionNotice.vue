@@ -86,7 +86,7 @@ async function copyKey() {
 }
 
 .hint {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -94,7 +94,7 @@ async function copyKey() {
   width: 100%;
   resize: vertical;
   padding: var(--space-2);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-primary);
   background: var(--bg-void);
   border: 0.5px solid var(--border-default);

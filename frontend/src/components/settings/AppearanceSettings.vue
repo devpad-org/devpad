@@ -306,13 +306,13 @@ function onKeydown(event: KeyboardEvent, index: number) {
 }
 
 .theme-name {
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .theme-desc {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   line-height: 1.45;
 }

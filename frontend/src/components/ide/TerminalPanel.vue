@@ -310,7 +310,7 @@ watch(() => props.visible, (visible) => {
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-1) var(--space-3);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
   color: var(--text-primary);
   background: var(--warning-bg);
@@ -329,7 +329,7 @@ watch(() => props.visible, (visible) => {
   border: 0.5px solid var(--warning-border);
   border-radius: var(--radius-sm);
   color: var(--text-primary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   transition: background var(--transition-fast);
 }
 
@@ -392,7 +392,7 @@ watch(() => props.visible, (visible) => {
 .terminal-error {
   padding: var(--space-1) var(--space-3);
   color: var(--error);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   background: var(--error-bg);
   border-top: 0.5px solid var(--error-border);
 }

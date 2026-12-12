@@ -244,7 +244,7 @@ function waitsOn(t: Task | null): boolean {
 
 .group-label {
   margin-bottom: var(--space-1);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -309,7 +309,7 @@ function waitsOn(t: Task | null): boolean {
 }
 
 .linked-title {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
 }
 
@@ -318,7 +318,7 @@ function waitsOn(t: Task | null): boolean {
 }
 
 .linked-sub {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 

@@ -205,14 +205,14 @@ async function run(step: Step) {
 }
 
 .op-title {
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
 
 .op-detail {
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   line-height: 1.35;
   color: var(--text-tertiary);
   overflow-wrap: anywhere;
@@ -235,7 +235,7 @@ async function run(step: Step) {
   padding: 0 10px;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   white-space: nowrap;
   transition: color var(--transition-fast), background var(--transition-fast);
 }
@@ -273,11 +273,11 @@ async function run(step: Step) {
 /* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts: touch-sized controls. */
 @media (max-width: 768px), (pointer: coarse) and (max-height: 500px) {
   .op-title {
-    font-size: 0.85rem;
+    font-size: var(--font-size-sm);
   }
 
   .op-detail {
-    font-size: 0.75rem;
+    font-size: var(--font-size-xs);
   }
 
   .op-btn {

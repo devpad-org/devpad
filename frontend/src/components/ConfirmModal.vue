@@ -117,7 +117,7 @@ const emit = defineEmits<{
 }
 
 .modal-title {
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
   font-weight: 600;
 }
 
@@ -127,7 +127,7 @@ const emit = defineEmits<{
 
 .modal-message {
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
 }
 
@@ -142,7 +142,7 @@ const emit = defineEmits<{
 
 .btn {
   padding: var(--space-2) var(--space-4);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   border-radius: var(--radius-md);
   transition: all var(--transition-fast);

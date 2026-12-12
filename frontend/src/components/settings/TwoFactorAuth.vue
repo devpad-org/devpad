@@ -253,21 +253,21 @@ async function disable() {
   flex-shrink: 0;
   background: var(--accent);
   color: var(--text-on-accent);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   border-radius: 50%;
 }
 
 .step-title {
   font-weight: 600;
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   color: var(--text-primary);
   margin-bottom: var(--space-1);
 }
 
 .step-desc {
   color: var(--text-muted);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
 }
 

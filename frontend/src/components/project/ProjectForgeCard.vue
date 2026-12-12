@@ -191,7 +191,7 @@ onMounted(() => void load())
 }
 
 .forge-repo .forge-link {
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
 }
 
@@ -201,7 +201,7 @@ onMounted(() => void load())
   background: var(--bg-neutral);
   border: 0.5px solid var(--border-subtle);
   color: var(--text-secondary);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
 }
 </style>

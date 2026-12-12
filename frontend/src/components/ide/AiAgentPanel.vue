@@ -1305,10 +1305,10 @@ function scrollToBottom(options: { force?: boolean } = {}) {
 <style scoped>
 .agent-panel {
   --ide-header-icon: var(--accent);
-  /* The transcript's type scale, at the app's 14px root: 13, 12 and 11px. */
-  --chat-text: 0.9286rem;
-  --chat-small: 0.8571rem;
-  --chat-micro: 0.7857rem;
+  /* The transcript's sizes, steps of the app's type scale: 13, 12 and 11px. */
+  --chat-text: var(--font-size-sm);
+  --chat-small: var(--font-size-xs);
+  --chat-micro: var(--font-size-2xs);
   /* How wide a line of the conversation runs, and the room either side. */
   --chat-measure: 760px;
   --chat-gutter: var(--space-5);
@@ -1438,7 +1438,7 @@ function scrollToBottom(options: { force?: boolean } = {}) {
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
   color: var(--text-secondary);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   white-space: nowrap;
   transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
@@ -1555,7 +1555,7 @@ function scrollToBottom(options: { force?: boolean } = {}) {
 
 .empty-title {
   color: var(--text-primary);
-  font-size: 1.07rem;
+  font-size: var(--font-size-lg);
   font-weight: 600;
   line-height: 1.35;
   letter-spacing: -0.01em;
@@ -1936,7 +1936,7 @@ function scrollToBottom(options: { force?: boolean } = {}) {
   align-items: center;
   gap: 5px;
   padding: 2px var(--space-2);
-  font-size: 0.75rem;
+  font-size: var(--chat-micro);
   line-height: 1.3;
 }
 
@@ -1951,7 +1951,7 @@ function scrollToBottom(options: { force?: boolean } = {}) {
 .agent-badge {
   padding: 0 var(--space-2);
   color: var(--text-tertiary);
-  font-size: 0.75rem;
+  font-size: var(--chat-micro);
 }
 
 .agent-send {
@@ -2001,9 +2001,9 @@ function scrollToBottom(options: { force?: boolean } = {}) {
   .agent-panel {
     --chat-gutter: var(--space-3);
     /* 14, 13 and 12px: a phone is read from further away than its type suggests. */
-    --chat-text: 1rem;
-    --chat-small: 0.9286rem;
-    --chat-micro: 0.8571rem;
+    --chat-text: var(--font-size-md);
+    --chat-small: var(--font-size-sm);
+    --chat-micro: var(--font-size-xs);
   }
 
   /* The ring alone says how full the context is; its title has the numbers. */
@@ -2082,7 +2082,6 @@ function scrollToBottom(options: { force?: boolean } = {}) {
 
   .thinking-toggle {
     padding: 4px 10px;
-    font-size: 0.86rem;
   }
 
   .slash-command-option {
@@ -2090,15 +2089,9 @@ function scrollToBottom(options: { force?: boolean } = {}) {
     padding: var(--space-2) var(--space-3);
   }
 
-  .slash-command-name,
-  .slash-command-description {
-    font-size: 0.9rem;
-  }
-
   .dock-btn {
     flex: 1;
     min-height: 44px;
-    font-size: 0.9rem;
   }
 }
 </style>

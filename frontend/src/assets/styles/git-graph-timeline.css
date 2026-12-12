@@ -79,7 +79,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-primary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   line-height: 1.35;
 }
 
@@ -159,7 +159,7 @@
 
 .graph-empty h3 {
   color: var(--text-primary);
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
 }
 
 .graph-empty p {
@@ -197,7 +197,7 @@
   padding: 0 5px;
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-family: var(--font-mono);
 }
 

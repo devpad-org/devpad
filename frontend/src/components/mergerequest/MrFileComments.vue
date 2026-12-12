@@ -125,7 +125,7 @@ watch(draftFocus, () => void nextTick(() => draftInput.value?.focus()))
   background: var(--bg-surface);
   border: 0.5px solid var(--border-default);
   border-radius: var(--radius-md);
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
 }
 
 .comment.draft {
@@ -137,7 +137,7 @@ watch(draftFocus, () => void nextTick(() => draftInput.value?.focus()))
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 0.74rem;
+  font-size: var(--font-size-xs);
   margin-bottom: var(--space-1);
   color: var(--text-secondary);
 }
@@ -176,7 +176,7 @@ watch(draftFocus, () => void nextTick(() => draftInput.value?.focus()))
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-muted);
 }
 

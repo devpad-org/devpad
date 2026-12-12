@@ -489,7 +489,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
   display: flex;
   flex-direction: column;
   height: 100%;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   background: var(--ide-panel-bg);
 }
 
@@ -561,7 +561,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
   border-bottom: 0.5px solid var(--border-subtle);
   color: var(--error);
   background: var(--bg-elevated);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1.35;
 }
 
@@ -589,7 +589,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .tree-create-input {
@@ -604,7 +604,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
   border-radius: 3px;
   background: var(--bg-base);
   color: var(--text-primary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-family: var(--font-sans);
   outline: none;
 }
@@ -633,13 +633,13 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 }
 
 .explorer-empty-title {
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--text-secondary);
 }
 
 .explorer-empty-hint {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   line-height: 1.4;
 }
@@ -655,7 +655,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
   align-items: center;
   gap: 5px;
   padding: var(--space-1) var(--space-3);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-secondary);
   background: var(--bg-hover);

@@ -671,13 +671,13 @@ onUnmounted(stopTimer)
 }
 
 .project-state-title {
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .project-state-detail {
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   line-height: 1.35;
   color: var(--text-tertiary);
   overflow-wrap: anywhere;
@@ -693,7 +693,7 @@ onUnmounted(stopTimer)
   border-radius: var(--radius-md);
   background: var(--accent);
   color: var(--text-on-accent);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   white-space: nowrap;
   transition: background var(--transition-fast), opacity var(--transition-fast);
@@ -734,7 +734,7 @@ onUnmounted(stopTimer)
   height: 28px;
   padding: 0 var(--space-2);
   color: var(--text-secondary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   white-space: nowrap;
   overflow: hidden;
   transition: color var(--transition-fast), background var(--transition-fast);
@@ -795,13 +795,13 @@ onUnmounted(stopTimer)
   min-width: 0;
   overflow: hidden;
   color: var(--text-tertiary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .project-update-label code {
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-secondary);
 }
 
@@ -814,7 +814,7 @@ onUnmounted(stopTimer)
   padding: 0 var(--space-2);
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   transition: color var(--transition-fast), background var(--transition-fast);
 }
 
@@ -837,12 +837,12 @@ onUnmounted(stopTimer)
 }
 
 .mr-label {
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 
 .mr-label code {
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-secondary);
 }
 
@@ -859,7 +859,7 @@ onUnmounted(stopTimer)
   border-radius: var(--radius-md);
   background: var(--bg-base);
   color: var(--text-primary);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   outline: none;
   transition: border-color var(--transition-fast);
 }
@@ -879,7 +879,7 @@ onUnmounted(stopTimer)
   padding: 0 10px;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   transition: color var(--transition-fast), background var(--transition-fast);
 }
 
@@ -916,11 +916,11 @@ onUnmounted(stopTimer)
 /* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts: touch-sized controls. */
 @media (max-width: 768px), (pointer: coarse) and (max-height: 500px) {
   .project-state-title {
-    font-size: 0.85rem;
+    font-size: var(--font-size-sm);
   }
 
   .project-state-detail {
-    font-size: 0.75rem;
+    font-size: var(--font-size-xs);
   }
 
   .project-primary,
@@ -931,7 +931,7 @@ onUnmounted(stopTimer)
 
   .project-link {
     height: 44px;
-    font-size: 0.78rem;
+    font-size: var(--font-size-xs);
   }
 
   .project-update {
@@ -939,12 +939,12 @@ onUnmounted(stopTimer)
   }
 
   .project-update-label {
-    font-size: 0.78rem;
+    font-size: var(--font-size-xs);
   }
 
   .project-update-btn {
     height: 36px;
-    font-size: 0.78rem;
+    font-size: var(--font-size-xs);
   }
 }
 </style>

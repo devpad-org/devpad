@@ -82,7 +82,7 @@ const { fileFilter, fileGroups, selectedPath, commentCount, selectFile } = useMe
   border: none;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .tree-search input:focus {
@@ -110,7 +110,7 @@ const { fileFilter, fileGroups, selectedPath, commentCount, selectFile } = useMe
   gap: 6px;
   padding: var(--space-1) var(--space-2);
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-muted);
 }
 
@@ -130,7 +130,7 @@ const { fileFilter, fileGroups, selectedPath, commentCount, selectFile } = useMe
   width: 100%;
   padding: 3px var(--space-2);
   border-radius: var(--radius-sm);
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   text-align: left;
   transition: background var(--transition-fast);
@@ -153,7 +153,7 @@ const { fileFilter, fileGroups, selectedPath, commentCount, selectFile } = useMe
 
 .file-status {
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   width: 1ch;
   flex-shrink: 0;
@@ -175,14 +175,14 @@ const { fileFilter, fileGroups, selectedPath, commentCount, selectFile } = useMe
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent-blue) 16%, transparent);
   color: var(--accent-blue);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
 }
 
 .file-stats {
   display: flex;
   gap: var(--space-1);
   font-family: var(--font-mono);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   flex-shrink: 0;
 }
 

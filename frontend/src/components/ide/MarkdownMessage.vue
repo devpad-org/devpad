@@ -108,7 +108,7 @@ async function onClick(event: MouseEvent): Promise<void> {
 }
 
 :where(.markdown-body) :deep(:is(h1, h2, h3, h4, h5, h6)) {
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   font-weight: 500;
 }
 

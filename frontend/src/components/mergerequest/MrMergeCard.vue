@@ -201,12 +201,12 @@ const gateShut = computed(() => {
 }
 
 .check-title {
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
 }
 
 .check-detail {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 
@@ -275,14 +275,14 @@ const gateShut = computed(() => {
   align-items: center;
   gap: var(--space-2);
   margin: 0;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   color: var(--warning);
 }
 
 .override-detail {
   margin: 0;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
 }
 
@@ -304,7 +304,7 @@ const gateShut = computed(() => {
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .outcome-card strong {
@@ -332,6 +332,6 @@ const gateShut = computed(() => {
 }
 
 .outcome-detail {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 </style>

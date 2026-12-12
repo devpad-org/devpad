@@ -405,7 +405,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .title-input {
   padding-top: 10px;
   padding-bottom: 10px;
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   font-weight: 500;
 }
 
@@ -417,7 +417,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 /* Smaller, to sit in the field's header. */
 .segment {
   padding: 1px var(--space-2);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 /* Write and Preview share one frame, so switching doesn't shift the layout. */
@@ -433,7 +433,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   background: var(--bg-base);
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .issue-link {
@@ -442,7 +442,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   gap: var(--space-1);
   min-width: 0;
   margin-bottom: var(--space-1);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
   text-decoration: none;
 }
@@ -472,7 +472,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .link-label {
   display: block;
   margin-bottom: var(--space-1);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -492,7 +492,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   background: var(--bg-raised);
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
 }
 
@@ -531,7 +531,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   top: 50%;
   transform: translateY(-50%);
   color: var(--text-tertiary);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   pointer-events: none;
 }
 

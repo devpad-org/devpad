@@ -69,7 +69,7 @@ const rows = computed(() =>
 }
 
 .job-doing {
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-primary);
   overflow: hidden;
@@ -79,7 +79,7 @@ const rows = computed(() =>
 
 .job-elapsed {
   flex-shrink: 0;
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
 }
@@ -92,7 +92,7 @@ const rows = computed(() =>
   padding: 0 10px;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   white-space: nowrap;
   transition: color var(--transition-fast), background var(--transition-fast);
 }
@@ -120,11 +120,11 @@ const rows = computed(() =>
 /* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts: touch-sized controls. */
 @media (max-width: 768px), (pointer: coarse) and (max-height: 500px) {
   .job-doing {
-    font-size: 0.85rem;
+    font-size: var(--font-size-sm);
   }
 
   .job-elapsed {
-    font-size: 0.75rem;
+    font-size: var(--font-size-xs);
   }
 
   .job-stop {

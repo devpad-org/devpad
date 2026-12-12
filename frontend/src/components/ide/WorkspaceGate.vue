@@ -155,13 +155,13 @@ const emit = defineEmits<{
 }
 
 .gate-title {
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .gate-text {
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   color: var(--text-secondary);
 }
@@ -175,7 +175,7 @@ const emit = defineEmits<{
   background: var(--accent);
   color: var(--text-on-accent);
   border-radius: var(--radius-md);
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   transition: background var(--transition-fast);
 }
@@ -186,14 +186,14 @@ const emit = defineEmits<{
 
 .gate-error {
   margin-top: var(--space-3);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--error);
   overflow-wrap: anywhere;
 }
 
 .gate-note {
   margin-top: var(--space-6);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 

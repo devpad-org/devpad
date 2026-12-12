@@ -510,7 +510,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 0 var(--space-2);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   border: 0.5px solid transparent;
   border-radius: var(--radius-md);
@@ -546,7 +546,7 @@ onUnmounted(() => {
 }
 
 .tab-close {
-  font-size: 1rem;
+  font-size: var(--font-size-md);
   line-height: 1;
   color: var(--text-tertiary);
   border-radius: var(--radius-sm);
@@ -576,7 +576,7 @@ onUnmounted(() => {
   padding: var(--space-2) var(--space-3);
   border-bottom: 0.5px solid var(--attention-border);
   background: var(--attention-bg);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
 }
 
@@ -589,7 +589,7 @@ onUnmounted(() => {
   padding: 2px var(--space-2);
   border: 0.5px solid var(--attention-border);
   border-radius: var(--radius-sm);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
   transition: background var(--transition-fast);
 }
@@ -655,7 +655,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 
@@ -675,17 +675,17 @@ kbd {
   border: 0.5px solid var(--border-default);
   border-radius: var(--radius-sm);
   font-family: var(--font-sans);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
 .loading-text {
   color: var(--text-muted);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .error-text {
   color: var(--accent-rose);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 </style>

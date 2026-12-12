@@ -71,7 +71,7 @@ const shown = computed(() => props.job.status !== 'queued')
 }
 
 .log-state {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 
@@ -93,7 +93,7 @@ const shown = computed(() => props.job.status !== 'queued')
   align-items: baseline;
   gap: var(--space-2);
   min-width: 0;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -103,7 +103,7 @@ const shown = computed(() => props.job.status !== 'queued')
   border-radius: var(--radius-sm);
   background: var(--accent-glow);
   color: var(--accent);
-  font-size: 0.65rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 0.03em;
 }

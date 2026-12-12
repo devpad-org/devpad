@@ -1,6 +1,18 @@
 /* Colours live in themes.css; these tokens are the same in every theme. */
 :root {
-  --ide-header-title-size: 0.76rem;
+  /* Type scale. Every font-size in the app is one of these steps, or a size
+     relative to the text around it (em, inherit): `npm run check-type-scale`
+     fails on any other. Each is a whole number of pixels on the 14px root,
+     written in rem so that it follows the root. */
+  --font-size-2xs: calc(11rem / 14); /* 11px: counts, badges, uppercase labels. Nothing is smaller. */
+  --font-size-xs: calc(12rem / 14);  /* 12px: secondary text: hints, meta, times, table headers */
+  --font-size-sm: calc(13rem / 14);  /* 13px: the UI's own text: buttons, labels, rows, tabs */
+  --font-size-md: 1rem;              /* 14px: text to read (fields, descriptions, docs) and small titles */
+  --font-size-lg: calc(16rem / 14);  /* 16px: titles of dialogs, cards and sections */
+  --font-size-xl: calc(20rem / 14);  /* 20px: a page's title */
+  --font-size-2xl: calc(24rem / 14); /* 24px: a view's headline */
+
+  --ide-header-title-size: var(--font-size-xs);
 
   /* Typography */
   /* Geist and Geist Mono are loaded in fonts.css. What follows them shows

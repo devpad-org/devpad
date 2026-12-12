@@ -290,7 +290,7 @@ async function submitComment() {
 }
 
 .event-line {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
 }
 
@@ -347,7 +347,7 @@ async function submitComment() {
   padding: 0 5px;
   border-radius: var(--radius-sm);
   background: var(--bg-neutral);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-variant-numeric: tabular-nums;
 }
 

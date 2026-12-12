@@ -123,6 +123,6 @@ function started() {
 }
 
 .empty {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 </style>

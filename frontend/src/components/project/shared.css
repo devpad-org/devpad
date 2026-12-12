@@ -16,7 +16,7 @@
 }
 
 .page-title {
-  font-size: 1.5rem;
+  font-size: var(--font-size-2xl);
   font-weight: 500;
   margin-bottom: var(--space-1);
   overflow-wrap: anywhere;
@@ -24,12 +24,12 @@
 
 .page-subtitle {
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .breadcrumb {
   display: inline-block;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   margin-bottom: var(--space-2);
 }
@@ -65,7 +65,7 @@
 }
 
 .section-title {
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   font-weight: 500;
 }
 
@@ -75,7 +75,7 @@
   justify-content: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-4);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   border-radius: var(--radius-md);
   white-space: nowrap;
@@ -89,7 +89,7 @@
 
 .btn-sm {
   padding: var(--space-1) var(--space-2);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .btn-primary {
@@ -135,14 +135,14 @@
 
 .form-label {
   display: block;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   color: var(--text-secondary);
   margin-bottom: var(--space-1);
 }
 
 .form-hint {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
   margin-top: var(--space-1);
 }
@@ -155,7 +155,7 @@
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   transition: border-color var(--transition-fast);
 }
 
@@ -175,14 +175,14 @@
 
 .form-mono {
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .form-check {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   cursor: pointer;
 }
@@ -193,7 +193,7 @@
 
 .form-error {
   color: var(--accent-rose);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   margin-bottom: var(--space-3);
   overflow-wrap: anywhere;
 }
@@ -201,7 +201,7 @@
 .notice {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   margin-bottom: var(--space-4);
   overflow-wrap: anywhere;
 }
@@ -233,7 +233,7 @@
 
 .empty-text {
   color: var(--text-muted);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   padding: var(--space-3) 0;
 }
 
@@ -243,7 +243,7 @@
 
 .mono {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .meta-row {
@@ -251,7 +251,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -265,6 +265,6 @@
 
   .btn-sm {
     padding: var(--space-1) var(--space-3);
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
   }
 }

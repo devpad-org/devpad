@@ -310,11 +310,11 @@ function editedTitle(c: TaskComment): string {
   border-radius: var(--radius-sm);
   background: var(--bg-neutral);
   color: var(--text-secondary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
 }
 
 .empty {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .comment-list,
@@ -333,7 +333,7 @@ function editedTitle(c: TaskComment): string {
   background: var(--bg-elevated);
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
   min-width: 0;
 }
 
@@ -344,7 +344,7 @@ function editedTitle(c: TaskComment): string {
   gap: var(--space-2);
   min-height: 22px;
   margin-bottom: var(--space-1);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -395,7 +395,7 @@ function editedTitle(c: TaskComment): string {
   border-radius: var(--radius-sm);
   background: var(--bg-neutral);
   color: var(--text-secondary);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   white-space: nowrap;
   transition: background var(--transition-fast);
 }
@@ -440,7 +440,7 @@ function editedTitle(c: TaskComment): string {
 }
 
 .history-loading {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .history-list {
@@ -461,7 +461,7 @@ function editedTitle(c: TaskComment): string {
   align-items: center;
   gap: var(--space-2);
   margin-bottom: 2px;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 

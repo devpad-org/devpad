@@ -161,7 +161,7 @@ function openGitPanel() {
   padding: 0 var(--space-2);
   color: var(--text-secondary);
   font-family: var(--font-sans);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1;
   flex-shrink: 0;
   overflow: hidden;
@@ -193,16 +193,20 @@ function openGitPanel() {
   max-width: 260px;
 }
 
+/* These cut what overflows, so their line holds the whole glyph: the bar's
+   line-height of 1 is shorter than a g or a y. */
 .git-status-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.3;
 }
 
 .git-status-message {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.3;
   color: var(--error);
   font-weight: 500;
 }

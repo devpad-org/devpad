@@ -135,7 +135,7 @@ function submit() {
 }
 
 .budget-label {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 

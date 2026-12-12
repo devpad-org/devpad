@@ -264,7 +264,7 @@ async function deleteEditingAgent(): Promise<void> {
 .agent-modal-header h3 {
   margin: 0;
   color: var(--text-primary);
-  font-size: 0.86rem;
+  font-size: var(--font-size-md);
   font-weight: 650;
 }
 
@@ -317,13 +317,13 @@ async function deleteEditingAgent(): Promise<void> {
 .agent-modal-error {
   margin: var(--space-2) var(--space-3);
   color: var(--error);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .agents-empty {
   padding: var(--space-4);
   color: var(--text-tertiary);
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
 }
 
 .agents-list {
@@ -387,7 +387,7 @@ async function deleteEditingAgent(): Promise<void> {
 .agent-card-title {
   overflow: hidden;
   color: var(--text-primary);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -397,7 +397,7 @@ async function deleteEditingAgent(): Promise<void> {
 .agent-card-scope {
   overflow: hidden;
   color: var(--text-tertiary);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -436,14 +436,14 @@ async function deleteEditingAgent(): Promise<void> {
   margin-left: auto;
   width: 26px;
   height: 26px;
-  font-size: 1.1rem;
+  font-size: var(--font-size-lg);
 }
 
 .agent-modal label {
   display: grid;
   gap: var(--space-1);
   color: var(--text-secondary);
-  font-size: 0.74rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
 }
 
@@ -494,7 +494,7 @@ async function deleteEditingAgent(): Promise<void> {
 .agent-delete-btn {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
   font-weight: 650;
   transition: all var(--transition-fast);
 }

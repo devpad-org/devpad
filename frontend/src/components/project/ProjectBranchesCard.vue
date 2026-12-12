@@ -303,7 +303,7 @@ onUnmounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-primary);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .branch-tag {
@@ -312,7 +312,7 @@ onUnmounted(() => {
   border-radius: var(--radius-sm);
   background: var(--accent-glow);
   color: var(--accent);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
 }
 
@@ -321,7 +321,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 
@@ -329,7 +329,7 @@ onUnmounted(() => {
   flex: 1;
   min-width: 0;
   text-align: right;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 

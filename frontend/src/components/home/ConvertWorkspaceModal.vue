@@ -567,13 +567,13 @@ function formatBytes(bytes: number): string {
 }
 
 .modal-title {
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .modal-close {
-  font-size: 1.25rem;
+  font-size: var(--font-size-xl);
   color: var(--text-muted);
   padding: var(--space-1);
   transition: color var(--transition-fast);
@@ -628,7 +628,7 @@ function formatBytes(bytes: number): string {
 }
 
 .choice-title {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
@@ -641,7 +641,7 @@ function formatBytes(bytes: number): string {
 .tag {
   padding: 0 var(--space-1);
   border-radius: var(--radius-sm);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
 }
 
 .tag-warning {

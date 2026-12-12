@@ -127,7 +127,7 @@ function pick(tab: BottomTab) {
   align-items: center;
   gap: 6px;
   padding: 0 var(--space-2);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-tertiary);
   text-transform: uppercase;
@@ -153,7 +153,7 @@ function pick(tab: BottomTab) {
   min-width: 16px;
   padding: 0 4px;
   border-radius: 8px;
-  font-size: 0.65rem;
+  font-size: var(--font-size-2xs);
   line-height: 16px;
   text-align: center;
   color: var(--text-on-accent);
@@ -170,7 +170,7 @@ function pick(tab: BottomTab) {
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 

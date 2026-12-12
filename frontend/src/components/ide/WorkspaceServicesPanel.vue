@@ -270,7 +270,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 5px;
   color: var(--text-tertiary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   white-space: nowrap;
 }
 
@@ -290,7 +290,7 @@ onUnmounted(() => {
   color: var(--error);
   background: var(--error-bg);
   border-bottom: 0.5px solid var(--error-border);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 /* ── Loading and empty ────────────────────────────────────────────────── */
@@ -310,19 +310,19 @@ onUnmounted(() => {
 
 .services-loading {
   flex-direction: row;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .services-empty h3 {
   margin-top: var(--space-1);
   color: var(--text-primary);
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   font-weight: 600;
 }
 
 .services-empty p {
   max-width: 340px;
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
 }
 
@@ -375,7 +375,7 @@ onUnmounted(() => {
   border: 0.5px solid var(--attention-border);
   border-radius: var(--radius-lg);
   color: var(--text-secondary);
-  font-size: 0.74rem;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
 }
 
@@ -398,7 +398,7 @@ onUnmounted(() => {
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   color: var(--text-primary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   transition: all var(--transition-fast);
 }
@@ -419,7 +419,7 @@ onUnmounted(() => {
   margin: var(--space-1) 0 0;
   padding: 0 2px;
   color: var(--text-tertiary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   line-height: 1.55;
 }
 

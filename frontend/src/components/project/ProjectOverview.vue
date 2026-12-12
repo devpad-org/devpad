@@ -329,7 +329,7 @@ async function dismissConversion() {
 }
 
 .hero-name {
-  font-size: 1.35rem;
+  font-size: var(--font-size-xl);
   font-weight: 600;
   line-height: 1.2;
   color: var(--text-primary);
@@ -338,7 +338,7 @@ async function dismissConversion() {
 
 .hero-description {
   max-width: 72ch;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
@@ -347,7 +347,7 @@ async function dismissConversion() {
 
 .hero-add-description {
   align-self: flex-start;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-tertiary);
   text-decoration: underline dotted var(--text-decoration-muted);
   text-underline-offset: 3px;
@@ -402,7 +402,7 @@ async function dismissConversion() {
 }
 
 .stat-label {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -410,7 +410,7 @@ async function dismissConversion() {
 }
 
 .stat-value {
-  font-size: 1.5rem;
+  font-size: var(--font-size-2xl);
   font-weight: 600;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
@@ -420,12 +420,12 @@ async function dismissConversion() {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 1.05rem;
+  font-size: var(--font-size-lg);
   line-height: 1.6;
 }
 
 .stat-of {
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   font-weight: 500;
   color: var(--text-tertiary);
 }
@@ -435,13 +435,13 @@ async function dismissConversion() {
   flex-wrap: wrap;
   gap: 0 var(--space-2);
   min-width: 0;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   overflow-wrap: anywhere;
 }
 
 .stat-sub .mono {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .sub-busy {
@@ -493,13 +493,13 @@ async function dismissConversion() {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .section-sub {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-tertiary);
 }
 
@@ -534,13 +534,13 @@ async function dismissConversion() {
 }
 
 .danger-title {
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .danger-sub {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 
@@ -571,7 +571,7 @@ async function dismissConversion() {
   }
 
   .stat-value {
-    font-size: 1.25rem;
+    font-size: var(--font-size-xl);
   }
 }
 

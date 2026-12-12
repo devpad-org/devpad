@@ -344,7 +344,7 @@ onUnmounted(() => {
   border-radius: 999px;
   background: color-mix(in srgb, var(--pill-color) 11%, transparent);
   color: var(--pill-color);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -378,7 +378,7 @@ onUnmounted(() => {
   background: var(--bg-raised);
   color: var(--text-tertiary);
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   line-height: 19px;
   text-align: center;
 }
@@ -393,7 +393,7 @@ onUnmounted(() => {
   border-radius: var(--radius-md);
   background: var(--error-bg);
   color: var(--error);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
   flex-shrink: 0;
 }
@@ -410,7 +410,7 @@ onUnmounted(() => {
   gap: var(--space-2);
   padding: var(--space-8) var(--space-6);
   color: var(--text-tertiary);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   text-align: center;
 }
 
@@ -466,7 +466,7 @@ onUnmounted(() => {
 
 .state-title {
   color: var(--text-secondary);
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
   font-weight: 600;
 }
 
@@ -564,7 +564,7 @@ onUnmounted(() => {
 .thread-title {
   overflow: hidden;
   color: var(--text-primary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   line-height: 1.3;
   text-overflow: ellipsis;
@@ -578,7 +578,7 @@ onUnmounted(() => {
   min-width: 0;
   overflow: hidden;
   color: var(--text-tertiary);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   line-height: 1.3;
   white-space: nowrap;
 }
@@ -649,7 +649,7 @@ onUnmounted(() => {
 
 .thread-cost {
   color: var(--text-secondary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -691,16 +691,16 @@ onUnmounted(() => {
   }
 
   .agent-runs-title {
-    font-size: 0.85rem;
+    font-size: var(--font-size-sm);
   }
 
   .thread-header {
     padding: 11px 10px;
   }
 
-  .thread-title { font-size: 0.9rem; }
+  .thread-title { font-size: var(--font-size-md); }
   .thread-meta,
-  .thread-cost { font-size: 0.76rem; }
+  .thread-cost { font-size: var(--font-size-xs); }
 }
 
 @media (prefers-reduced-motion: reduce) {

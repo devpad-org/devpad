@@ -189,7 +189,7 @@ async function remove() {
 .forge-host {
   margin-left: var(--space-1);
   font-weight: 400;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-tertiary);
 }
 
@@ -199,7 +199,7 @@ async function remove() {
   column-gap: var(--space-4);
   row-gap: var(--space-1);
   margin: 0 0 var(--space-4);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .forge-facts dt {
@@ -234,7 +234,7 @@ async function remove() {
   background: var(--bg-neutral);
   border: 0.5px solid var(--border-subtle);
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 

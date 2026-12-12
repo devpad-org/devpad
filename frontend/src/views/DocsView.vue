@@ -187,7 +187,7 @@ function onContentClick(event: MouseEvent) {
 }
 
 .docs-title {
-  font-size: 1.5rem;
+  font-size: var(--font-size-2xl);
   font-weight: 500;
   color: var(--text-primary);
   margin-bottom: var(--space-4);
@@ -201,7 +201,7 @@ function onContentClick(event: MouseEvent) {
 
 .nav-item {
   padding: 6px var(--space-3);
-  font-size: 0.875rem;
+  font-size: var(--font-size-md);
   color: var(--text-secondary);
   text-decoration: none;
   border-radius: var(--radius-md);
@@ -231,7 +231,7 @@ function onContentClick(event: MouseEvent) {
 
 .nav-section {
   padding: 3px var(--space-2);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-tertiary);
   text-decoration: none;
   border-radius: var(--radius-sm);
@@ -255,7 +255,7 @@ function onContentClick(event: MouseEvent) {
 .docs-error,
 .docs-loading {
   color: var(--text-secondary);
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
 }
 
 .doc-header {
@@ -268,7 +268,7 @@ function onContentClick(event: MouseEvent) {
   display: inline-block;
   margin-bottom: var(--space-2);
   padding: 1px var(--space-2);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -279,19 +279,19 @@ function onContentClick(event: MouseEvent) {
 }
 
 .doc-title {
-  font-size: 1.6rem;
+  font-size: var(--font-size-2xl);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .doc-summary {
   margin-top: var(--space-2);
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   color: var(--text-secondary);
 }
 
 .doc-body {
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   line-height: 1.65;
   color: var(--text-primary);
 }
@@ -310,12 +310,12 @@ function onContentClick(event: MouseEvent) {
 
 .doc-body :deep(h2) {
   margin-top: var(--space-8);
-  font-size: 1.2rem;
+  font-size: var(--font-size-xl);
 }
 
 .doc-body :deep(h3) {
   margin-top: var(--space-6);
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
 }
 
 .doc-body :deep(h2:first-child) {
@@ -389,7 +389,7 @@ function onContentClick(event: MouseEvent) {
 .doc-body :deep(pre code) {
   padding: 0;
   background: none;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .doc-body :deep(blockquote) {
@@ -403,7 +403,7 @@ function onContentClick(event: MouseEvent) {
 .doc-body :deep(table) {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .doc-body :deep(th),
@@ -448,12 +448,12 @@ function onContentClick(event: MouseEvent) {
 }
 
 .pager-label {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 
 .pager-title {
-  font-size: 0.875rem;
+  font-size: var(--font-size-md);
   color: var(--accent);
 }
 

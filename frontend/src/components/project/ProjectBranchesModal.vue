@@ -590,7 +590,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
   font-weight: 600;
   line-height: 1.4;
 }
@@ -601,7 +601,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 .modal-subtitle {
   margin-top: 2px;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 
@@ -661,7 +661,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -672,7 +672,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 .group-lead {
   margin-top: 2px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
   color: var(--text-tertiary);
 }
@@ -686,7 +686,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   border-radius: 999px;
   background: var(--bg-neutral);
   color: var(--text-secondary);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
@@ -701,7 +701,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .branch-name {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
   color: var(--text-primary);
 }
@@ -710,7 +710,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   flex-shrink: 0;
   padding: 0 6px;
   border-radius: var(--radius-sm);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   line-height: 1.6;
 }
@@ -769,7 +769,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .matrix-head {
   min-height: 32px;
   border-bottom: 0.5px solid var(--border-subtle);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   color: var(--text-tertiary);
 }
@@ -835,7 +835,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
 }
 
 .fact-ok {
@@ -914,7 +914,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 /* The column heads say what a tick is on a wide screen. */
 .toggle-text {
   display: none;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -928,7 +928,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   padding: 0 var(--space-2);
   border: 0.5px solid transparent;
   border-radius: var(--radius-md);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-secondary);
   white-space: nowrap;
@@ -956,7 +956,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   align-items: flex-start;
   gap: var(--space-2);
   margin: var(--space-3) 0 0;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .notice-row .mr-icon {
@@ -985,7 +985,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   align-items: center;
   gap: 6px;
   margin-bottom: 2px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -995,7 +995,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .legend dd {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
   color: var(--text-tertiary);
 }
@@ -1027,7 +1027,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   border: none;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .search input:focus {
@@ -1079,7 +1079,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .other-note {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 
@@ -1123,7 +1123,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   gap: var(--space-2);
   flex: 1;
   min-width: 0;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--error);
   overflow-wrap: anywhere;
 }
@@ -1145,7 +1145,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   padding: var(--space-4) var(--space-3);
   border: 0.5px dashed var(--border-subtle);
   border-radius: var(--radius-md);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   text-align: center;
 }
@@ -1167,7 +1167,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .footer-status {

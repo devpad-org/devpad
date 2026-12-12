@@ -288,7 +288,7 @@ function openTask(id: number) {
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -357,7 +357,7 @@ function openTask(id: number) {
   background: var(--bg-neutral);
   border: 0.5px solid var(--border-subtle);
   color: var(--text-secondary);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   line-height: 16px;
   white-space: nowrap;
 }
@@ -380,7 +380,7 @@ function openTask(id: number) {
   padding: 1px var(--space-2);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--accent);
   background: var(--accent-glow);
   border: 0.5px solid var(--accent-border);
