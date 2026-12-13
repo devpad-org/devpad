@@ -125,7 +125,7 @@ export interface PullRequestComment {
   path: string
   line: number
   oldSide: boolean
-  // Left on an earlier version of the change.
+  // The lines it was left on have changed since.
   outdated: boolean
   // Its thread is resolved, where the forge says so (GitLab).
   resolved: boolean

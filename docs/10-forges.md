@@ -137,7 +137,7 @@ Devpad refuses to update a pull request that's closed or merged upstream, or who
 Each time devpad reads a pull request, it also reads the reviews and comments on it, and the merge request keeps them as the forge has them. They show in the merge request's activity, beside devpad's own reviews and threads, in the order they were written:
 
 - **Reviews**: on GitHub, each review that approved the pull request, asked for changes, or says something, with the comments it left on lines of the change beneath it. A review dismissed since says so. GitLab keeps no reviews of its own, so there you see its comments.
-- **Line comments**: the file and line each is on, marked **outdated** when it was left on an earlier version of the change, with the replies to it. On GitLab, a thread resolved there is marked **resolved**.
+- **Line comments**: the file and line each is on, marked **outdated** when the lines it was left on have changed since, with the replies to it. On GitLab, a thread resolved there is marked **resolved**.
 - **Comments on the pull request** as a whole, with their replies.
 
 Each shows its author's login, marked **maintainer** for one of the upstream's own people, **you** for your own account, or **bot** for an app's account. On GitHub, a maintainer is the repository's owner, a member of its organization, or a collaborator. GitLab doesn't say, so devpad asks GitLab once an hour whether each commenter is a member of the project with Developer access or more. Comments from anyone else still show: you decide what matters.

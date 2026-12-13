@@ -266,7 +266,7 @@ func TestSendBackSendsThePickedPullRequestComments(t *testing.T) {
 		"#### on line 4 of `cart.go`",
 		"@maint (a maintainer) wrote:\n\n> Call it basket.",
 		"@me (the user's own account) wrote:\n\n> Will do.",
-		"#### on line 9 of `cart.go` as it was before the change, left on an earlier version of the change",
+		"#### on line 9 of `cart.go` as it was before the change; the lines it was left on have changed since",
 		"### on the pull request",
 		"> Please also update the docs.\n>\n> (It goes on past what devpad keeps.)",
 	} {

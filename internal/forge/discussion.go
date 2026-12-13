@@ -90,8 +90,10 @@ type PullRequestComment struct {
 	Path    string
 	Line    int
 	OldSide bool
-	// Outdated says a line comment was left on an earlier version of the
-	// change than the pull request's head.
+	// Outdated says the lines a line comment was left on have changed
+	// since, so it is no longer on the change as it is now: GitHub no
+	// longer places it, and GitLab couldn't carry it to the pull request's
+	// head. Line is then where it was left.
 	Outdated bool
 	// Resolved says the thread it starts is resolved, where the forge says
 	// so (GitLab).
@@ -387,8 +389,9 @@ type gitLabDiscussion struct {
 // discussion reads a merge request's discussions on GitLab: each thread's
 // notes, those on lines of the change and those on the merge request as a
 // whole, leaving out the notes GitLab writes itself, such as "approved
-// this merge request". head is the merge request's head, which a line
-// comment left on another commit is outdated against.
+// this merge request". head is the merge request's head: GitLab carries a
+// line comment's position to each new head where it still finds its
+// lines, so one it left on another commit is outdated.
 func (g *gitLab) discussion(ctx context.Context, token, path, mrPath, head string, number int64, author string, cond *Conditional) (*Discussion, error) {
 	var comments []PullRequestComment
 	discussions, complete, err := readPages[gitLabDiscussion](ctx, g.c, token, mrPath+"/discussions", cond)

@@ -92,7 +92,7 @@ type PullRequestComment struct {
 	Path    string
 	Line    int
 	OldSide bool
-	// Outdated says it was left on an earlier version of the change, and
+	// Outdated says the lines it was left on have changed since, and
 	// Resolved that its thread is resolved, where the forge says so.
 	Outdated bool
 	Resolved bool
@@ -296,7 +296,7 @@ func threadPlace(c *PullRequestComment) string {
 		place = fmt.Sprintf("on line %d of `%s`", c.Line, c.Path)
 	}
 	if c.Outdated {
-		place += ", left on an earlier version of the change"
+		place += "; the lines it was left on have changed since"
 	}
 	return place
 }

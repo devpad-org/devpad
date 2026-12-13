@@ -21,7 +21,7 @@ const root = computed(() => props.thread.root)
       <span v-if="root.line" class="line-chip" :title="root.oldSide ? 'A line of the file as it was before the change' : undefined">
         {{ root.oldSide ? 'old ' : '' }}L{{ root.line }}
       </span>
-      <span v-if="root.outdated" class="tag tag-outdated" title="Left on an earlier version of the change">outdated</span>
+      <span v-if="root.outdated" class="tag tag-outdated" title="The lines it was left on have changed since">outdated</span>
       <span v-if="root.resolved" class="tag tag-resolved" title="Resolved on the forge">resolved</span>
     </div>
     <MrForgeNote :comment="root" />
