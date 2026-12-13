@@ -294,7 +294,7 @@ func (h *remoteHelper) pushOne(spec string) (dst, why string) {
 	case src == "":
 		return dst, "devpad does not delete branches from git; delete it in the project's Branches dialog"
 	case force:
-		return dst, "devpad refuses force pushes; it only fast-forwards"
+		return dst, "devpad refuses force pushes; replace the project's copy of a branch you rewrote from Source Control"
 	}
 	srcSHA, err := exec.Command("git", "rev-parse", "--verify", "--quiet", src+"^{commit}").Output()
 	if err != nil {

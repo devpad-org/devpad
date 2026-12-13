@@ -9,10 +9,13 @@ import { useMergeRequest } from './useMergeRequest'
 // request's pull request up to date: devpad reads the pull request's branch
 // where it pushed it first, then pushes the merge request's new commits
 // there, or brings in commits someone pushed there that only add to the
-// merge request's, and refuses where the two have diverged. Its title and
-// description start from the pull request's as the forge has them, which a
-// maintainer may have edited, and go only where you change them. Escape
-// closes it through the modal, which knows what is on top.
+// merge request's. Where the merge request no longer has commits devpad
+// pushed, as after a rebase, it replaces the pull request's branch, with the
+// commit devpad last pushed or read there as the lease, so it refuses where
+// anyone has pushed there since. Its title and description start from the
+// pull request's as the forge has them, which a maintainer may have edited,
+// and go only where you change them. Escape closes it through the modal,
+// which knows what is on top.
 const {
   mr,
   busy,
@@ -45,6 +48,8 @@ const box = ref<HTMLElement | null>(null)
 const titleInput = ref<HTMLInputElement | null>(null)
 
 const pr = computed(() => mr.value?.pullRequest ?? null)
+// The commits of the pull request's branch replacing it drops.
+const dropped = computed(() => pullRequestBranch.value?.dropped?.commits ?? [])
 const text = computed(() => (updateText.value && !updateText.value.problem ? updateText.value : null))
 // The merge request has moved since the popover opened, so the commit it
 // would push isn't the one it shows now.
@@ -57,7 +62,6 @@ const canUpdate = computed(
   () =>
     updateRead.value &&
     !moved.value &&
-    !pullRequestRewritten.value &&
     (!textChanged.value || (updateTitle.value.trim() !== '' && !updateTitleProblem.value && !updateBodyProblem.value)),
 )
 
@@ -107,9 +111,22 @@ onUnmounted(() => {
             <span class="mono">{{ mr.sourceBranch }}</span> no longer has
             <template v-if="pullRequestBranch && pullRequestBranch.behind">{{ plural(pullRequestBranch.behind, 'commit') }}</template>
             <template v-else>every commit</template>
-            devpad pushed to the pull request, as after a rebase, and devpad never pushes over a pull request's commits.
+            of the pull request's branch, as after a rebase. Updating replaces the pull request's branch on
+            <span class="mono">{{ pr.headRepo }}</span> with <span class="mono">{{ mr.sourceBranch }}</span> at
+            <span class="mono">{{ shortSha(updateHead) }}</span>, dropping them, only if nobody has pushed there since devpad last pushed or
+            read it at <span class="mono">{{ shortSha(pr.headSha) }}</span>.
+            <DocLink topic="rebasedPullRequests" label="Rebasing a pull request" />
           </span>
         </p>
+        <!-- Whose commits go, a maintainer's that devpad brought in among them. -->
+        <ul v-if="pullRequestRewritten && dropped.length" class="dropped" aria-label="Commits replacing the branch drops">
+          <li v-for="c in dropped" :key="c.sha" class="dropped-commit">
+            <span class="mono dropped-sha">{{ shortSha(c.sha) }}</span>
+            <span class="dropped-subject">{{ c.subject }}</span>
+            <span class="dropped-author">{{ c.author }}</span>
+          </li>
+          <li v-if="pullRequestBranch?.dropped?.truncated" class="dropped-commit dropped-more">and more</li>
+        </ul>
         <p v-else-if="updateWaiting" class="pop-route">
           Pushes {{ plural(pullRequestBranch?.ahead ?? 0, 'commit') }} of <span class="mono">{{ mr.sourceBranch }}</span>, up to
           <span class="mono">{{ shortSha(updateHead) }}</span>, to <span class="mono">{{ pr.headRepo }}</span>, after checking nobody pushed
@@ -124,7 +141,10 @@ onUnmounted(() => {
           <MrIcon name="user" :size="13" />
           <span>
             Someone pushed to the pull request's branch on the forge.
-            <template v-if="updateWaiting">
+            <template v-if="pullRequestRewritten">
+              Devpad never replaces commits pushed there since it last pushed or read the branch, so it will refuse if theirs are still there.
+            </template>
+            <template v-else-if="updateWaiting">
               Their commits and this merge request's new ones have likely diverged, and devpad never pushes over a pull request's commits,
               so it will say so rather than push.
             </template>
@@ -191,7 +211,8 @@ onUnmounted(() => {
           <button class="btn btn-primary btn-sm" :disabled="busy || !canUpdate" @click="updatePullRequest">
             <span v-if="busy" class="spinner spinner-sm" />
             <MrIcon v-else name="retry" :size="13" />
-            {{ busy ? 'Updating…' : 'Update pull request' }}
+            <template v-if="busy">{{ pullRequestRewritten ? 'Replacing…' : 'Updating…' }}</template>
+            <template v-else>{{ pullRequestRewritten ? 'Replace branch and update' : 'Update pull request' }}</template>
           </button>
         </div>
       </div>
@@ -253,6 +274,53 @@ onUnmounted(() => {
   font-size: var(--font-size-sm);
   color: var(--text-secondary);
   overflow-wrap: anywhere;
+}
+
+.dropped {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: var(--space-2);
+  list-style: none;
+  border: 0.5px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-base);
+}
+
+.dropped-commit {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--font-size-xs);
+}
+
+.dropped-sha {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+}
+
+.dropped-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.dropped-author {
+  flex-shrink: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+}
+
+.dropped-more {
+  color: var(--text-tertiary);
 }
 
 .pop-text-head {

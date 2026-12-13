@@ -403,15 +403,24 @@ func handleRepoSeed(w http.ResponseWriter, r *http.Request) {
 // canonical repo. Devpad chooses the branch; the bundle's other refs are
 // ignored, the default branch is refused, and objects are fsck-checked before
 // the branch moves. With ffOnly=true an existing branch only fast-forwards,
-// so the import can add commits but never rewrite them.
+// so the import can add commits but never rewrite them. With lease, a
+// commit, the branch must be at that commit as it moves, so an import that
+// rewrites it replaces only the commits devpad looked at; with sha, the
+// bundle's branch must be at that commit, the one devpad was asked to
+// publish.
 func handleRepoImport(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), repoTimeout)
 	defer cancel()
 
-	branch := r.URL.Query().Get("branch")
-	ffOnly := r.URL.Query().Get("ffOnly") == "true"
+	q := r.URL.Query()
+	branch := q.Get("branch")
+	opts := importOptions{ffOnly: q.Get("ffOnly") == "true", lease: q.Get("lease"), sha: q.Get("sha")}
 	if err := validateBranchName(ctx, branch, "branch"); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if (opts.lease != "" && !isFullHash(opts.lease)) || (opts.sha != "" && !isFullHash(opts.sha)) {
+		writeErr(w, http.StatusBadRequest, "lease and sha must be full commit hashes")
 		return
 	}
 	if head, err := gitOutput(ctx, "symbolic-ref", "--short", "HEAD"); err == nil && strings.TrimSpace(head) == branch {
@@ -426,14 +435,15 @@ func handleRepoImport(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 
-	sha, err := importBundleBranch(ctx, path, branch, ffOnly)
+	sha, err := importBundleBranch(ctx, path, branch, opts)
 	if err != nil {
 		var bad *badBundleError
 		var nonFF *nonFastForwardError
+		var moved *importMovedError
 		switch {
 		case errors.As(err, &bad):
 			writeErr(w, http.StatusBadRequest, err.Error())
-		case errors.As(err, &nonFF):
+		case errors.As(err, &nonFF), errors.As(err, &moved):
 			writeErr(w, http.StatusConflict, err.Error())
 		default:
 			writeErr(w, http.StatusInternalServerError, err.Error())
@@ -453,7 +463,24 @@ func (e *nonFastForwardError) Error() string {
 	return fmt.Sprintf("%s has commits the published branch lacks; merge %s/%s first", e.branch, sandboxBaseRemote, e.branch)
 }
 
-func importBundleBranch(ctx context.Context, bundlePath, branch string, ffOnly bool) (string, error) {
+// importMovedError is an import refused because a branch isn't at the
+// commit devpad named: the canonical one, where the import has a lease, or
+// the bundle's, where it names the commit to publish.
+type importMovedError struct{ msg string }
+
+func (e *importMovedError) Error() string { return e.msg }
+
+// importOptions is how an import may move its branch.
+type importOptions struct {
+	// ffOnly lets an existing branch only move forward.
+	ffOnly bool
+	// lease is the commit the branch must be at, empty for any.
+	lease string
+	// sha is the commit the bundle's branch must be at, empty for any.
+	sha string
+}
+
+func importBundleBranch(ctx context.Context, bundlePath, branch string, opts importOptions) (string, error) {
 	if out, err := gitOutput(ctx, "bundle", "verify", "--quiet", bundlePath); err != nil {
 		return "", &badBundleError{"invalid bundle: " + strings.TrimSpace(out)}
 	}
@@ -476,20 +503,31 @@ func importBundleBranch(ctx context.Context, bundlePath, branch string, ffOnly b
 		return "", &badBundleError{"bundle branch is not a commit"}
 	}
 	sha = strings.TrimSpace(sha)
+	if opts.sha != "" && sha != opts.sha {
+		return "", &importMovedError{fmt.Sprintf("the %s to publish is at %s, not at %s; look at it again", branch, sha[:12], opts.sha[:12])}
+	}
 	args := []string{"update-ref", "refs/heads/" + branch, sha}
-	if ffOnly {
+	if opts.ffOnly || opts.lease != "" {
 		// The old value makes update-ref fail if the branch moves between
 		// this check and the update; an empty one means it must not exist.
 		current := ""
 		if out, err := gitOutput(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
 			current = strings.TrimSpace(out)
-			if current != sha && gitExec(ctx, "merge-base", "--is-ancestor", current, sha) != nil {
-				return "", &nonFastForwardError{branch}
-			}
+		}
+		if opts.lease != "" && current != opts.lease {
+			return "", &importMovedError{fmt.Sprintf("%s has moved since devpad looked at it, so devpad didn't replace it; look at it again", branch)}
+		}
+		if opts.ffOnly && current != "" && current != sha && gitExec(ctx, "merge-base", "--is-ancestor", current, sha) != nil {
+			return "", &nonFastForwardError{branch}
 		}
 		args = append(args, current)
 	}
 	if out, err := gitOutput(ctx, args...); err != nil {
+		if len(args) == 4 {
+			// The old value no longer held: something moved the branch
+			// between the check and the update.
+			return "", &importMovedError{fmt.Sprintf("%s moved as devpad updated it; look at it again", branch)}
+		}
 		return "", fmt.Errorf("updating branch: %s", strings.TrimSpace(out))
 	}
 	return sha, nil

@@ -17,6 +17,10 @@ type PushBranchInput struct {
 	// Fork is the project's fork to push to, as the forge service named it
 	// after checking it; empty pushes to the upstream itself.
 	Fork string
+	// Lease, where set, is the commit devpad last pushed or read the
+	// branch at there, which the push replaces, as after a rebase, only
+	// while the branch is still at it there.
+	Lease string
 }
 
 func (s *service) SetFork(ctx context.Context, userID, projectID int64, upstream, fork string) (*Project, error) {
@@ -40,11 +44,16 @@ func (s *service) SetFork(ctx context.Context, userID, projectID int64, upstream
 // PushBranch pushes a branch to the project's fork, or to the upstream, so
 // a pull request can be opened from it. Only a branch that isn't protected
 // goes, and only at the commit the caller names, which the repo checks it
-// is still at; the push never forces, so a branch that has other commits
-// there is refused.
+// is still at. Without a lease the push never forces, so a branch that has
+// other commits there is refused; with one it replaces the branch there
+// only while it is still at the lease, so commits someone pushed there
+// since devpad last pushed or read it are never lost.
 func (s *service) PushBranch(ctx context.Context, userID, projectID int64, in PushBranchInput) (*agent.RepoBranch, error) {
 	if !IsCommitHash(in.SHA) {
 		return nil, invalid("sha must be a full commit hash")
+	}
+	if in.Lease != "" && !IsCommitHash(in.Lease) {
+		return nil, invalid("lease must be a full commit hash")
 	}
 	p, url, err := s.pullBranchRemote(ctx, userID, projectID, in.Branch, in.Fork)
 	if err != nil {
@@ -59,7 +68,7 @@ func (s *service) PushBranch(ctx context.Context, userID, projectID int64, in Pu
 	}
 	// The repo's refusals, such as a branch that moved or has other
 	// commits where it goes, say what happened as they are.
-	return c.RepoPushBranch(ctx, p.UpstreamURL, agent.RepoPushBranchRequest{Branch: in.Branch, SHA: in.SHA, URL: url})
+	return c.RepoPushBranch(ctx, p.UpstreamURL, agent.RepoPushBranchRequest{Branch: in.Branch, SHA: in.SHA, URL: url, Lease: in.Lease})
 }
 
 // FetchBranchInput is a pull request's branch devpad reads where it pushed
@@ -160,7 +169,9 @@ func (s *service) FastForwardBranch(ctx context.Context, userID, projectID int64
 // it, into the sandbox, and fast-forwards the sandbox's checkout to it
 // where it has nothing the canonical branch lacks, so its agent builds on
 // commits that came to the branch without it. The answer comes from the
-// sandbox, so it is only fit for telling the sandbox's agent.
+// sandbox, so it is only fit for telling the sandbox's agent, and for
+// deciding what the agent's own round may do to its branch, which the
+// agent could steer anyway (task.Task.CaughtUpSHA).
 func (s *service) CatchUpSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoCatchUp, error) {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {

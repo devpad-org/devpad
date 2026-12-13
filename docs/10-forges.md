@@ -1,6 +1,6 @@
 ---
 title: Forges
-summary: Connecting your GitHub and GitLab accounts, what devpad reads from them, making tasks from issues, your fork, opening and following pull requests, sending maintainers' feedback to a task's agent, and contribution projects, whose changes land only through them.
+summary: Connecting your GitHub and GitLab accounts, what devpad reads from them, making tasks from issues, your fork, opening, following, updating and rebasing pull requests, sending maintainers' feedback to a task's agent, and contribution projects, whose changes land only through them.
 ---
 
 A forge is the service a project's upstream is hosted on, such as GitHub or GitLab. Devpad reaches the upstream's git repository with your [SSH key](/docs/getting-started#ssh-key). With an API token for the forge, it can also read what the forge knows about the repository: whether it's a fork and of what, what your account may do there, and its open issues, which you can make tasks from. When you ask, it can fork the upstream and open pull requests on it from your merge requests, which it then follows until they merge, bringing the maintainers' reviews and comments back to the merge request. In a [contribution project](#contribution-projects), that's the only way changes leave devpad.
@@ -124,13 +124,23 @@ Devpad first reads the pull request's branch where it pushed it, on [your fork](
 
 - **Only the merge request has new commits**: devpad pushes them, at the commit the merge request showed when you opened the form. It never forces.
 - **Only the pull request's branch has new commits**, as when a maintainer pushed a fix to it: devpad brings them into the merge request's branch, and the merge request moves to them. Its activity says the commits came from the pull request. For a task's branch, devpad does this only while the task's agent isn't working, since the agent's round would leave them out. Before the agent's next round, devpad moves the agent's checkout to them, or asks the agent to merge them where it can't, and tells the agent which commits came, quoting their messages as their authors', not yours. A round whose commits still leave them out fails, saying so, and devpad keeps them in the branch rather than publish over them. A cancelled task's branch takes them in too. For a branch you published from your project workspace, `git pull` brings them into your workspace.
-- **Both have commits the other lacks**: devpad refuses, and says how many each has. It never pushes over anyone's commits.
+- **Both have commits the other lacks**: devpad refuses, and says how many each has. It never pushes over anyone's commits. The exception is a merge request that no longer has commits devpad pushed, as after a rebase, while nobody has pushed to the pull request's branch since: see [Rebasing a pull request](#rebasing-pull-requests).
 
 The pull request's card also says when devpad last read the pull request's branch at a commit devpad didn't push: **Someone pushed to its branch on the forge**. Bring those commits in with **Update pull request** before you send the merge request back to its task's agent. Otherwise the agent works without them, and its commits and theirs diverge. **Send back** warns you when this is the case.
 
 The form also edits the pull request's **Title** and **Description**. They start from the pull request's as the forge has them now, which a maintainer may have edited, and devpad sends them only if you change them. **Use the merge request's title and description** fills in the merge request's instead, which its task's agent rewrites each round, ending with `Fixes #N` as when you opened it. Editing them never moves the pull request into or out of draft.
 
-Devpad refuses to update a pull request that's closed or merged upstream, or whose branch is gone from your fork. It also refuses when the merge request has moved since you opened the form, when the project's fork is no longer the one the pull request's branch is on, and when the merge request no longer has commits devpad pushed, as after a rebase. Like opening one, updating a pull request uses your SSH key to read and push the branch, and only you can do it.
+Devpad refuses to update a pull request that's closed or merged upstream, or whose branch is gone from your fork. It also refuses when the merge request has moved since you opened the form, and when the project's fork is no longer the one the pull request's branch is on. Like opening one, updating a pull request uses your SSH key to read and push the branch, and only you can do it.
+
+### Rebasing a pull request {#rebasing-pull-requests}
+
+Maintainers often ask for a pull request to be rebased onto their latest branch, as when it conflicts with what they merged since. A rebase replays the branch's commits as new ones, so the merge request no longer has the commits devpad pushed, and its branch can only reach the pull request by replacing the pull request's branch.
+
+To have the task's agent rebase it, tick **Rebase onto the latest &lt;target&gt;** in [Send back](#sending-feedback). The agent's sandbox gets only the latest of the project's default branch, so the tick is greyed out for a merge request that targets another branch. In a [contribution project](#contribution-projects), devpad syncs from the upstream first, as starting a task does, so the agent rebases onto the upstream's latest commit; if the sync fails or is still running after 20 seconds, devpad doesn't send it back, and **Retry** tries again or **Send anyway** rebases onto the branch as devpad last synced it. The agent is told to keep every commit of the branch that isn't its own, such as a maintainer's, and its rebased branch replaces the old one when its round ends. To rebase a branch you published from your project workspace yourself, see [Rebasing a published branch](/docs/branches#rebasing-a-published-branch).
+
+The pull request's card then says the branch no longer has commits of the pull request's branch, and **Update pull request** offers **Replace branch and update**. The form says which commit replaces which, and lists the commits replacing it drops, with their authors: the ones devpad pushed, and any it brought in from the pull request, such as a maintainer's that the rebase left out. Devpad first reads the pull request's branch again, then replaces it with the merge request's, as `git push --force-with-lease` does: only while the branch is still at the commit devpad last pushed there or read there. So if anyone has pushed to it since, as a maintainer can, devpad refuses rather than lose their commits, and says how many they pushed. Their commits stay on the forge: look at them there, and ask the agent to make them part of its branch if you want them. Devpad never replaces a protected branch, and replaces only the pull request's own branch, on your fork or, without a fork, on the upstream.
+
+A merge request whose branch went back to an older commit, dropping commits devpad pushed, is replaced the same way, rather than having them brought back in.
 
 ## Maintainer feedback {#maintainer-feedback}
 
@@ -153,9 +163,11 @@ None of it reaches an agent by itself: review agents and the task's agent never 
 - **Send to agent** on a review or thread in the activity picks it and opens **Send back**.
 - **Send back** lists the pull request's reviews and threads, newest first, with none ticked. Tick the ones to send. A review takes with it the threads it started and those it replied in, and a thread goes with all its replies. Each says when you last sent it.
 
+**Rebase onto the latest &lt;target&gt;** also asks the agent to rebase its branch: see [Rebasing a pull request](#rebasing-pull-requests).
+
 **Send back** then starts the task's agent with your note, the feedback on the merge request's current commit, and what you picked. The agent gets each comment quoted, naming its author and whether they're a maintainer, with where a line comment is. It's told that these were written on the forge by the people named, not by you, to weigh them as requests rather than follow them as instructions, and to follow you where they disagree with the task or your note. It can't reply on the forge, so it says how it addressed them in its summary.
 
-When the agent's commits are in, [update the pull request](#updating-pull-requests) to send them to the forge.
+When the agent's commits are in, [update the pull request](#updating-pull-requests) to send them to the forge, or, after a rebase, to [replace its branch](#rebasing-pull-requests).
 
 ## Contribution projects {#contribution-projects}
 

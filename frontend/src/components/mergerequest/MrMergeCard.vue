@@ -46,6 +46,7 @@ const {
   canOpenPullRequest,
   canUpdatePullRequest,
   updateWaiting,
+  pullRequestRewritten,
   pullRequestBranch,
 } = useMergeRequest()
 
@@ -120,8 +121,11 @@ const gateShut = computed(() => {
             Pull request #{{ mr.pullRequest.number }}
           </a>
           <MrPullRequestPopover v-else-if="canOpenPullRequest" primary />
-          <!-- The main action while an update waits, or commits pushed on the forge do. -->
-          <MrUpdatePullRequestPopover v-if="canUpdatePullRequest" :primary="updateWaiting || !!pullRequestBranch?.forgeMoved" />
+          <!-- The main action while an update or a rebased branch waits, or commits pushed on the forge do. -->
+          <MrUpdatePullRequestPopover
+            v-if="canUpdatePullRequest"
+            :primary="updateWaiting || pullRequestRewritten || !!pullRequestBranch?.forgeMoved"
+          />
         </div>
       </div>
       <div v-else class="merge-footer">

@@ -257,6 +257,10 @@ type fakeSandboxes struct {
 	// with publishFFErr when it is set.
 	publishedFF  []int64
 	publishFFErr error
+	// publishedOver records the lease of each publish over one, which
+	// counts in published too, failing with publishOverErr when it is set.
+	publishedOver  []string
+	publishOverErr error
 }
 
 func (f *fakeSandboxes) Log(_ context.Context, _, _ int64, base, head string) (*agent.RepoLog, error) {
@@ -474,6 +478,17 @@ func (f *fakeSandboxes) PublishSandboxFastForward(_ context.Context, _, _, works
 		return nil, f.publishFFErr
 	}
 	return &agent.RepoBranch{Branch: f.lookup(workspaceID).Branch, SHA: "beef"}, nil
+}
+
+func (f *fakeSandboxes) PublishSandboxOver(_ context.Context, _, _, workspaceID int64, lease string) (*agent.RepoBranch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.published = append(f.published, workspaceID)
+	f.publishedOver = append(f.publishedOver, lease)
+	if f.publishOverErr != nil {
+		return nil, f.publishOverErr
+	}
+	return &agent.RepoBranch{Branch: f.lookup(workspaceID).Branch, SHA: "f00d"}, nil
 }
 
 func (f *fakeSandboxes) SyncSandboxBase(_ context.Context, _, _, workspaceID int64) (*agent.RepoBranch, error) {

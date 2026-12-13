@@ -541,14 +541,33 @@ func (h *Handler) HandleWorkspaceBranchStatus(w http.ResponseWriter, r *http.Req
 }
 
 // HandlePublishWorkspaceBranch copies a branch of the project workspace into
-// the canonical repo.
+// the canonical repo. With replace, naming the commit to publish and the
+// one of the project's copy the user agreed to replace, it replaces the
+// project's copy, as after a rebase.
 func (h *Handler) HandlePublishWorkspaceBranch(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
-	id, branch, ok := workspaceBranchRequest(w, r)
+	id, ok := pathID(w, r, "id")
 	if !ok {
 		return
 	}
-	result, err := h.service.PublishWorkspaceBranch(r.Context(), user.ID, id, branch)
+	var req struct {
+		Branch  string `json:"branch"`
+		Replace *struct {
+			SHA   string `json:"sha"`
+			Lease string `json:"lease"`
+		} `json:"replace"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	var result *agent.RepoBranch
+	var err error
+	if req.Replace != nil {
+		result, err = h.service.ReplaceWorkspaceBranch(r.Context(), user.ID, id, ReplaceBranchInput{Branch: req.Branch, SHA: req.Replace.SHA, Lease: req.Replace.Lease})
+	} else {
+		result, err = h.service.PublishWorkspaceBranch(r.Context(), user.ID, id, req.Branch)
+	}
 	if err != nil {
 		handleServiceError(w, err)
 		return
@@ -692,21 +711,6 @@ func setupResponse(st *Setup) map[string]any {
 		"startedAt":  st.StartedAt,
 		"finishedAt": st.FinishedAt,
 	}
-}
-
-func workspaceBranchRequest(w http.ResponseWriter, r *http.Request) (int64, string, bool) {
-	id, ok := pathID(w, r, "id")
-	if !ok {
-		return 0, "", false
-	}
-	var req struct {
-		Branch string `json:"branch"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return 0, "", false
-	}
-	return id, req.Branch, true
 }
 
 func pathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {

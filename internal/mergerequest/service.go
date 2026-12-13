@@ -162,6 +162,7 @@ type Projects interface {
 	PushBranch(ctx context.Context, userID, projectID int64, in project.PushBranchInput) (*agent.RepoBranch, error)
 	FetchBranch(ctx context.Context, userID, projectID int64, in project.FetchBranchInput) (*agent.RepoBranch, error)
 	FastForwardBranch(ctx context.Context, userID, projectID int64, in project.FastForwardInput) (*agent.RepoBranch, error)
+	SyncBeforeTask(ctx context.Context, userID, projectID int64, wait time.Duration) error
 }
 
 // Workspaces is the workspace surface review sandboxes, and the tools of
@@ -2288,6 +2289,12 @@ func (s *service) SendBack(ctx context.Context, userID, projectID, mrID int64, i
 	if err != nil {
 		return nil, err
 	}
+	rebase := ""
+	if in.Rebase {
+		if rebase, err = s.rebaseRequest(ctx, mr, in.WithoutSync); err != nil {
+			return nil, err
+		}
+	}
 	if len(note)+len(forge) > maxSendBackBytes {
 		return nil, invalid("the pull request's comments you picked are too long to send at once; pick fewer")
 	}
@@ -2302,7 +2309,7 @@ func (s *service) SendBack(ctx context.Context, userID, projectID, mrID int64, i
 	// The pipeline's failure, as it stands now, goes with what the user
 	// sends, so a note never takes the place of one waiting for them.
 	pipeline, summary := s.sendBackPipeline(ctx, mr, t)
-	message, ok := sendBackMessage(mr, reviews, comments, note, forge, pipeline)
+	message, ok := sendBackMessage(mr, reviews, comments, note, rebase, forge, pipeline)
 	if !ok {
 		return nil, invalid("there is no feedback on the current commit to send back; add a note for the agent")
 	}
@@ -2325,6 +2332,51 @@ func (s *service) SendBack(ctx context.Context, userID, projectID, mrID int64, i
 		}
 	}
 	return t, nil
+}
+
+// rebaseSyncWait is how long sending a merge request back for a rebase
+// waits for the sync from the upstream before it, as starting a task does.
+const rebaseSyncWait = 20 * time.Second
+
+// rebaseRequest is what a task's agent is told when the user sends its
+// merge request back to be rebased onto the latest of its target. In a
+// project whose changes land through pull requests, the target moves only
+// by syncing from the upstream, so devpad syncs first, unless withoutSync,
+// and refuses where the sync fails or is still running, for the user to try
+// again or send it anyway. The agent's round then publishes its rebased
+// branch over the one devpad has (task collect), and the user replaces the
+// pull request's with it (UpdatePullRequest).
+func (s *service) rebaseRequest(ctx context.Context, mr *MergeRequest, withoutSync bool) (string, error) {
+	p, err := s.projects.Get(ctx, mr.UserID, mr.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	if mr.TargetBranch != p.DefaultBranch {
+		// Each round refreshes only devpad/<default branch> in the sandbox.
+		return "", fmt.Errorf("%w: the task's sandbox gets only the latest %s, and this merge request targets %s, so its agent can't rebase onto it", ErrInvalidState, p.DefaultBranch, mr.TargetBranch)
+	}
+	synced := false
+	if !withoutSync && !p.MergesLocally() && p.UpstreamURL != "" && p.IsProtected(mr.TargetBranch) {
+		if err := s.projects.SyncBeforeTask(ctx, mr.UserID, mr.ProjectID, rebaseSyncWait); err != nil {
+			return "", err
+		}
+		synced = true
+	}
+	return rebasePrompt(mr, synced), nil
+}
+
+// rebasePrompt asks a task's agent to rebase its branch onto the latest of
+// its merge request's target, which its sandbox has as devpad/<target>.
+func rebasePrompt(mr *MergeRequest, synced bool) string {
+	branch, target := "`"+mr.SourceBranch+"`", "`devpad/"+mr.TargetBranch+"`"
+	latest := "the latest `" + mr.TargetBranch + "`"
+	if synced {
+		latest += ", which devpad has just synced from the upstream"
+	}
+	return fmt.Sprintf("The user asks you to rebase %s onto %s, %s: run `git rebase %s`, resolve any conflicts keeping both sides' intent, and make sure the project's checks pass on the result. "+
+		"Keep every commit of %s that isn't yours, such as ones the upstream's maintainers pushed to its pull request, unless the user's note says otherwise. "+
+		"Don't merge %s into %s instead: devpad replaces %s with your rebased one when your round ends.",
+		branch, target, latest, "devpad/"+mr.TargetBranch, branch, target, branch, branch)
 }
 
 // pickedPullRequestComments reads the comments of a merge request's pull
@@ -2358,7 +2410,7 @@ func (s *service) pickedPullRequestComments(ctx context.Context, mr *MergeReques
 // (sendBackPipeline), if any. It reports false when there is nothing to
 // tell: no note, no comments picked, no pipeline failure, no feedback on
 // the head and no open thread. Comments in resolved threads are left out.
-func sendBackMessage(mr *MergeRequest, reviews []*Review, comments []*Comment, note, forge, pipeline string) (string, bool) {
+func sendBackMessage(mr *MergeRequest, reviews []*Review, comments []*Comment, note, rebase, forge, pipeline string) (string, bool) {
 	resolved := make(map[int64]bool)
 	for _, c := range comments {
 		if c.Resolved() {
@@ -2379,13 +2431,16 @@ func sendBackMessage(mr *MergeRequest, reviews []*Review, comments []*Comment, n
 		parts = append(parts, feedback(rv, own))
 	}
 	open := openThreads(comments)
-	if note == "" && forge == "" && pipeline == "" && len(parts) == 0 && open == 0 {
+	if note == "" && rebase == "" && forge == "" && pipeline == "" && len(parts) == 0 && open == 0 {
 		return "", false
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Your merge request !%d, %q, was sent back to you.\n", mr.ID, mr.Title)
 	if note != "" {
 		b.WriteString("\n## Note from the user\n\n" + note + "\n")
+	}
+	if rebase != "" {
+		b.WriteString("\n## Rebase\n\n" + rebase + "\n")
 	}
 	if forge != "" {
 		b.WriteString("\n## From the pull request\n\n" + forge + "\n")

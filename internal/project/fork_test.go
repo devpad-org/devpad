@@ -52,8 +52,21 @@ func TestPushBranchGoesToTheForkOrTheUpstream(t *testing.T) {
 	if _, err := e.svc.PushBranch(ctx, e.userID, p.ID, PushBranchInput{Branch: "task/1", SHA: sha}); err != nil {
 		t.Fatalf("push to the upstream: %v", err)
 	}
-	if got := e.repoAgent.branchPushes[1]; got.URL != "" {
+	if got := e.repoAgent.branchPushes[1]; got.URL != "" || got.Lease != "" {
 		t.Fatalf("pushed %+v", got)
+	}
+
+	// A push that replaces the branch, as after a rebase, carries its lease
+	// to the repo, which forces only over it.
+	lease := strings.Repeat("c", 40)
+	if _, err := e.svc.PushBranch(ctx, e.userID, p.ID, PushBranchInput{Branch: "task/1", SHA: sha, Lease: lease}); err != nil {
+		t.Fatalf("push over a lease: %v", err)
+	}
+	if got := e.repoAgent.branchPushes[2]; got.Lease != lease || got.SHA != sha {
+		t.Fatalf("pushed %+v", got)
+	}
+	if _, err := e.svc.PushBranch(ctx, e.userID, p.ID, PushBranchInput{Branch: "task/1", SHA: sha, Lease: "HEAD"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("a lease by name: %v", err)
 	}
 
 	// The repo's refusal, as a branch with other commits there, says what

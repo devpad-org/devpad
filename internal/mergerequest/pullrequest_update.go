@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devpad-org/devpad/internal/agent"
 	"github.com/devpad-org/devpad/internal/project"
 	"github.com/devpad-org/devpad/internal/task"
 )
@@ -26,8 +27,15 @@ import (
 //     request follows. A task's branch moves only while its agent isn't
 //     working, whose round would otherwise publish over them; the agent's
 //     next round starts from them (task.FastForwardBranch).
-//   - Where each has commits the other lacks, devpad refuses: it never
-//     pushes over anyone's commits.
+//   - Where the merge request no longer has commits devpad pushed, as after
+//     a rebase, and nobody has pushed to the pull request's branch since
+//     devpad last pushed or read it there (PullRequest.HeadSHA), devpad
+//     replaces the branch there with the merge request's, at the user's
+//     word for that commit, with it as the lease (git push
+//     --force-with-lease): never a protected branch, and never once someone
+//     has pushed there since.
+//   - Where each has commits the other lacks otherwise, devpad refuses: it
+//     never pushes over anyone's commits.
 //
 // The same request can replace the pull request's title and description,
 // which devpad otherwise leaves as whoever last edited them wrote them.
@@ -71,6 +79,11 @@ type UpdatePullRequestInput struct {
 	// both or neither; nil leaves them as they are.
 	Title *string
 	Body  *string
+	// Replace is the commit of the pull request's branch the user agreed
+	// to replace with the merge request's, as after a rebase: the one
+	// devpad last pushed or read it at, as the form showed it. Empty
+	// replaces nothing.
+	Replace string
 }
 
 // PullRequestUpdate is what bringing a pull request up to date did.
@@ -78,9 +91,11 @@ type PullRequestUpdate struct {
 	PullRequest *PullRequest
 	// Pushed counts the merge request's commits devpad pushed to the pull
 	// request's branch, and BroughtIn those of the pull request's branch it
-	// brought into the merge request's.
+	// brought into the merge request's. Replaced counts the commits of the
+	// pull request's branch it replaced, as after a rebase.
 	Pushed    int
 	BroughtIn int
+	Replaced  int
 	// TextUpdated says the pull request's title and description were
 	// replaced.
 	TextUpdated bool
@@ -206,6 +221,19 @@ func (s *service) UpdatePullRequest(ctx context.Context, userID, projectID, mrID
 			}
 			out.Pushed = cmp.Ahead
 			s.recordPullRequestHead(ctx, mr.ID, mr.HeadSHA)
+		case theirs.SHA == pr.HeadSHA:
+			// Nobody has pushed there since devpad last pushed or read it,
+			// and the merge request no longer has commits devpad pushed, as
+			// after a rebase.
+			if in.Replace != pr.HeadSHA {
+				return nil, replaceRefused(mr, pr, in.Replace, cmp.Behind)
+			}
+			if _, err := s.projects.PushBranch(ctx, userID, projectID, project.PushBranchInput{Branch: mr.SourceBranch, SHA: mr.HeadSHA, Fork: fork, Lease: pr.HeadSHA}); err != nil {
+				return nil, err
+			}
+			out.Pushed, out.Replaced = cmp.Ahead, cmp.Behind
+			s.recordPullRequestHead(ctx, mr.ID, mr.HeadSHA)
+			log.Printf("merge request %d: replaced pull request #%d's branch, at %s, with %s", mr.ID, pr.Number, short(pr.HeadSHA), short(mr.HeadSHA))
 		case cmp.Ahead == 0:
 			// Only the pull request's branch has commits the other lacks.
 			if err := s.bringIn(ctx, mr, theirs.SHA); err != nil {
@@ -213,8 +241,7 @@ func (s *service) UpdatePullRequest(ctx context.Context, userID, projectID, mrID
 			}
 			out.BroughtIn = cmp.Behind
 		default:
-			return nil, fmt.Errorf("%w: %s and pull request #%d have diverged: the pull request has %d %s %s lacks, pushed on the forge, and %s has %d %s it lacks. Devpad doesn't push over anyone's commits",
-				ErrPullRequestRefused, mr.SourceBranch, pr.Number, cmp.Behind, plural(cmp.Behind, "commit", "commits"), mr.SourceBranch, mr.SourceBranch, cmp.Ahead, plural(cmp.Ahead, "commit", "commits"))
+			return nil, s.divergedRefusal(ctx, mr, pr, theirs.SHA, cmp)
 		}
 	}
 	if in.Title != nil {
@@ -230,6 +257,36 @@ func (s *service) UpdatePullRequest(ctx context.Context, userID, projectID, mrID
 		return nil, err
 	}
 	return out, nil
+}
+
+// replaceRefused says why devpad didn't replace a pull request's branch
+// that the merge request no longer has commits of: the user hadn't agreed
+// to, or had agreed for another commit than the one it is at.
+func replaceRefused(mr *MergeRequest, pr *PullRequest, asked string, dropped int) error {
+	if asked == "" {
+		return fmt.Errorf("%w: %s no longer has %d %s of pull request #%d's branch, as after a rebase, so updating it replaces the pull request's branch; agree to that in the form",
+			ErrInvalidState, mr.SourceBranch, dropped, plural(dropped, "commit", "commits"), pr.Number)
+	}
+	return fmt.Errorf("%w: pull request #%d's branch has moved since you looked at it; look again", ErrInvalidState, pr.Number)
+}
+
+// divergedRefusal says why devpad didn't update a pull request whose branch
+// and the merge request's each have commits the other lacks, and someone
+// has pushed to the pull request's since devpad last pushed or read it:
+// devpad never pushes over anyone's commits, nor replaces them.
+func (s *service) divergedRefusal(ctx context.Context, mr *MergeRequest, pr *PullRequest, theirs string, cmp *agent.RepoComparison) error {
+	if rewritten, err := s.projects.Compare(ctx, mr.UserID, mr.ProjectID, pr.HeadSHA, mr.HeadSHA); err == nil && rewritten.Behind > 0 {
+		// The merge request was rewritten, as by a rebase, while someone
+		// pushed to the pull request's branch.
+		pushed := "commits"
+		if since, err := s.projects.Compare(ctx, mr.UserID, mr.ProjectID, pr.HeadSHA, theirs); err == nil && since.Behind == 0 && since.Ahead > 0 {
+			pushed = fmt.Sprintf("%d %s", since.Ahead, plural(since.Ahead, "commit", "commits"))
+		}
+		return fmt.Errorf("%w: someone pushed %s to pull request #%d's branch on %s since devpad last pushed or read it there, and the rewritten %s lacks them. Devpad doesn't replace anyone's commits",
+			ErrPullRequestRefused, pushed, pr.Number, pr.HeadRepo, mr.SourceBranch)
+	}
+	return fmt.Errorf("%w: %s and pull request #%d have diverged: the pull request has %d %s %s lacks, pushed on the forge, and %s has %d %s it lacks. Devpad doesn't push over anyone's commits",
+		ErrPullRequestRefused, mr.SourceBranch, pr.Number, cmp.Behind, plural(cmp.Behind, "commit", "commits"), mr.SourceBranch, mr.SourceBranch, cmp.Ahead, plural(cmp.Ahead, "commit", "commits"))
 }
 
 // recordPullRequestHead records that a merge request's pull request's
@@ -305,5 +362,19 @@ func (s *service) pullRequestBranch(ctx context.Context, mr *MergeRequest) *Pull
 		return b
 	}
 	b.Ahead, b.Behind = cmp.Ahead, cmp.Behind
+	if b.Behind > 0 {
+		// What replacing the pull request's branch would drop, whoever made
+		// it, for the user to see before agreeing to it.
+		if l, err := s.projects.Log(ctx, mr.UserID, mr.ProjectID, mr.HeadSHA, pr.HeadSHA); err == nil {
+			if len(l.Commits) > maxDroppedListed {
+				l = &agent.RepoLog{Commits: l.Commits[:maxDroppedListed], Truncated: true}
+			}
+			b.Dropped = l
+		}
+	}
 	return b
 }
+
+// maxDroppedListed bounds the commits a merge request lists as those
+// replacing its pull request's branch would drop.
+const maxDroppedListed = 10

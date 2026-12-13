@@ -308,6 +308,12 @@ type PullRequestBranch struct {
 	// didn't push when devpad last read it: someone pushed to it on the
 	// forge, as the upstream's maintainers can.
 	ForgeMoved bool
+	// Dropped lists, newest first, the commits of the pull request's branch
+	// the merge request no longer has where Behind is more than 0, which
+	// replacing the branch drops: those devpad pushed, and any it brought
+	// in from the pull request, a maintainer's among them. Nil otherwise, or
+	// where devpad couldn't list them.
+	Dropped *agent.RepoLog
 }
 
 // Change is what a merge request changes: the files of its diff, and the
@@ -398,6 +404,13 @@ type SendBackInput struct {
 	// with the threads its line comments start, and any comment with its
 	// whole thread.
 	PullRequestComments []int64
+	// Rebase asks the agent to rebase its branch onto the latest of the
+	// merge request's target, as a pull request's maintainers may ask. In
+	// a contribution project devpad syncs from the upstream first, and
+	// refuses with project.UpstreamSyncError where it can't, unless
+	// WithoutSync, which rebases onto the target as devpad last synced it.
+	Rebase      bool
+	WithoutSync bool
 }
 
 // MergeInput merges an open merge request.

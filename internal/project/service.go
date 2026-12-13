@@ -54,6 +54,10 @@ type Service interface {
 	// sandbox that left them out is refused, and told to merge
 	// devpad/<branch> first.
 	PublishSandboxFastForward(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
+	// PublishSandboxOver is PublishSandbox for a branch that must be at
+	// lease, the commit devpad looked at, as it moves: the sandbox's branch
+	// replaces it, rewritten or not, only where nothing moved it since.
+	PublishSandboxOver(ctx context.Context, userID, projectID, workspaceID int64, lease string) (*agent.RepoBranch, error)
 	SyncSandboxBase(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
 	Compare(ctx context.Context, userID, projectID int64, base, head string) (*agent.RepoComparison, error)
 	Diff(ctx context.Context, userID, projectID int64, base, head string) (*agent.RepoDiff, error)
@@ -72,7 +76,8 @@ type Service interface {
 	Push(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
 	// PushBranch pushes a branch that isn't protected, at the commit it
 	// must be at, to the project's fork, or to its upstream where in.Fork
-	// is empty, for a pull request. It never forces.
+	// is empty, for a pull request. It never forces, except over in.Lease,
+	// the commit devpad last pushed or read the branch at there.
 	PushBranch(ctx context.Context, userID, projectID int64, in PushBranchInput) (*agent.RepoBranch, error)
 	// FetchBranch reads a branch that isn't protected from the project's
 	// fork, or its upstream where in.Fork is empty, where devpad pushed it
@@ -117,6 +122,11 @@ type Service interface {
 	OpenWorkspace(ctx context.Context, userID, projectID int64) (ws *workspace.Workspace, created bool, err error)
 	CheckoutWorkspaceBranch(ctx context.Context, userID, projectID int64, id, branch string, wait time.Duration) (*agent.GitJob, error)
 	PublishWorkspaceBranch(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
+	// ReplaceWorkspaceBranch is PublishWorkspaceBranch for a branch the
+	// user rewrote, as by a rebase, which replaces the project's copy at
+	// the user's request: only the commit they saw replaces the one they
+	// agreed to replace.
+	ReplaceWorkspaceBranch(ctx context.Context, userID, projectID int64, in ReplaceBranchInput) (*agent.RepoBranch, error)
 	SyncWorkspaceBase(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
 	// FetchWorkspaceBranches brings canonical branches' commits into the
 	// project workspace, for git fetch through the devpad remote, which
@@ -1280,16 +1290,31 @@ func (s *service) SyncSandboxBase(ctx context.Context, userID, projectID, worksp
 // pulls a bundle of the branch it recorded for the sandbox and imports only
 // that branch, so a sandbox cannot write any other ref.
 func (s *service) PublishSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error) {
-	return s.publishSandbox(ctx, userID, projectID, workspaceID, false)
+	return s.publishSandbox(ctx, userID, projectID, workspaceID, sandboxPublish{})
 }
 
 func (s *service) PublishSandboxFastForward(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error) {
-	return s.publishSandbox(ctx, userID, projectID, workspaceID, true)
+	return s.publishSandbox(ctx, userID, projectID, workspaceID, sandboxPublish{fastForward: true})
 }
 
-// publishSandbox copies the sandbox's branch into the canonical repo, only
-// forward where fastForward is set.
-func (s *service) publishSandbox(ctx context.Context, userID, projectID, workspaceID int64, fastForward bool) (*agent.RepoBranch, error) {
+func (s *service) PublishSandboxOver(ctx context.Context, userID, projectID, workspaceID int64, lease string) (*agent.RepoBranch, error) {
+	if !IsCommitHash(lease) {
+		return nil, invalid("lease must be a full commit hash")
+	}
+	return s.publishSandbox(ctx, userID, projectID, workspaceID, sandboxPublish{lease: lease})
+}
+
+// sandboxPublish is how a sandbox's publish may move the canonical branch:
+// only forward where fastForward is set, only from lease where it isn't
+// empty, and any way otherwise.
+type sandboxPublish struct {
+	fastForward bool
+	lease       string
+}
+
+// publishSandbox copies the sandbox's branch into the canonical repo, as
+// how lets it.
+func (s *service) publishSandbox(ctx context.Context, userID, projectID, workspaceID int64, how sandboxPublish) (*agent.RepoBranch, error) {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {
 		return nil, err
@@ -1317,8 +1342,11 @@ func (s *service) publishSandbox(ctx context.Context, userID, projectID, workspa
 	if branch != ws.Branch {
 		return nil, fmt.Errorf("sandbox branch changed from %q to %q", ws.Branch, branch)
 	}
-	if fastForward {
+	switch {
+	case how.fastForward:
 		return c.RepoImportFastForward(ctx, ws.Branch, bundle)
+	case how.lease != "":
+		return c.RepoImportLease(ctx, ws.Branch, how.lease, "", bundle)
 	}
 	return c.RepoImport(ctx, ws.Branch, bundle)
 }

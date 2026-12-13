@@ -647,7 +647,7 @@ func (b *Bridge) handle(ctx context.Context, ws *workspace.Workspace, req agent.
 			return agent.GitBridgeResult{Error: "invalid branch name"}
 		}
 		if req.Force {
-			return agent.GitBridgeResult{Error: "devpad refuses force pushes; it only fast-forwards"}
+			return agent.GitBridgeResult{Error: "devpad refuses force pushes; replace the project's copy of a branch you rewrote from Source Control"}
 		}
 		ctx, cancel := context.WithTimeout(ctx, transferTimeout)
 		defer cancel()

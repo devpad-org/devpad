@@ -246,6 +246,9 @@ type fakeRepoAgent struct {
 	importStatus int
 	// importedFF lists branches imported fast-forward only.
 	importedFF []string
+	// importedLeases lists imports with a lease, as branch@lease, with
+	// ->sha where the import named the commit to publish.
+	importedLeases []string
 	// initialImports records each initial import's default branch and bundle.
 	initialImports []string
 	initialErr     string
@@ -495,6 +498,13 @@ func (a *fakeRepoAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.imported[branch] = body
 		if r.URL.Query().Get("ffOnly") == "true" {
 			a.importedFF = append(a.importedFF, branch)
+		}
+		if lease := r.URL.Query().Get("lease"); lease != "" {
+			entry := branch + "@" + lease
+			if sha := r.URL.Query().Get("sha"); sha != "" {
+				entry += "->" + sha
+			}
+			a.importedLeases = append(a.importedLeases, entry)
 		}
 		json.NewEncoder(w).Encode(agent.RepoBranch{Branch: branch, SHA: "abc123"})
 	default:
@@ -1271,6 +1281,18 @@ func TestPublishSandboxImportsOnlyItsOwnBranch(t *testing.T) {
 	}
 	if len(e.repoAgent.importedFF) != 1 || e.repoAgent.importedFF[0] != "feature" {
 		t.Fatalf("expected a fast-forward-only import, got %v", e.repoAgent.importedFF)
+	}
+
+	// Over a lease, the branch is replaced only from that commit.
+	lease := strings.Repeat("a", 40)
+	if _, err := e.svc.PublishSandboxOver(context.Background(), e.userID, p.ID, ws.ID, lease); err != nil {
+		t.Fatalf("publish over a lease: %v", err)
+	}
+	if len(e.repoAgent.importedLeases) != 1 || e.repoAgent.importedLeases[0] != "feature@"+lease || len(e.repoAgent.importedFF) != 1 {
+		t.Fatalf("expected an import over the lease, got %v (fast-forward %v)", e.repoAgent.importedLeases, e.repoAgent.importedFF)
+	}
+	if _, err := e.svc.PublishSandboxOver(context.Background(), e.userID, p.ID, ws.ID, "abc"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("an abbreviated lease: %v", err)
 	}
 }
 

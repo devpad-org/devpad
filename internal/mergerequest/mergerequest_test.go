@@ -63,6 +63,10 @@ type fakeProjects struct {
 	fastForwards []project.FastForwardInput
 	// comparisons overrides what comparing a base with a head says.
 	comparisons map[[2]string]agent.RepoComparison
+	// syncs counts the syncs from the upstream asked for, each failing with
+	// syncErr when it is set.
+	syncs   int
+	syncErr error
 	// setup is what AwaitSetup reports; while setupGate is open (non-nil
 	// and not closed) it waits. awaited records each wait's sandbox.
 	setup     *project.Setup
@@ -150,6 +154,13 @@ func (f *fakeProjects) Compare(_ context.Context, _, _ int64, base, head string)
 		return &c, nil
 	}
 	return &agent.RepoComparison{Base: base, Head: head, MergeBase: "base1", Ahead: 2, Behind: 1}, nil
+}
+
+func (f *fakeProjects) SyncBeforeTask(_ context.Context, _, _ int64, _ time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.syncs++
+	return f.syncErr
 }
 
 func (f *fakeProjects) FetchBranch(_ context.Context, _, _ int64, in project.FetchBranchInput) (*agent.RepoBranch, error) {
@@ -2150,6 +2161,86 @@ func TestSendBackStartsTheTaskAgentWithTheFeedback(t *testing.T) {
 	if _, err := e.svc.SendBack(ctx, e.stranger, e.pid(), mr.ID, SendBackInput{Message: "x"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected another user refused, got %v", err)
 	}
+}
+
+func TestSendBackForARebase(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("an ordinary project", func(t *testing.T) {
+		e := setup(t)
+		mr := e.openTaskMR(t)
+		// A rebase is something to send back by itself.
+		if _, err := e.svc.SendBack(ctx, e.owner, e.pid(), mr.ID, SendBackInput{Rebase: true}); err != nil {
+			t.Fatalf("send back: %v", err)
+		}
+		msg := e.tasks.started()[0].Message
+		for _, want := range []string{"## Rebase", "rebase `task/1` onto `devpad/main`, the latest `main`:", "`git rebase devpad/main`", "Keep every commit of `task/1` that isn't yours", "devpad replaces `task/1` with your rebased one"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("message missing %q:\n%s", want, msg)
+			}
+		}
+		// Its target moves by merges in devpad, so devpad doesn't sync.
+		if e.projects.syncs != 0 {
+			t.Fatalf("synced %d times", e.projects.syncs)
+		}
+	})
+
+	t.Run("a target other than the default branch", func(t *testing.T) {
+		e := setup(t)
+		mr := e.openTaskMR(t)
+		// The sandbox has only the latest main, which no longer is the
+		// merge request's target.
+		e.projects.project.DefaultBranch = "develop"
+		if _, err := e.svc.SendBack(ctx, e.owner, e.pid(), mr.ID, SendBackInput{Rebase: true}); !errors.Is(err, ErrInvalidState) || !strings.Contains(err.Error(), "can't rebase onto it") {
+			t.Fatalf("got %v", err)
+		}
+		if len(e.tasks.started()) != 0 {
+			t.Fatal("sent it back anyway")
+		}
+	})
+
+	t.Run("a contribution project", func(t *testing.T) {
+		e := setup(t)
+		e.projects.project.UpstreamURL = "git@github.com:acme/shop.git"
+		e.projects.project.LandsThroughPullRequests = true
+		mr := e.openTaskMR(t)
+
+		// The target moves only by syncing, so devpad syncs first, and a
+		// sync that fails sends nothing.
+		e.projects.syncErr = &project.UpstreamSyncError{Reason: "the upstream refused your SSH key"}
+		var syncErr *project.UpstreamSyncError
+		if _, err := e.svc.SendBack(ctx, e.owner, e.pid(), mr.ID, SendBackInput{Rebase: true, Message: "Rebase, please."}); !errors.As(err, &syncErr) {
+			t.Fatalf("a failed sync: %v", err)
+		}
+		if len(e.tasks.started()) != 0 {
+			t.Fatal("sent it back anyway")
+		}
+		e.projects.syncErr = nil
+		if _, err := e.svc.SendBack(ctx, e.owner, e.pid(), mr.ID, SendBackInput{Rebase: true}); err != nil {
+			t.Fatalf("send back: %v", err)
+		}
+		if msg := e.tasks.started()[0].Message; !strings.Contains(msg, "the latest `main`, which devpad has just synced from the upstream") {
+			t.Fatalf("message:\n%s", msg)
+		}
+		if e.projects.syncs != 2 {
+			t.Fatalf("synced %d times", e.projects.syncs)
+		}
+	})
+
+	t.Run("without syncing", func(t *testing.T) {
+		e := setup(t)
+		e.projects.project.UpstreamURL = "git@github.com:acme/shop.git"
+		e.projects.project.LandsThroughPullRequests = true
+		mr := e.openTaskMR(t)
+		e.projects.syncErr = &project.UpstreamSyncError{Running: true}
+		if _, err := e.svc.SendBack(ctx, e.owner, e.pid(), mr.ID, SendBackInput{Rebase: true, WithoutSync: true}); err != nil {
+			t.Fatalf("send back: %v", err)
+		}
+		msg := e.tasks.started()[0].Message
+		if !strings.Contains(msg, "the latest `main`:") || strings.Contains(msg, "just synced") || e.projects.syncs != 0 {
+			t.Fatalf("synced %d times; message:\n%s", e.projects.syncs, msg)
+		}
+	})
 }
 
 func TestSendBackNeedsATask(t *testing.T) {
