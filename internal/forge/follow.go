@@ -82,6 +82,9 @@ type PullRequestStatus struct {
 	EndedAt *time.Time
 	Review  ReviewDecision
 	Checks  Checks
+	// Discussion is its reviews and comments; nil where devpad couldn't
+	// read them, as where the token may not.
+	Discussion *Discussion
 }
 
 // ErrPullRequestNotFound is a pull request that doesn't exist or that the
@@ -100,6 +103,10 @@ const RepoPullRequestNotFound ProjectRepoStatus = "pull_request_not_found"
 type Conditional struct {
 	mu      sync.Mutex
 	answers map[string]*conditionalAnswer
+	// memos are answers devpad trusts for a while without asking again,
+	// such as whether a commenter is a member of a GitLab project. Sweep
+	// leaves them.
+	memos map[string]memo
 }
 
 type conditionalAnswer struct {
@@ -144,6 +151,20 @@ func (c *Conditional) keep(path, etag string, value any) {
 		return
 	}
 	c.answers[path] = &conditionalAnswer{etag: etag, value: value, used: true}
+}
+
+// update replaces what devpad keeps of the answer for path, keeping its
+// tag, where it keeps one: as when it learns more of a list than the page
+// it kept said.
+func (c *Conditional) update(path string, value any) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if a, ok := c.answers[path]; ok {
+		a.value = value
+	}
 }
 
 // getConditional is get asking only for an answer other than the one cond
@@ -218,9 +239,6 @@ func cleanLogin(s string) string {
 	return ""
 }
 
-// maxReviewPages bounds the pages of a pull request's reviews devpad reads.
-const maxReviewPages = 3
-
 type gitHubPull struct {
 	Number         int64      `json:"number"`
 	State          string     `json:"state"`
@@ -241,11 +259,13 @@ type gitHubPull struct {
 }
 
 type gitHubReview struct {
-	User *struct {
-		Login string `json:"login"`
-	} `json:"user"`
-	State             string `json:"state"`
-	AuthorAssociation string `json:"author_association"`
+	ID                int64              `json:"id"`
+	User              *gitHubCommentUser `json:"user"`
+	Body              string             `json:"body"`
+	State             string             `json:"state"`
+	AuthorAssociation string             `json:"author_association"`
+	CommitID          string             `json:"commit_id"`
+	SubmittedAt       time.Time          `json:"submitted_at"`
 }
 
 type gitHubCheckRuns struct {
@@ -303,10 +323,19 @@ func (g *gitHub) PullRequestStatus(ctx context.Context, token, path string, numb
 		st.State, st.EndedAt = PullRequestClosed, pull.ClosedAt
 	}
 
-	review, err := g.reviewDecision(ctx, token, api+"/pulls/"+n+"/reviews", pull.User.Login, cond)
+	// Its reviews, the first and the newest where it has more than devpad
+	// reads: each maintainer's latest word decides.
+	reviews, complete, err := readPages[gitHubReview](ctx, g.c, token, api+"/pulls/"+n+"/reviews", cond)
 	switch {
 	case err == nil:
-		st.Review = review
+		st.Review = reviewDecision(reviews, pull.User.Login)
+		discussion, err := g.discussion(ctx, token, path, api, number, pull.User.Login, reviews, complete, cond)
+		switch {
+		case err == nil:
+			st.Discussion = discussion
+		case !secondary(err):
+			return PullRequestStatus{}, err
+		}
 	case !secondary(err):
 		return PullRequestStatus{}, err
 	}
@@ -332,44 +361,35 @@ func maintainer(association string) bool {
 	return false
 }
 
-// reviewDecision reads a pull request's reviews, oldest first, and keeps
-// each maintainer's latest word: an approval, a request for changes, or a
+// reviewDecision keeps each maintainer's latest word of a pull request's
+// reviews, oldest first: an approval, a request for changes, or a
 // dismissal, which takes back the one before. A comment says neither.
-func (g *gitHub) reviewDecision(ctx context.Context, token, path, author string, cond *Conditional) (ReviewDecision, error) {
+func reviewDecision(reviews []gitHubReview, author string) ReviewDecision {
 	latest := map[string]string{}
 	var order []string
-	for page := 1; page <= maxReviewPages; page++ {
-		reviews, err := getConditional[[]gitHubReview](ctx, g.c, token, fmt.Sprintf("%s?per_page=100&page=%d", path, page), cond)
-		if err != nil {
-			return ReviewNone, err
+	for _, rv := range reviews {
+		if rv.User == nil || rv.User.Login == "" || strings.EqualFold(rv.User.Login, author) || !maintainer(rv.AuthorAssociation) {
+			continue
 		}
-		for _, rv := range reviews {
-			if rv.User == nil || rv.User.Login == "" || strings.EqualFold(rv.User.Login, author) || !maintainer(rv.AuthorAssociation) {
-				continue
+		login := strings.ToLower(rv.User.Login)
+		switch rv.State {
+		case "APPROVED", "CHANGES_REQUESTED", "DISMISSED":
+			if _, ok := latest[login]; !ok {
+				order = append(order, login)
 			}
-			login := strings.ToLower(rv.User.Login)
-			switch rv.State {
-			case "APPROVED", "CHANGES_REQUESTED", "DISMISSED":
-				if _, ok := latest[login]; !ok {
-					order = append(order, login)
-				}
-				latest[login] = rv.State
-			}
-		}
-		if len(reviews) < 100 {
-			break
+			latest[login] = rv.State
 		}
 	}
 	decision := ReviewNone
 	for _, login := range order {
 		switch latest[login] {
 		case "CHANGES_REQUESTED":
-			return ReviewChangesRequested, nil
+			return ReviewChangesRequested
 		case "APPROVED":
 			decision = ReviewApproved
 		}
 	}
-	return decision, nil
+	return decision
 }
 
 // checks reads what the checks of a commit came to: its check runs, the
@@ -494,6 +514,7 @@ type gitLabUser struct {
 
 type gitLabMergeRequest struct {
 	IID             int64       `json:"iid"`
+	Author          *gitLabUser `json:"author"`
 	State           string      `json:"state"`
 	Draft           bool        `json:"draft"`
 	WorkInProgress  bool        `json:"work_in_progress"`
@@ -578,6 +599,17 @@ func (g *gitLab) PullRequestStatus(ctx context.Context, token, path string, numb
 	switch {
 	case err == nil:
 		st.Review = review
+	case !secondary(err):
+		return PullRequestStatus{}, err
+	}
+	author := ""
+	if mr.Author != nil {
+		author = mr.Author.Username
+	}
+	discussion, err := g.discussion(ctx, token, path, mrPath, st.HeadSHA, number, author, cond)
+	switch {
+	case err == nil:
+		st.Discussion = discussion
 	case !secondary(err):
 		return PullRequestStatus{}, err
 	}

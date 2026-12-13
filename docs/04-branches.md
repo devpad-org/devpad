@@ -115,7 +115,7 @@ So that an agent can't hide text from you that another agent would still read, H
 
 ## Reviews {#reviews}
 
-**Review** on a merge request opens your review: a summary, the line comments you've added to it, and a verdict, **Comment**, **Approve** or **Request changes**. On a task's merge request, requesting changes records your feedback on the task, and **Send the feedback to the task's agent now** sends it straight away; otherwise use **Send back to agent** later.
+**Review** on a merge request opens your review: a summary, the line comments you've added to it, and a verdict, **Comment**, **Approve** or **Request changes**. On a task's merge request, requesting changes records your feedback on the task, and **Send the feedback to the task's agent now** sends it straight away; otherwise use **Send back to agent** later. Where the merge request became a pull request, **Send back** also takes the maintainers' reviews and comments you pick from it (see [Maintainer feedback](/docs/forges#maintainer-feedback)).
 
 A **review agent** reads the change in a sandbox of its own, leaves comments and a verdict, and resolves the threads the change addresses. Start one under **Agent review** in the sidebar, or let the project start one on each new merge request (**Review new merge requests automatically**, on by default). Where a [pipeline guards](/docs/pipelines#merge-gate) the merge request, the automatic review starts once its pipeline passes, and the review agent is told how each job went, but never what a job printed. **Re-review** runs the last agent review again on the latest commit. If devpad no longer offers that review's model, the new review uses your default model for the agent, or else the task's.
 

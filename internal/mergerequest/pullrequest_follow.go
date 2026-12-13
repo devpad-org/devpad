@@ -28,9 +28,13 @@ import (
 // sync instead. A closed pull request leaves its merge request open, for
 // the user to decide.
 //
-// A pull request that a maintainer approved or asked changes of, that
-// closed, or that merged without commits of its merge request needs the
-// user until they next open the merge request.
+// A pull request that a maintainer approved or asked changes of, that the
+// upstream's own people left new comments on, that closed, or that merged
+// without commits of its merge request needs the user until they next open
+// the merge request.
+//
+// Each read also reads the pull request's reviews and comments, which the
+// merge request keeps as the forge's (see pullrequest_comments.go).
 
 // PullRequestState is whether a pull request is open, closed or merged.
 type PullRequestState string
@@ -82,7 +86,10 @@ const (
 	NeedNone             PullRequestNeed = ""
 	NeedApproved         PullRequestNeed = "approved"
 	NeedChangesRequested PullRequestNeed = "changes_requested"
-	NeedClosed           PullRequestNeed = "closed"
+	// NeedCommented is a pull request the upstream's own people left
+	// comments on that devpad hadn't read before.
+	NeedCommented PullRequestNeed = "commented"
+	NeedClosed    PullRequestNeed = "closed"
 	// NeedMerged is a pull request that merged without commits its merge
 	// request has, which stayed open.
 	NeedMerged PullRequestNeed = "merged"
@@ -104,6 +111,9 @@ type PullRequestReading struct {
 	EndedAt  *time.Time
 	Review   PullRequestReview
 	Checks   PullRequestChecks
+	// Discussion is its reviews and comments, nil where devpad couldn't
+	// read them, which leaves those it read before.
+	Discussion *PullRequestDiscussion
 }
 
 // FollowedPullRequest is a pull request devpad follows, and its merge
@@ -341,6 +351,34 @@ func (s *service) recordPullRequest(ctx context.Context, mrID int64, read *PullR
 
 	before := *pr
 	now := time.Now()
+	// The comments of the upstream's own people devpad hadn't read before,
+	// which need the user. What the first read of the discussion finds was
+	// there already, so it isn't news.
+	added := 0
+	if read.Discussion != nil && pr.DiscussionReadAt != nil {
+		known, err := s.repo.ListPullRequestComments(ctx, mrID)
+		if err != nil {
+			return err
+		}
+		have := make(map[string]*PullRequestComment, len(known))
+		for _, c := range known {
+			have[c.key()] = c
+		}
+		for i := range read.Discussion.Comments {
+			c := &read.Discussion.Comments[i]
+			if !c.counts() {
+				continue
+			}
+			switch k, ok := have[c.key()]; {
+			case !ok:
+				added++
+			case !k.Maintainer && now.Sub(k.ReadAt) < maintainerNewsFor:
+				// Devpad read it lately without knowing its author for a
+				// maintainer, as where GitLab wouldn't say: it is news now.
+				added++
+			}
+		}
+	}
 	pr.State, pr.Draft = read.State, read.Draft
 	if !s.follow.movedSince(mrID, started) {
 		// A read begun before devpad moved the branch knows it only where
@@ -373,6 +411,10 @@ func (s *service) recordPullRequest(ctx context.Context, mrID int64, read *PullR
 		// It opened again, so its closing is no longer news.
 		pr.NeedsYou = NeedNone
 	}
+	if added > 0 && open && !mergesUpstream && pr.NeedsYou == NeedNone {
+		// Anything else that happened says more, and stays until seen.
+		pr.NeedsYou = NeedCommented
+	}
 	if mergesUpstream {
 		// The merge request merges before the read is recorded: devpad
 		// merges it only as the pull request becomes merged, so where
@@ -384,7 +426,7 @@ func (s *service) recordPullRequest(ctx context.Context, mrID int64, read *PullR
 			return err
 		}
 	}
-	return s.repo.RecordPullRequestRead(ctx, pr)
+	return s.repo.RecordPullRequestRead(ctx, pr, read.Discussion)
 }
 
 // pullRequestNeed is what happened to a pull request between two reads that

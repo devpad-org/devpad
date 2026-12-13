@@ -91,6 +91,13 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 		pushes = append(pushes, pushResponse(p))
 	}
 	body["reviews"], body["comments"], body["pushes"] = reviews, comments, pushes
+	// Its pull request's reviews and comments, as devpad last read them
+	// from the forge.
+	forgeComments := make([]map[string]any, 0, len(d.PullRequestComments))
+	for _, c := range d.PullRequestComments {
+		forgeComments = append(forgeComments, pullRequestCommentResponse(c))
+	}
+	body["pullRequestComments"] = forgeComments
 	body["ahead"], body["behind"] = d.Ahead, d.Behind
 	// How the branch stands against its pull request's, null unless both
 	// are open.
@@ -523,6 +530,9 @@ func (h *Handler) HandleSendBack(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Message string `json:"message"`
+		// PullRequestComments are the comments of the merge request's pull
+		// request the user picked for the agent.
+		PullRequestComments []int64 `json:"pullRequestComments"`
 	}
 	if r.ContentLength != 0 && !decode(w, r, &req) {
 		return
@@ -732,6 +742,40 @@ func commentResponse(c *Comment) map[string]any {
 		"createdAt":  c.CreatedAt,
 		"resolvedBy": c.ResolvedBy,
 		"resolvedAt": c.ResolvedAt,
+	}
+}
+
+// pullRequestCommentResponse is a review or comment of a merge request's
+// pull request, as devpad last read it from the forge. Everything in it but
+// its ids, kind, flags and times was written by someone on the forge, so
+// the browser shows it only as text.
+func pullRequestCommentResponse(c *PullRequestComment) map[string]any {
+	return map[string]any{
+		"id":          c.ID,
+		"kind":        c.Kind,
+		"reviewState": c.ReviewState,
+		// The review a line comment was left in, and the first comment of
+		// the thread a reply answers, by devpad's ids; 0 for none.
+		"reviewId":   c.ReviewID,
+		"replyTo":    c.ReplyTo,
+		"author":     c.Author,
+		"maintainer": c.Maintainer,
+		"own":        c.Own,
+		"bot":        c.Bot,
+		"body":       c.Body,
+		"bodyCut":    c.BodyCut,
+		"path":       c.Path,
+		"line":       c.Line,
+		"oldSide":    c.OldSide,
+		"outdated":   c.Outdated,
+		"resolved":   c.Resolved,
+		"commitSha":  c.CommitSHA,
+		"url":        c.URL,
+		"createdAt":  c.CreatedAt,
+		"updatedAt":  c.UpdatedAt,
+		"readAt":     c.ReadAt,
+		// When the user last sent it to the task's agent, null before.
+		"sentAt": c.SentAt,
 	}
 }
 

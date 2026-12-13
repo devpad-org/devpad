@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import DocLink from '@/components/DocLink.vue'
 import MrIcon, { type MrIconName } from '@/components/project/MrIcon.vue'
-import { checksText, commits, pullRequestReviewText } from '@/utils/pullRequests'
+import { checksText, commits, forgeLabel, pullRequestReviewText } from '@/utils/pullRequests'
 import { fullTime, timeAgo } from '@/utils/time'
 import MrUpdatePullRequestPopover from './MrUpdatePullRequestPopover.vue'
 import type { Tone } from './format'
@@ -10,13 +10,14 @@ import { useMergeRequest } from './useMergeRequest'
 
 // The pull request the merge request became, as devpad last read it from
 // the forge: open, merged or closed upstream, what the upstream's
-// maintainers decided of it, and what its checks came to, with a link to
-// them on the forge; and how the merge request's branch stands against the
-// pull request's. Devpad reads it in the background while it is open, and
+// maintainers decided of it, how many comments it has there, which the
+// activity shows, and what its checks came to, with a link to them on the
+// forge; and how the merge request's branch stands against the pull
+// request's. Devpad reads it in the background while it is open, and
 // more often while this shows. Updating the pull request is offered here,
 // or on the merge card of a contribution project, where it is the main
 // action.
-const { mr, isOpen, canUpdatePullRequest, mergesLocally, pullRequestBranch, updateWaiting, pullRequestRewritten } = useMergeRequest()
+const { mr, isOpen, canSendBack, canUpdatePullRequest, mergesLocally, pullRequestBranch, updateWaiting, pullRequestRewritten } = useMergeRequest()
 const pr = computed(() => mr.value?.pullRequest ?? null)
 
 interface Row {
@@ -62,6 +63,18 @@ const rows = computed<Row[]>(() => {
       tone: p.review === 'approved' ? 'success' : p.review === 'changes_requested' ? 'warning' : 'neutral',
       icon: p.review === 'approved' ? 'check-circle' : p.review === 'changes_requested' ? 'comment' : 'user',
       title: pullRequestReviewText(p),
+    })
+  }
+  const discussion = mr.value?.pullRequestComments ?? []
+  if (discussion.length) {
+    const fromMaintainers = discussion.filter((c) => c.maintainer && !c.own && !c.bot).length
+    const n = discussion.length
+    list.push({
+      key: 'discussion',
+      tone: 'neutral',
+      icon: 'comment',
+      title: `${n} ${n === 1 ? 'review or comment' : 'reviews and comments'} on ${forgeLabel(p.host)}${fromMaintainers ? `, ${fromMaintainers} from maintainers` : ''}`,
+      detail: canSendBack.value ? "In the activity below, where Send to agent picks them for the task's agent" : 'In the activity below',
     })
   }
   const b = pullRequestBranch.value

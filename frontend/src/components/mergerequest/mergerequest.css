@@ -91,6 +91,12 @@
   background: color-mix(in srgb, var(--hue-yellow) 16%, transparent);
 }
 
+/* Someone on the pull request's forge. */
+.avatar-forge {
+  color: var(--hue-aqua);
+  background: color-mix(in srgb, var(--hue-aqua) 16%, transparent);
+}
+
 .tag {
   padding: 0 6px;
   border-radius: var(--radius-sm);
@@ -113,6 +119,17 @@
 .tag-draft {
   color: var(--hue-blue);
   background: color-mix(in srgb, var(--hue-blue) 14%, transparent);
+}
+
+/* One of the upstream's own people, on the pull request's forge. */
+.tag-maintainer {
+  color: var(--hue-aqua);
+  background: color-mix(in srgb, var(--hue-aqua) 14%, transparent);
+}
+
+.tag-resolved {
+  color: var(--success);
+  background: var(--success-bg);
 }
 
 .line-chip {

@@ -45,6 +45,8 @@ func TestGitHubPullRequestStatus(t *testing.T) {
 			{"user":{"login":"owner"},"state":"APPROVED","author_association":"OWNER"},
 			{"user":{"login":"owner"},"state":"DISMISSED","author_association":"OWNER"}
 		]`, &unchanged)
+		conditional(srv, "GET /repos/acme/widget/pulls/12/comments", `"l1"`, `[]`, &unchanged)
+		conditional(srv, "GET /repos/acme/widget/issues/12/comments", `"i1"`, `[]`, &unchanged)
 		conditional(srv, "GET /repos/acme/widget/commits/"+headSHA+"/check-runs", `"c1"`, `{"total_count":3,"check_runs":[
 			{"status":"completed","conclusion":"success","app":{"slug":"github-actions"}},
 			{"status":"in_progress","conclusion":null,"app":{"slug":"github-actions"}},
@@ -61,6 +63,12 @@ func TestGitHubPullRequestStatus(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PullRequestStatus: %v", err)
 		}
+		// Only the maintainer's request for changes says anything, and
+		// only "passerby" wrote one besides.
+		if st.Discussion == nil || !st.Discussion.Complete || len(st.Discussion.Comments) != 0 {
+			t.Fatalf("discussion %+v", st.Discussion)
+		}
+		st.Discussion = nil
 		want := PullRequestStatus{
 			State: PullRequestOpen, Draft: true, HeadSHA: headSHA,
 			// maint approved last; a contributor's request and the
@@ -75,10 +83,13 @@ func TestGitHubPullRequestStatus(t *testing.T) {
 		// Asked again, each answer is the one kept.
 		calls := srv.calls
 		again, err := f.PullRequestStatus(ctx, "ghp_x", "acme/widget", 12, cond)
-		if err != nil || again != want {
+		if err != nil || again.Discussion == nil {
 			t.Fatalf("asked again: %+v, %v", again, err)
 		}
-		if unchanged != srv.calls-calls || unchanged != 5 {
+		if again.Discussion = nil; again != want {
+			t.Fatalf("asked again: %+v", again)
+		}
+		if unchanged != srv.calls-calls || unchanged != 7 {
 			t.Fatalf("%d of %d requests asked whether the answer changed", unchanged, srv.calls-calls)
 		}
 	})
@@ -106,12 +117,14 @@ func TestGitHubPullRequestStatus(t *testing.T) {
 		srv := newFakeForge(t)
 		srv.answer("GET /repos/acme/widget/pulls/12", 200, nil, `{"number":12,"state":"closed","merged":false,"closed_at":"2026-12-12T10:00:00Z","head":{"sha":"not a sha"}}`)
 		srv.answer("GET /repos/acme/widget/pulls/12/reviews", 200, nil, `[]`)
+		srv.answer("GET /repos/acme/widget/pulls/12/comments", 200, nil, `[]`)
+		srv.answer("GET /repos/acme/widget/issues/12/comments", 200, nil, `[]`)
 		st, err := newForge(t, srv.host(KindGitHub)).PullRequestStatus(ctx, "ghp_x", "acme/widget", 12, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// A head that isn't a commit's hash is put in no path.
-		if st.State != PullRequestClosed || st.EndedAt == nil || st.HeadSHA != "" || srv.calls != 2 {
+		if st.State != PullRequestClosed || st.EndedAt == nil || st.HeadSHA != "" || srv.calls != 4 {
 			t.Fatalf("got %+v after %d calls", st, srv.calls)
 		}
 	})

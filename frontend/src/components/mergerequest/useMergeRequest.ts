@@ -15,6 +15,7 @@ import {
   type GateConfirmation,
   type NewComment,
   type PipelineGateRefusal,
+  type PullRequestComment,
   type PullRequestDraft,
   type PullRequestText,
   type Push,
@@ -60,13 +61,30 @@ export interface PushEvent {
   commits: Commit[]
 }
 
+// A thread of the pull request's discussion on the forge: its first
+// comment and the replies to it, oldest first.
+export interface ForgeThread {
+  root: PullRequestComment
+  replies: PullRequestComment[]
+}
+
+// A review on the forge, with the threads its line comments start, and
+// those started elsewhere that it replied in, which show where they start.
+export interface ForgeReview {
+  review: PullRequestComment
+  threads: ForgeThread[]
+  repliedIn: ForgeThread[]
+}
+
 // An entry in the activity timeline: a review's verdict, a thread, a push,
-// or a pipeline.
+// a pipeline, or a review or thread of the pull request on the forge.
 export type TimelineItem =
   | { kind: 'review'; at: string; review: Review }
   | { kind: 'thread'; at: string; thread: Thread }
   | { kind: 'push'; at: string; event: PushEvent }
   | { kind: 'pipeline'; at: string; pipeline: Pipeline }
+  | { kind: 'forge-review'; at: string; forge: ForgeReview }
+  | { kind: 'forge-thread'; at: string; thread: ForgeThread }
 
 // What the activity shows: everything, or only the threads still open.
 export type ActivityFilter = 'all' | 'open'
@@ -149,6 +167,10 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   const sendBackOpen = ref(false)
   const sendBackNote = ref('')
   const sendBackError = ref('')
+  // The pull request's reviews and threads picked to go back with the
+  // note, by the id of the review or of the thread's first comment: none
+  // until you pick them.
+  const sendBackPicks = ref<number[]>([])
 
   // The Open pull request popover: where the pull request goes and what it
   // starts from, read again each time it opens, the head it pushes, which
@@ -222,6 +244,68 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   })
   const openThreads = computed(() => threads.value.filter((t) => !t.root.resolvedBy))
 
+  // The pull request's discussion on the forge: each review with the
+  // threads its line comments start, and the threads left in none.
+  const forgeDiscussion = computed(() => {
+    const comments = mr.value?.pullRequestComments ?? []
+    const byThread = new Map<number, ForgeThread>()
+    for (const c of comments) {
+      if (c.kind !== 'review' && !c.replyTo) byThread.set(c.id, { root: c, replies: [] })
+    }
+    for (const c of comments) {
+      if (c.kind !== 'review' && c.replyTo) byThread.get(c.replyTo)?.replies.push(c)
+    }
+    const reviews: ForgeReview[] = comments.filter((c) => c.kind === 'review').map((review) => ({ review, threads: [], repliedIn: [] }))
+    const byReview = new Map(reviews.map((r) => [r.review.id, r]))
+    const loose: ForgeThread[] = []
+    for (const thread of byThread.values()) {
+      const review = thread.root.reviewId ? byReview.get(thread.root.reviewId) : undefined
+      if (review) review.threads.push(thread)
+      else loose.push(thread)
+      for (const r of thread.replies) {
+        const replied = r.reviewId && r.reviewId !== thread.root.reviewId ? byReview.get(r.reviewId) : undefined
+        if (replied && !replied.repliedIn.includes(thread)) replied.repliedIn.push(thread)
+      }
+    }
+    return { reviews, threads: loose }
+  })
+  // What can be picked to send back: the reviews, and every thread's first
+  // comment, by id.
+  const forgePickable = computed(() => {
+    const ids = new Set<number>()
+    for (const r of forgeDiscussion.value.reviews) {
+      ids.add(r.review.id)
+      for (const t of r.threads) ids.add(t.root.id)
+    }
+    for (const t of forgeDiscussion.value.threads) ids.add(t.root.id)
+    return ids
+  })
+  // The picks still on the pull request: a comment deleted on the forge
+  // since you picked it goes.
+  const sendBackPicked = computed(() => sendBackPicks.value.filter((id) => forgePickable.value.has(id)))
+  // Every review and thread Send back takes: the picks, and the threads of
+  // each review picked, those it started and those it replied in, which go
+  // with it.
+  const sendBackTaking = computed(() => {
+    const picked = new Set(sendBackPicked.value)
+    const ids = new Set(picked)
+    for (const r of forgeDiscussion.value.reviews) {
+      if (picked.has(r.review.id)) for (const t of [...r.threads, ...r.repliedIn]) ids.add(t.root.id)
+    }
+    return ids
+  })
+
+  // Picks a review or thread of the pull request for the task's agent, and
+  // opens Send back with it.
+  function pickForSendBack(id: number) {
+    if (!sendBackPicks.value.includes(id)) sendBackPicks.value = [...sendBackPicks.value, id]
+    sendBackOpen.value = true
+  }
+
+  function toggleSendBackPick(id: number) {
+    sendBackPicks.value = sendBackPicks.value.includes(id) ? sendBackPicks.value.filter((p) => p !== id) : [...sendBackPicks.value, id]
+  }
+
   // Which push added each commit still on the branch: each push takes the
   // commits its head reaches that its old head does not, newest push first
   // so a commit pushed again after a rewrite sits with its latest push. What
@@ -263,6 +347,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
       items.push({ kind: 'push', at: push.createdAt, event: { push, commits: commitGroups.value.byPush.get(push.id) ?? [] } })
     }
     for (const pipeline of pipelines.timelinePipelines.value) items.push({ kind: 'pipeline', at: pipeline.createdAt, pipeline })
+    for (const forge of forgeDiscussion.value.reviews) items.push({ kind: 'forge-review', at: forge.review.createdAt, forge })
+    for (const thread of forgeDiscussion.value.threads) items.push({ kind: 'forge-thread', at: thread.root.createdAt, thread })
     return items.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
   })
 
@@ -867,6 +953,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     reviewOpen.value = false
     sendBackOpen.value = false
     sendBackNote.value = ''
+    sendBackPicks.value = []
     pullRequestOpen.value = false
     pullRequestDraft.value = null
     pullRequestRead.value = false
@@ -1098,13 +1185,15 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   }
 
   function sendBack() {
-    if (!sendBackNote.value.trim() && sendBackReviews.value.length === 0 && openThreads.value.length === 0) {
+    const picked = sendBackPicked.value
+    if (!sendBackNote.value.trim() && sendBackReviews.value.length === 0 && openThreads.value.length === 0 && picked.length === 0) {
       sendBackError.value = 'There is no feedback on this commit yet: tell the agent what to change'
       return
     }
     void act(async () => {
-      await mergeRequestApi.sendBack(projectId.value, mrId.value, { message: sendBackNote.value.trim() })
+      await mergeRequestApi.sendBack(projectId.value, mrId.value, { message: sendBackNote.value.trim(), pullRequestComments: picked })
       sendBackNote.value = ''
+      sendBackPicks.value = []
       sendBackOpen.value = false
       showNotice("Sent back to the task's agent.")
       await refreshAll()
@@ -1375,6 +1464,12 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     sendBackOpen,
     sendBackNote,
     sendBackError,
+    sendBackPicks,
+    sendBackPicked,
+    sendBackTaking,
+    forgeDiscussion,
+    pickForSendBack,
+    toggleSendBackPick,
     pullRequestOpen,
     pullRequestDraft,
     pullRequestLoading,

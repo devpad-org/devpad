@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devpad-org/devpad/internal/forge"
 	"github.com/devpad-org/devpad/internal/mergerequest"
@@ -150,6 +153,66 @@ func TestMergeRequestForgesStatus(t *testing.T) {
 			s := stubForges{followed: forge.FollowedPullRequest{Reach: forge.Reach{Status: forge.RepoOK}, PullRequest: &st}}
 			if got, err := (mergeRequestForges{forges: s}).Status(ctx, 1, pr); err == nil {
 				t.Fatalf("%+v read as %+v", st, got)
+			}
+		}
+	})
+
+	t.Run("each comment's kind and verdict has its own", func(t *testing.T) {
+		kinds := map[forge.CommentKind]mergerequest.PullRequestCommentKind{
+			forge.CommentReview:       mergerequest.PullRequestCommentReview,
+			forge.CommentLine:         mergerequest.PullRequestCommentLine,
+			forge.CommentConversation: mergerequest.PullRequestCommentConversation,
+		}
+		states := map[forge.CommentReviewState]mergerequest.PullRequestReviewState{
+			forge.ReviewStateNone:             mergerequest.ReviewStateNone,
+			forge.ReviewStateApproved:         mergerequest.ReviewStateApproved,
+			forge.ReviewStateChangesRequested: mergerequest.ReviewStateChangesRequested,
+			forge.ReviewStateCommented:        mergerequest.ReviewStateCommented,
+			forge.ReviewStateDismissed:        mergerequest.ReviewStateDismissed,
+		}
+		at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+		var comments []forge.PullRequestComment
+		var want []mergerequest.PullRequestComment
+		n := 0
+		for kind, wantKind := range kinds {
+			for state, wantState := range states {
+				n++
+				id := strconv.Itoa(n)
+				comments = append(comments, forge.PullRequestComment{ID: id, Kind: kind, ReviewState: state, ReviewID: "7", ReplyTo: "8",
+					Author: "maint", Maintainer: true, Own: true, Bot: true, Body: "Rename it", BodyCut: true, Path: "a.go", Line: 3,
+					OldSide: true, Outdated: true, Resolved: true, CommitSHA: "abc", URL: "https://github.com/x", CreatedAt: at, UpdatedAt: at.Add(time.Minute)})
+				want = append(want, mergerequest.PullRequestComment{ForgeID: id, Kind: wantKind, ReviewState: wantState, ReviewForgeID: "7", ReplyToForgeID: "8",
+					Author: "maint", Maintainer: true, Own: true, Bot: true, Body: "Rename it", BodyCut: true, Path: "a.go", Line: 3,
+					OldSide: true, Outdated: true, Resolved: true, CommitSHA: "abc", URL: "https://github.com/x", CreatedAt: at, UpdatedAt: at.Add(time.Minute)})
+			}
+		}
+		s := stubForges{followed: forge.FollowedPullRequest{Reach: forge.Reach{Status: forge.RepoOK},
+			PullRequest: &forge.PullRequestStatus{State: forge.PullRequestOpen, Discussion: &forge.Discussion{Comments: comments, Complete: true}}}}
+		got, err := mergeRequestForges{forges: s}.Status(ctx, 1, pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Discussion == nil || !got.Discussion.Complete || !slices.Equal(got.Discussion.Comments, want) {
+			t.Fatalf("got %+v", got.Discussion)
+		}
+
+		// Without a discussion, the reading has none, so what devpad read
+		// before stays.
+		s.followed.PullRequest.Discussion = nil
+		if got, err = (mergeRequestForges{forges: s}).Status(ctx, 1, pr); err != nil || got.Discussion != nil {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+	})
+
+	t.Run("a comment's kind or verdict devpad doesn't know is an error", func(t *testing.T) {
+		for _, c := range []forge.PullRequestComment{
+			{ID: "1", Kind: "suggestion"},
+			{ID: "1", Kind: forge.CommentReview, ReviewState: "frobnicated"},
+		} {
+			s := stubForges{followed: forge.FollowedPullRequest{Reach: forge.Reach{Status: forge.RepoOK},
+				PullRequest: &forge.PullRequestStatus{State: forge.PullRequestOpen, Discussion: &forge.Discussion{Comments: []forge.PullRequestComment{c}}}}}
+			if got, err := (mergeRequestForges{forges: s}).Status(ctx, 1, pr); err == nil {
+				t.Fatalf("%+v read as %+v", c, got)
 			}
 		}
 	})

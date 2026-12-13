@@ -96,6 +96,9 @@ type PullRequest struct {
 	// NeedsYou is what happened to it that the user hasn't seen since,
 	// until they next open the merge request.
 	NeedsYou PullRequestNeed
+	// DiscussionReadAt is when devpad last read its reviews and comments,
+	// nil before it first has.
+	DiscussionReadAt *time.Time
 }
 
 // PullRequestTarget is where a pull request from a project's merge requests

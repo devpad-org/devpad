@@ -90,7 +90,55 @@ export interface PullRequest {
 export type PullRequestState = 'open' | 'closed' | 'merged'
 // What the upstream's maintainers decided of it, '' for neither.
 export type PullRequestReview = '' | 'approved' | 'changes_requested'
-export type PullRequestNeed = '' | 'approved' | 'changes_requested' | 'closed' | 'merged'
+// What happened to it that needs you: a maintainer approved it, asked for
+// changes or left new comments, or it closed, or merged without commits of
+// its merge request.
+export type PullRequestNeed = '' | 'approved' | 'changes_requested' | 'commented' | 'closed' | 'merged'
+
+// A review or comment of a pull request, as devpad last read it from the
+// forge. Everything in it but its ids, kind, flags and times was written by
+// someone on the forge, so it shows only as text, and reaches the task's
+// agent only where you send it back.
+export interface PullRequestComment {
+  id: number
+  // A review's verdict and summary (GitHub's), a comment on a line or file
+  // of the change, or one on the pull request as a whole.
+  kind: 'review' | 'line' | 'conversation'
+  // A review's verdict, '' for other comments.
+  reviewState: '' | 'approved' | 'changes_requested' | 'commented' | 'dismissed'
+  // The review a line comment was left in, and the first comment of the
+  // thread a reply answers; 0 for none.
+  reviewId: number
+  replyTo: number
+  // Who wrote it, as a login; empty where the forge gave none.
+  author: string
+  // One of the upstream's own people, your own account (which opened the
+  // pull request), or an app's account.
+  maintainer: boolean
+  own: boolean
+  bot: boolean
+  body: string
+  // Its body goes on past what devpad keeps.
+  bodyCut: boolean
+  // Where a line comment is: line counts in the old version of the file
+  // where oldSide says so, and is 0 for a whole file.
+  path: string
+  line: number
+  oldSide: boolean
+  // The lines it was left on have changed since.
+  outdated: boolean
+  // Its thread is resolved, where the forge says so (GitLab).
+  resolved: boolean
+  commitSha: string
+  // Its place on the forge, built by devpad from the forge's own address.
+  url: string
+  createdAt: string
+  updatedAt: string
+  // When devpad first read it.
+  readAt: string
+  // When you last sent it to the task's agent, null before.
+  sentAt: string | null
+}
 
 // What a pull request's checks came to: never their output, which is on
 // the forge. '' where it has none; waiting where they wait for a
@@ -360,6 +408,9 @@ export interface MergeRequestDetail extends MergeRequest {
   // How the branch stands against its pull request's, null unless both are
   // open.
   pullRequestBranch: PullRequestBranch | null
+  // Its pull request's reviews and comments, as devpad last read them from
+  // the forge, oldest first.
+  pullRequestComments: PullRequestComment[]
   task: MergeRequestTask | null
 }
 
@@ -510,7 +561,13 @@ export const mergeRequestApi = {
   },
 
   // Starts the task's agent again on the feedback, with an optional note.
-  sendBack(projectId: number, id: number, input: { message: string }): Promise<{ task: MergeRequestTask }> {
+  // Starts the task's agent on the feedback for the current commit, with
+  // your note and the pull request's comments you picked, by id.
+  sendBack(
+    projectId: number,
+    id: number,
+    input: { message: string; pullRequestComments?: number[] },
+  ): Promise<{ task: MergeRequestTask }> {
     return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/send-back`, input)
   },
 }

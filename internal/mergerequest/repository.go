@@ -83,8 +83,20 @@ type Repository interface {
 	// RecordPullRequestRead saves what devpad read of a pull request from
 	// its forge: its state, draft, forge head, merge, review, checks,
 	// unmerged commits and what needs the user, with when it read it and no
-	// problem.
-	RecordPullRequestRead(ctx context.Context, pr *PullRequest) error
+	// problem; and, where discussion isn't nil, its reviews and comments as
+	// the forge has them, in the same transaction. Each comment is written
+	// again as the forge has it, keeping when devpad first read it, when
+	// the user sent it, and its author a maintainer once read as one; one
+	// the forge no longer has goes once devpad has read all of the
+	// discussion.
+	RecordPullRequestRead(ctx context.Context, pr *PullRequest, discussion *PullRequestDiscussion) error
+	// ListPullRequestComments lists the reviews and comments of a merge
+	// request's pull request, oldest first, each with the review and
+	// thread it belongs to by devpad's ids.
+	ListPullRequestComments(ctx context.Context, mergeRequestID int64) ([]*PullRequestComment, error)
+	// MarkPullRequestCommentsSent records that the user sent comments of
+	// a merge request's pull request to its task's agent at a time.
+	MarkPullRequestCommentsSent(ctx context.Context, mergeRequestID int64, ids []int64, at time.Time) error
 	// SetPullRequestHead records that a merge request's pull request's
 	// branch is at head on the forge, as devpad just pushed it or brought
 	// it in.
@@ -263,19 +275,22 @@ func (r *repository) ListPushes(ctx context.Context, mergeRequestID int64) ([]*P
 
 const pullRequestColumns = `merge_request_id, host, repo, number, url, head_repo, head_branch, head_sha, base_branch, draft, opened_at,
 	state, forge_head_sha, merge_sha, merger, ended_at, review, checks, checks_total, checks_failed, checks_pending, checks_url,
-	checked_at, follow_problem, unmerged_commits, needs_you`
+	checked_at, follow_problem, unmerged_commits, needs_you, discussion_read_at`
 
 func scanPullRequest(row rowScanner) (*PullRequest, error) {
 	var pr PullRequest
-	var endedAt, checkedAt sql.NullTime
+	var endedAt, checkedAt, discussionReadAt sql.NullTime
 	err := row.Scan(&pr.MergeRequestID, &pr.Host, &pr.Repo, &pr.Number, &pr.URL, &pr.HeadRepo, &pr.HeadBranch, &pr.HeadSHA, &pr.BaseBranch, &pr.Draft, &pr.OpenedAt,
 		&pr.State, &pr.ForgeHeadSHA, &pr.MergeSHA, &pr.Merger, &endedAt, &pr.Review, &pr.Checks.State, &pr.Checks.Total, &pr.Checks.Failed, &pr.Checks.Pending, &pr.Checks.URL,
-		&checkedAt, &pr.FollowProblem, &pr.UnmergedCommits, &pr.NeedsYou)
+		&checkedAt, &pr.FollowProblem, &pr.UnmergedCommits, &pr.NeedsYou, &discussionReadAt)
 	if endedAt.Valid {
 		pr.EndedAt = &endedAt.Time
 	}
 	if checkedAt.Valid {
 		pr.CheckedAt = &checkedAt.Time
+	}
+	if discussionReadAt.Valid {
+		pr.DiscussionReadAt = &discussionReadAt.Time
 	}
 	return &pr, err
 }
@@ -318,19 +333,148 @@ func (r *repository) ListFollowedPullRequests(ctx context.Context) ([]*FollowedP
 	})
 }
 
-func (r *repository) RecordPullRequestRead(ctx context.Context, pr *PullRequest) error {
-	if _, err := r.db.ExecContext(ctx,
+func (r *repository) RecordPullRequestRead(ctx context.Context, pr *PullRequest, discussion *PullRequestDiscussion) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback()
+	discussionReadAt := pr.DiscussionReadAt
+	if discussion != nil {
+		discussionReadAt = pr.CheckedAt
+	}
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE merge_request_pull_requests SET state = ?, draft = ?, forge_head_sha = ?, merge_sha = ?, merger = ?, ended_at = ?,
 		 review = ?, checks = ?, checks_total = ?, checks_failed = ?, checks_pending = ?, checks_url = ?,
-		 checked_at = ?, follow_problem = '', unmerged_commits = ?, needs_you = ?
+		 checked_at = ?, follow_problem = '', unmerged_commits = ?, needs_you = ?, discussion_read_at = ?
 		 WHERE merge_request_id = ?`,
 		pr.State, pr.Draft, pr.ForgeHeadSHA, pr.MergeSHA, pr.Merger, pr.EndedAt,
 		pr.Review, pr.Checks.State, pr.Checks.Total, pr.Checks.Failed, pr.Checks.Pending, pr.Checks.URL,
-		pr.CheckedAt, pr.UnmergedCommits, pr.NeedsYou, pr.MergeRequestID,
+		pr.CheckedAt, pr.UnmergedCommits, pr.NeedsYou, discussionReadAt, pr.MergeRequestID,
 	); err != nil {
 		return fmt.Errorf("recording what devpad read of the pull request: %w", err)
 	}
-	pr.FollowProblem = ""
+	if discussion != nil {
+		if err := writeDiscussion(ctx, tx, pr.MergeRequestID, discussion); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing what devpad read of the pull request: %w", err)
+	}
+	pr.FollowProblem, pr.DiscussionReadAt = "", discussionReadAt
+	return nil
+}
+
+// writeDiscussion writes a pull request's reviews and comments as the forge
+// has them, only those that changed since devpad kept them, and drops those
+// it no longer has where devpad read all of it.
+func writeDiscussion(ctx context.Context, tx *sql.Tx, mrID int64, d *PullRequestDiscussion) error {
+	read := make(map[string]bool, len(d.Comments))
+	for i := range d.Comments {
+		c := &d.Comments[i]
+		read[c.key()] = true
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO merge_request_pull_request_comments (merge_request_id, forge_id, kind, review_state, review_forge_id, reply_to_forge_id,
+			 author, maintainer, own, bot, body, body_cut, path, line, old_side, outdated, resolved, commit_sha, url, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (merge_request_id, kind, forge_id) DO UPDATE SET review_state = excluded.review_state,
+			 review_forge_id = excluded.review_forge_id, reply_to_forge_id = excluded.reply_to_forge_id, author = excluded.author,
+			 maintainer = MAX(maintainer, excluded.maintainer), own = excluded.own, bot = excluded.bot, body = excluded.body, body_cut = excluded.body_cut,
+			 path = excluded.path, line = excluded.line, old_side = excluded.old_side, outdated = excluded.outdated,
+			 resolved = excluded.resolved, commit_sha = excluded.commit_sha, url = excluded.url,
+			 created_at = excluded.created_at, updated_at = excluded.updated_at
+			 WHERE review_state IS NOT excluded.review_state OR review_forge_id IS NOT excluded.review_forge_id
+			 OR reply_to_forge_id IS NOT excluded.reply_to_forge_id OR author IS NOT excluded.author
+			 OR excluded.maintainer > maintainer OR own IS NOT excluded.own OR bot IS NOT excluded.bot
+			 OR body IS NOT excluded.body OR body_cut IS NOT excluded.body_cut OR path IS NOT excluded.path
+			 OR line IS NOT excluded.line OR old_side IS NOT excluded.old_side OR outdated IS NOT excluded.outdated
+			 OR resolved IS NOT excluded.resolved OR commit_sha IS NOT excluded.commit_sha OR url IS NOT excluded.url
+			 OR created_at IS NOT excluded.created_at OR updated_at IS NOT excluded.updated_at`,
+			mrID, c.ForgeID, c.Kind, c.ReviewState, c.ReviewForgeID, c.ReplyToForgeID,
+			c.Author, c.Maintainer, c.Own, c.Bot, c.Body, c.BodyCut, c.Path, c.Line, c.OldSide, c.Outdated, c.Resolved, c.CommitSHA, c.URL,
+			c.CreatedAt, c.UpdatedAt,
+		); err != nil {
+			return fmt.Errorf("recording the pull request's comment %s: %w", c.key(), err)
+		}
+	}
+	if !d.Complete {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, forge_id FROM merge_request_pull_request_comments WHERE merge_request_id = ?`, mrID)
+	if err != nil {
+		return fmt.Errorf("listing the pull request's comments: %w", err)
+	}
+	var gone []int64
+	for rows.Next() {
+		var id int64
+		var kind, forgeID string
+		if err := rows.Scan(&id, &kind, &forgeID); err != nil {
+			rows.Close()
+			return fmt.Errorf("scanning the pull request's comments: %w", err)
+		}
+		if !read[kind+" "+forgeID] {
+			gone = append(gone, id)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("listing the pull request's comments: %w", err)
+	}
+	for _, id := range gone {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM merge_request_pull_request_comments WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("dropping a comment the forge no longer has: %w", err)
+		}
+	}
+	return nil
+}
+
+const pullRequestCommentColumns = `id, merge_request_id, forge_id, kind, review_state, review_forge_id, reply_to_forge_id, author, maintainer, own, bot,
+	body, body_cut, path, line, old_side, outdated, resolved, commit_sha, url, created_at, updated_at, read_at, sent_at`
+
+func (r *repository) ListPullRequestComments(ctx context.Context, mergeRequestID int64) ([]*PullRequestComment, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT `+pullRequestCommentColumns+` FROM merge_request_pull_request_comments WHERE merge_request_id = ? ORDER BY created_at, id`, mergeRequestID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the pull request's comments: %w", err)
+	}
+	comments, err := collect(rows, func(row rowScanner) (*PullRequestComment, error) {
+		var c PullRequestComment
+		var sentAt sql.NullTime
+		err := row.Scan(&c.ID, &c.MergeRequestID, &c.ForgeID, &c.Kind, &c.ReviewState, &c.ReviewForgeID, &c.ReplyToForgeID,
+			&c.Author, &c.Maintainer, &c.Own, &c.Bot, &c.Body, &c.BodyCut, &c.Path, &c.Line, &c.OldSide, &c.Outdated, &c.Resolved,
+			&c.CommitSHA, &c.URL, &c.CreatedAt, &c.UpdatedAt, &c.ReadAt, &sentAt)
+		if sentAt.Valid {
+			c.SentAt = &sentAt.Time
+		}
+		return &c, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	// A line comment's review, and a reply's thread, by devpad's ids: a
+	// reply is of its thread's kind.
+	byKey := make(map[string]int64, len(comments))
+	for _, c := range comments {
+		byKey[c.key()] = c.ID
+	}
+	for _, c := range comments {
+		if c.ReviewForgeID != "" {
+			c.ReviewID = byKey[string(PullRequestCommentReview)+" "+c.ReviewForgeID]
+		}
+		if c.ReplyToForgeID != "" {
+			c.ReplyTo = byKey[string(c.Kind)+" "+c.ReplyToForgeID]
+		}
+	}
+	return comments, nil
+}
+
+func (r *repository) MarkPullRequestCommentsSent(ctx context.Context, mergeRequestID int64, ids []int64, at time.Time) error {
+	for _, id := range ids {
+		if _, err := r.db.ExecContext(ctx,
+			`UPDATE merge_request_pull_request_comments SET sent_at = ? WHERE id = ? AND merge_request_id = ?`, at, id, mergeRequestID); err != nil {
+			return fmt.Errorf("recording the pull request's comments sent: %w", err)
+		}
+	}
 	return nil
 }
 
