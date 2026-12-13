@@ -2065,7 +2065,9 @@ func (s *service) merge(ctx context.Context, userID, projectID, mrID int64, opts
 }
 
 // mergeLocked is merge with the merge request's lock, which the caller
-// holds.
+// holds. Every merge path comes here, and asks first whether the project
+// merges locally at all: in a contribution project, where it doesn't, a
+// merge request ends in a pull request instead.
 func (s *service) mergeLocked(ctx context.Context, userID, projectID, mrID int64, opts mergeOptions) (*MergeResult, error) {
 	in := opts.in
 	mr, err := s.getOpen(ctx, userID, projectID, mrID)
@@ -2074,6 +2076,13 @@ func (s *service) mergeLocked(ctx context.Context, userID, projectID, mrID int64
 	}
 	if mr.HeadSHA == "" {
 		return nil, fmt.Errorf("%w: nothing has been published to merge", ErrInvalidState)
+	}
+	p, err := s.projects.Get(ctx, userID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if !p.MergesLocally() {
+		return nil, fmt.Errorf("%w, so nothing merges into %s in devpad: open a pull request on the upstream instead", project.ErrNoLocalMerges, mr.TargetBranch)
 	}
 	if opts.admit == nil {
 		return nil, errors.New("a merge must ask the pipeline gate first")

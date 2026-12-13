@@ -518,7 +518,7 @@ func handleServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "access denied")
 	case errors.Is(err, ErrInvalidInput), errors.Is(err, project.ErrInvalidInput), errors.Is(err, task.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrPullRequestRefused):
+	case errors.Is(err, ErrPullRequestRefused), errors.Is(err, project.ErrNoLocalMerges):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrPullRequestUnrecorded):
 		// Devpad's failure, which the service logged, but the pull request

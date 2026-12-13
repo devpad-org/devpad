@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { forgesApi, reachProblem, type ProjectIssue } from '@/api/forges'
-import { taskApi, type Task } from '@/api/tasks'
+import { taskApi, upstreamSyncRefusal, type Task, type UpstreamSyncRefusal } from '@/api/tasks'
 import type { MergeRequest } from '@/api/mergeRequests'
 import DocLink from '@/components/DocLink.vue'
 import MarkdownMessage from '@/components/ide/MarkdownMessage.vue'
@@ -13,6 +13,7 @@ import { branchActionError } from './branchErrors'
 import AgentModelPicker from './AgentModelPicker.vue'
 import BudgetReached, { type SpentBudget } from './BudgetReached.vue'
 import MrIcon, { type MrIconName } from './MrIcon.vue'
+import StartSyncRefusal from './StartSyncRefusal.vue'
 import StatusBadge from './StatusBadge.vue'
 import TaskComments from './TaskComments.vue'
 import TaskLinks from './TaskLinks.vue'
@@ -58,6 +59,9 @@ const busy = ref(false)
 const confirmingDelete = ref(false)
 const composerOpen = ref(true)
 const error = ref('')
+// Why the last start was refused, when the sync from the upstream it waits
+// for failed, for the user to retry or start without it.
+const syncRefusal = ref<UpstreamSyncRefusal | null>(null)
 const titleInput = ref<HTMLInputElement | null>(null)
 
 const projectStore = useActiveProjectStore()
@@ -264,6 +268,7 @@ watch(
     editing.value = false
     confirmingDelete.value = false
     error.value = ''
+    syncRefusal.value = null
     message.value = ''
     title.value = t?.title ?? ''
     body.value = t?.body ?? ''
@@ -286,10 +291,12 @@ watch(
 async function run(action: () => Promise<void>) {
   busy.value = true
   error.value = ''
+  syncRefusal.value = null
   try {
     await action()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Request failed'
+    syncRefusal.value = upstreamSyncRefusal(e)
+    if (!syncRefusal.value) error.value = e instanceof Error ? e.message : 'Request failed'
   } finally {
     busy.value = false
   }
@@ -344,7 +351,7 @@ function raiseBudget(raised: Record<string, number>) {
   })
 }
 
-function start() {
+function start(withoutSync = false) {
   if (!props.task || busy.value || !model.value || overBudget.value) return
   const id = props.task.id
   void run(async () => {
@@ -352,6 +359,7 @@ function start() {
       message: message.value.trim() || undefined,
       model: model.value || undefined,
       effort: effort.value || undefined,
+      withoutSync: withoutSync || undefined,
     })
     message.value = ''
     emit('changed', res.task)
@@ -587,11 +595,11 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                     ? `${composer.label} (optional). Replaces the feedback above.`
                     : `${composer.label} (optional)`"
                   @keydown.meta.enter.prevent="start"
-                  @keydown.ctrl.enter.prevent="start"
+                  @keydown.ctrl.enter.prevent="start()"
                 />
                 <div class="composer-footer">
                   <AgentModelPicker v-model:model="model" v-model:effort="effort" :agent-id="task.agentId || undefined" />
-                  <button class="btn btn-primary" :disabled="busy || !model || overBudget" @click="start">
+                  <button class="btn btn-primary" :disabled="busy || !model || overBudget" @click="start()">
                     <span v-if="busy" class="spinner spinner-sm spinner-on-accent" />
                     <MrIcon v-else :name="composer.icon" :size="13" />
                     {{ composer.action }}
@@ -604,6 +612,14 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
               <MrIcon name="alert" :size="14" />
               {{ error }}
             </p>
+            <StartSyncRefusal
+              v-if="syncRefusal"
+              :refusal="syncRefusal"
+              :base="task.baseBranch || projectStore.project?.defaultBranch || 'the default branch'"
+              :busy="busy"
+              @retry="start()"
+              @start-anyway="start(true)"
+            />
 
             <TaskComments v-show="!editing" :task="task" :project-id="projectId" />
           </div>

@@ -143,9 +143,11 @@ If the branch conflicts with its target, the card lists the conflicting files; o
 
 In a project with an upstream on GitHub or GitLab, **Open pull request** at the top of an open merge request proposes the change to the upstream instead: devpad pushes the branch to your fork, or to the upstream, and opens a pull request there. See [Pull requests](/docs/forges#pull-requests).
 
+In a [contribution project](/docs/forges#contribution-projects), whose changes land through pull requests, nothing merges in devpad: the merge card's main action is **Open pull request** in place of **Merge**, and the merge request merges when the upstream's maintainers merge its pull request.
+
 ## Automatic merges {#automatic-merges}
 
-Under **Merge automatically** in the **Branches** dialog, tick the protected branches whose task merge requests should merge without you. None are ticked until you tick them, and a branch that stops being protected drops off the list. When a review agent approves a task's merge request into one of them, devpad merges it at once, with a merge commit, and marks the task **Merged**. It never pushes upstream: that stays with you.
+Under **Merge automatically** in the **Branches** dialog, tick the protected branches whose task merge requests should merge without you. None are ticked until you tick them, and a branch that stops being protected drops off the list. A [contribution project](/docs/forges#contribution-projects) merges nothing automatically: turning on **Changes land through pull requests** unticks every branch, and none can be ticked while it's on. When a review agent approves a task's merge request into one of them, devpad merges it at once, with a merge commit, and marks the task **Merged**. It never pushes upstream: that stays with you.
 
 If you want to look at merge requests before they merge, don't tick their branch. Never tick a release branch such as `main`. Unless a [pipeline guards the branch](/docs/pipelines#merge-gate), the review agent's approval is the only thing standing between a change and the branch, and a change can carry text that tries to talk its reviewer into approving it; the Branches dialog warns about each branch merged into automatically that no pipeline guards. The review agent is told that approving merges the change, so it approves only what it could check. Even with a pipeline, its judgment still counts: a pipeline can't tell a weakened test from a sound one.
 

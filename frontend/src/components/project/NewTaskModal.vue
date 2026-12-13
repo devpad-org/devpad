@@ -2,12 +2,13 @@
 import DocLink from '@/components/DocLink.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { ProjectIssue } from '@/api/forges'
-import { taskApi, type Task } from '@/api/tasks'
+import { taskApi, upstreamSyncRefusal, type Task, type UpstreamSyncRefusal } from '@/api/tasks'
 import MarkdownMessage from '@/components/ide/MarkdownMessage.vue'
 import SelectMenu, { type SelectMenuOption } from '@/components/SelectMenu.vue'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import AgentModelPicker from './AgentModelPicker.vue'
 import MrIcon from './MrIcon.vue'
+import StartSyncRefusal from './StartSyncRefusal.vue'
 import { TASK_STATUS, canWaitFrom } from './taskStatus'
 
 // Creates a task, either left to do or handed to an agent at once, from
@@ -42,6 +43,9 @@ type LinkKey = 'blockedBy' | 'related'
 const links = reactive<Record<LinkKey, number[]>>({ blockedBy: [], related: [] })
 const busy = ref<'' | 'save' | 'start'>('')
 const error = ref('')
+// Why the last start was refused, when the sync from the upstream it waits
+// for failed, for the user to retry or start without it.
+const syncRefusal = ref<UpstreamSyncRefusal | null>(null)
 const titleInput = ref<HTMLInputElement | null>(null)
 
 const issue = computed(() => props.fromIssue?.issue ?? null)
@@ -89,6 +93,7 @@ watch(
     }
     openDraft()
     error.value = ''
+    syncRefusal.value = null
     if (!base.value) base.value = defaultBranch.value
     void nextTick(() => titleInput.value?.focus())
     try {
@@ -140,8 +145,9 @@ function parsedBudget(): number | undefined | null {
   return Number.isFinite(usd) && usd >= 0 ? usd : null
 }
 
-async function submit(start: boolean) {
+async function submit(start: boolean, withoutSync = false) {
   if (busy.value) return
+  syncRefusal.value = null
   if (!title.value.trim()) {
     error.value = 'A task needs a title'
     titleInput.value?.focus()
@@ -170,6 +176,7 @@ async function submit(start: boolean) {
       model: model.value || undefined,
       effort: effort.value || undefined,
       issueNumber: issue.value?.number,
+      withoutSync: withoutSync || undefined,
     })
     drafts.delete(draftKey)
     title.value = ''
@@ -180,7 +187,8 @@ async function submit(start: boolean) {
     descriptionTab.value = 'write'
     emit('created', res.task)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to create the task'
+    syncRefusal.value = start ? upstreamSyncRefusal(e) : null
+    if (!syncRefusal.value) error.value = e instanceof Error ? e.message : 'Failed to create the task'
   } finally {
     busy.value = ''
   }
@@ -280,6 +288,14 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
               <MrIcon name="alert" :size="14" />
               {{ error }}
             </p>
+            <StartSyncRefusal
+              v-if="syncRefusal"
+              :refusal="syncRefusal"
+              :base="base || defaultBranch"
+              :busy="!!busy"
+              @retry="submit(true)"
+              @start-anyway="submit(true, true)"
+            />
           </div>
 
           <aside class="side-col">

@@ -31,6 +31,12 @@ const {
   openPullRequest,
 } = useMergeRequest()
 
+const props = defineProps<{
+  // The button is the main action where it stands, as on the merge card of
+  // a contribution project.
+  primary?: boolean
+}>()
+
 const box = ref<HTMLElement | null>(null)
 const titleInput = ref<HTMLInputElement | null>(null)
 
@@ -70,8 +76,13 @@ onUnmounted(() => {
 
 <template>
   <div ref="box" class="pr-anchor">
-    <button class="btn btn-secondary btn-sm" :aria-expanded="pullRequestOpen" @click="pullRequestOpen = !pullRequestOpen">
-      <MrIcon name="external" :size="13" />
+    <button
+      class="btn"
+      :class="props.primary ? 'btn-primary' : 'btn-secondary btn-sm'"
+      :aria-expanded="pullRequestOpen"
+      @click="pullRequestOpen = !pullRequestOpen"
+    >
+      <MrIcon name="external" :size="props.primary ? 14 : 13" />
       Open pull request
     </button>
     <Transition name="pop">

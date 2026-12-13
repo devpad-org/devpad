@@ -178,6 +178,9 @@ type CreateInput struct {
 	// from, which devpad reads from the forge to link the task to it; zero
 	// for none.
 	IssueNumber int64
+	// WithoutSync starts the task, when Start is set, without syncing from
+	// the upstream first, as StartInput.WithoutSync does.
+	WithoutSync bool
 }
 
 // HandoffInput hands a conversation from the project workspace off to a new
@@ -189,6 +192,9 @@ type HandoffInput struct {
 	Instructions string
 	BaseBranch   string
 	AgentSettings
+	// WithoutSync starts the task without syncing from the upstream first,
+	// as StartInput.WithoutSync does.
+	WithoutSync bool
 }
 
 // UpdateInput holds the editable task fields.
@@ -204,6 +210,10 @@ type UpdateInput struct {
 type StartInput struct {
 	AgentSettings
 	Message string
+	// WithoutSync starts the task from its base as last synced, without
+	// syncing from the upstream first, as the user may choose when that
+	// sync fails (project.UpstreamSyncError).
+	WithoutSync bool
 	// PipelineSummary is devpad's summary of the pipeline failure Message
 	// quotes, when it quotes one (Task.PendingPipeline). Only devpad sets
 	// it, never a request.

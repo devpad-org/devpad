@@ -69,3 +69,43 @@ func TestParseRemoteRefusesWhatIsNoForgeRepo(t *testing.T) {
 		})
 	}
 }
+
+func TestOnKnownHost(t *testing.T) {
+	for url, want := range map[string]bool{
+		"git@github.com:acme/widget.git":     true,
+		"https://gitlab.com/group/sub/thing": true,
+		"ssh://git@ssh.github.com:443/a/b":   true,
+		"git@git.example.com:acme/widget":    false,
+		"/srv/git/widget.git":                false,
+		"":                                   false,
+	} {
+		if got := OnKnownHost(url); got != want {
+			t.Errorf("%q: got %v", url, got)
+		}
+	}
+}
+
+// WithPath writes another repository's URL the way the one it's given is
+// written, so git reaches both alike.
+func TestWithPath(t *testing.T) {
+	for _, c := range []struct{ url, path, want string }{
+		{"git@github.com:me/widget.git", "acme/widget", "git@github.com:acme/widget.git"},
+		{"https://github.com/me/widget", "acme/widget", "https://github.com/acme/widget"},
+		{"ssh://git@ssh.github.com:443/me/widget.git", "acme/widget", "ssh://git@ssh.github.com:443/acme/widget.git"},
+		{"https://gitlab.com/me/widget.git/", "group/sub/widget", "https://gitlab.com/group/sub/widget.git"},
+	} {
+		got, err := WithPath(c.url, c.path)
+		if err != nil || got != c.want {
+			t.Errorf("%q with %q: got %q, %v", c.url, c.path, got, err)
+		}
+	}
+	for _, c := range []struct{ url, path string }{
+		{"/srv/git/widget.git", "acme/widget"},
+		{"git@github.com:me/widget.git", "widget"},
+		{"git@github.com:me/widget.git", "acme/../widget"},
+	} {
+		if got, err := WithPath(c.url, c.path); err == nil {
+			t.Errorf("%q with %q: got %q", c.url, c.path, got)
+		}
+	}
+}

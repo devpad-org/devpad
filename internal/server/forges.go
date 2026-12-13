@@ -40,6 +40,25 @@ func (p forgeProjects) SetFork(ctx context.Context, userID, projectID int64, ups
 	return err
 }
 
+func (p forgeProjects) MoveUpstream(ctx context.Context, userID, projectID int64, from, upstreamURL, fork string) error {
+	_, err := p.projects.MoveUpstream(ctx, userID, projectID, from, upstreamURL, fork)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, project.ErrNotFound), errors.Is(err, project.ErrForbidden):
+		return forge.ErrProjectNotFound
+	case errors.Is(err, project.ErrUpstreamChanged):
+		return forge.ErrUpstreamChanged
+	case errors.Is(err, project.ErrBusy):
+		return fmt.Errorf("%w: %s", forge.ErrProjectBusy, strings.TrimPrefix(err.Error(), project.ErrBusy.Error()+": "))
+	case errors.Is(err, project.ErrNotReady):
+		return fmt.Errorf("%w: %v", forge.ErrProjectBusy, err)
+	case errors.Is(err, project.ErrInvalidInput):
+		return &forge.ForkError{Message: strings.TrimPrefix(err.Error(), project.ErrInvalidInput.Error()+": ")}
+	}
+	return err
+}
+
 // forgeTasks lets the forge service read the issue a task was made from.
 // The task service is made after the forge service, which it uses, so it
 // is set once it exists.

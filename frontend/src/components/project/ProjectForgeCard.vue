@@ -2,6 +2,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { forgesApi, type ForgeAccess, type ProjectForge } from '@/api/forges'
+import { projectApi } from '@/api/projects'
+import ConfirmModal from '@/components/ConfirmModal.vue'
 import DocLink from '@/components/DocLink.vue'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useToastStore } from '@/stores/toasts'
@@ -10,11 +12,13 @@ import type { CardStatus } from './card'
 
 // The project's upstream as its forge has it: the repository, whether it is
 // a fork and of what, and what your account may do there, with your fork of
-// it, which pull requests push their branches to. Devpad's server reads it
-// with your token for the forge, from Settings > Forges.
+// it, which pull requests push their branches to, and whether changes land
+// on it through pull requests. Devpad's server reads it with your token for
+// the forge, from Settings > Forges.
 const store = useActiveProjectStore()
 const toasts = useToastStore()
 const TOAST_KEY = 'project-fork'
+const LANDS_TOAST_KEY = 'project-contribution'
 
 const forge = ref<ProjectForge | null>(null)
 const loading = ref(false)
@@ -68,6 +72,70 @@ const canPushUpstream = computed(() => {
   const access = forge.value?.repo?.access
   return access === 'write' || access === 'admin'
 })
+
+// The upstream as the card names it: as its forge does once read, else as
+// its URL has it.
+const upstreamPath = computed(() => forge.value?.repo?.path || forge.value?.path || 'the upstream')
+
+// Changes land through pull requests: the project's setting, which the card
+// offers once it has read the upstream from its forge, and always while it
+// is on, so it can be turned off. It's suggested where you can't push to
+// the upstream, whose branches then get your changes only as pull requests.
+const landsOn = computed(() => !!store.project?.landsThroughPullRequests)
+const landsBusy = ref(false)
+const showLands = computed(() => landsOn.value || forge.value?.status === 'ok')
+const suggestLands = computed(() => !landsOn.value && forge.value?.status === 'ok' && !canPushUpstream.value)
+
+async function setLands(e: Event) {
+  const input = e.target as HTMLInputElement
+  const id = store.projectId
+  if (id === null || landsBusy.value) {
+    input.checked = landsOn.value
+    return
+  }
+  const on = input.checked
+  // Turning it on stops merging into these automatically.
+  const dropped = on ? [...(store.project?.autoMergeBranches ?? [])] : []
+  landsBusy.value = true
+  try {
+    const res = await projectApi.setLandsThroughPullRequests(id, on)
+    store.setProject(res.project)
+    let text = on ? 'Merge requests now end in pull requests, and nothing merges in devpad' : 'Merge requests merge in devpad again'
+    if (dropped.length) text += `; ${dropped.join(', ')} no longer ${dropped.length === 1 ? 'merges' : 'merge'} automatically`
+    toasts.show({ tone: 'success', text, key: LANDS_TOAST_KEY })
+  } catch (err) {
+    input.checked = landsOn.value
+    toasts.show({ tone: 'error', text: err instanceof Error && err.message ? err.message : 'Failed to change the setting', key: LANDS_TOAST_KEY })
+  } finally {
+    landsBusy.value = false
+  }
+}
+
+// The upstream is a fork you can push to, of a repository you can see: the
+// project can contribute to that repository instead, through this fork.
+const parentOfFork = computed(() => {
+  const repo = forge.value?.status === 'ok' ? forge.value.repo : undefined
+  return repo?.fork && repo.parent && canPushUpstream.value ? repo.parent : ''
+})
+const askUseParent = ref(false)
+const parentBusy = ref(false)
+
+async function useParent() {
+  const id = store.projectId
+  const parent = parentOfFork.value
+  if (id === null || parentBusy.value || !parent) return
+  parentBusy.value = true
+  try {
+    const res = await forgesApi.useParent(id)
+    settle(res.forge)
+    toasts.show({ tone: 'success', text: `The project now contributes to ${parent} through your fork ${res.forge.fork?.path ?? ''}, and is syncing from it`, key: TOAST_KEY })
+  } catch (e) {
+    toasts.show({ tone: 'error', text: e instanceof Error && e.message ? e.message : `Failed to contribute to ${parent}`, key: TOAST_KEY })
+  } finally {
+    parentBusy.value = false
+    askUseParent.value = false
+  }
+}
 
 // The fork being entered, while the form is open, and why saving it failed.
 const forkEditing = ref(false)
@@ -210,6 +278,13 @@ onMounted(() => void load())
         <template v-else>a repository your token can't see</template>.
       </p>
       <p v-else class="card-lead">Not a fork.</p>
+      <div v-if="parentOfFork" class="forge-parent">
+        <p class="card-lead">
+          You can push to this fork. To contribute to {{ parentOfFork }}, make it the upstream, with this fork as the project's fork.
+          <DocLink topic="contributeFromFork" label="Contributing from your fork" />
+        </p>
+        <button class="btn btn-secondary btn-sm" :disabled="parentBusy" @click="askUseParent = true">Contribute to {{ parentOfFork }}</button>
+      </div>
       <p class="card-lead">
         {{ ACCESS[forge.repo.access].text }}
         <template v-if="forge.repo.defaultBranch">
@@ -294,6 +369,34 @@ onMounted(() => void load())
       </p>
     </template>
 
+    <div v-if="showLands" class="forge-section">
+      <div class="fork-head">
+        <span class="card-label">Changes land through pull requests</span>
+        <DocLink topic="contributionProjects" label="Contribution projects" />
+        <span v-if="suggestLands" class="forge-tag">Suggested</span>
+        <label class="switch">
+          <input
+            type="checkbox"
+            role="switch"
+            aria-label="Changes land through pull requests"
+            :checked="landsOn"
+            :disabled="landsBusy"
+            @change="setLands"
+          />
+          <span class="switch-track" aria-hidden="true" />
+        </label>
+      </div>
+      <p v-if="landsOn" class="card-lead">
+        Nothing merges into the protected branches in devpad: each merge request ends in a pull request on {{ upstreamPath }}, which its maintainers
+        merge. The protected branches move only when devpad syncs them from it, as it does before a task starts.
+      </p>
+      <p v-else-if="suggestLands" class="card-lead">
+        You can't push to {{ upstreamPath }}, so your changes reach it only as pull requests. Turn this on so that merge requests end in them,
+        rather than merging into branches {{ upstreamPath }} never gets.
+      </p>
+      <p v-else class="card-note">Off: merge requests merge into the protected branches in devpad, which you push upstream.</p>
+    </div>
+
     <p v-if="error" class="notice notice-error card-message">{{ error }}</p>
 
     <template #actions>
@@ -301,6 +404,16 @@ onMounted(() => void load())
       <button class="btn btn-secondary btn-sm" :disabled="loading" @click="load">{{ loading ? 'Reading…' : 'Refresh' }}</button>
     </template>
   </ProjectCard>
+
+  <ConfirmModal
+    :show="askUseParent"
+    :title="`Contribute to ${parentOfFork}`"
+    :message="`Make ${parentOfFork} the project's upstream, and ${upstreamPath}, your fork, the project's fork, which pull requests push their branches to? Devpad forgets what it synced from ${upstreamPath} and syncs from ${parentOfFork}. The protected branches stay where they are until a sync fast-forwards them; one with commits ${parentOfFork} lacks shows as diverged.`"
+    confirm-label="Contribute"
+    :loading="parentBusy"
+    @confirm="useParent"
+    @cancel="askUseParent = false"
+  />
 </template>
 
 <style scoped src="./shared.css"></style>
@@ -328,13 +441,83 @@ onMounted(() => void load())
   font-weight: 500;
 }
 
-.forge-fork {
+.forge-fork,
+.forge-section {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   margin-top: var(--space-2);
   padding-top: var(--space-3);
   border-top: 0.5px solid var(--border-hairline);
+}
+
+.forge-parent {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+/* The setting's switch, at the end of its heading. */
+.switch {
+  position: relative;
+  display: inline-flex;
+  margin-left: auto;
+  cursor: pointer;
+}
+
+.switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.switch-track {
+  position: relative;
+  flex-shrink: 0;
+  width: 34px;
+  height: 20px;
+  background: var(--bg-raised);
+  border: 0.5px solid var(--border-subtle);
+  border-radius: 10px;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.switch-track::after {
+  content: '';
+  position: absolute;
+  top: 2.5px;
+  left: 2.5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  transition:
+    transform var(--transition-fast),
+    background var(--transition-fast);
+}
+
+.switch input:checked + .switch-track {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+}
+
+.switch input:checked + .switch-track::after {
+  transform: translateX(14px);
+  background: var(--success);
+}
+
+.switch input:focus-visible + .switch-track {
+  box-shadow:
+    0 0 0 3px var(--accent-glow),
+    0 0 0 1px var(--accent-border);
+}
+
+.switch input:disabled + .switch-track {
+  opacity: 0.6;
 }
 
 .fork-head {

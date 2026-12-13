@@ -776,6 +776,10 @@ func (p *Provider) createTask(ctx context.Context, req aitools.ExecutionRequest,
 		in.Model, in.Effort = model, effort
 	}
 	t, err := p.tasks.Create(ctx, req.UserID, proj.ID, in)
+	var syncErr *project.UpstreamSyncError
+	if errors.As(err, &syncErr) {
+		return toolError(req.ToolName, "%v, so devpad created no task: its agent would have started from what was synced before. Tell the user; they can try again, or create the task without starting it and start it from the task, where devpad offers to start without syncing", err)
+	}
 	if err != nil {
 		return toolError(req.ToolName, "creating the task: %v", err)
 	}
@@ -1128,7 +1132,10 @@ func (p *Provider) comment(ctx context.Context, req aitools.ExecutionRequest, pr
 }
 
 func taskError(name string, taskID int64, err error) domain.ToolResultPart {
+	var syncErr *project.UpstreamSyncError
 	switch {
+	case errors.As(err, &syncErr):
+		return toolError(name, "%v, so the task's agent didn't start: it would have started from what was synced before. Tell the user; they can try again, or start it from the task, where devpad offers to start without syncing", err)
 	case errors.Is(err, task.ErrNotFound), errors.Is(err, project.ErrNotFound):
 		return toolError(name, "task #%d is not in this project", taskID)
 	case errors.Is(err, task.ErrInvalidState), errors.Is(err, task.ErrInvalidInput), errors.Is(err, project.ErrNotReady):

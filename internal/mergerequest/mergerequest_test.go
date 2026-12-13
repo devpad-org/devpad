@@ -3021,6 +3021,16 @@ func TestAutoMergeRefusals(t *testing.T) {
 		{name: "the target is no longer protected", before: func(_ *testing.T, e *env, _ *MergeRequest) {
 			e.projects.project.DefaultBranch = "develop"
 		}},
+		// Turning it on drops the ticks, but a project read with them still
+		// merges nothing.
+		{name: "the project's changes land through pull requests", arrange: func(e *env) {
+			e.projects.project.LandsThroughPullRequests = true
+		}},
+		{name: "the project's changes came to land through pull requests after the approval", before: func(_ *testing.T, e *env, _ *MergeRequest) {
+			e.projects.mu.Lock()
+			e.projects.project.LandsThroughPullRequests = true
+			e.projects.mu.Unlock()
+		}},
 		{name: "the review agent's run failed after approving", end: domain.AgentRunFailed, why: "the review agent failed before it finished"},
 		{name: "the review agent was stopped after approving", end: domain.AgentRunCancelled, why: "the review agent was stopped before it finished"},
 		{name: "the target moved since the review read it", before: func(_ *testing.T, e *env, _ *MergeRequest) {
@@ -3101,6 +3111,34 @@ func TestAutoMergeRefusals(t *testing.T) {
 				t.Fatalf("expected the note to say %q, got %q", tt.why, note.AutoMergeError)
 			}
 		})
+	}
+}
+
+// In a project whose changes land through pull requests, merging a merge
+// request is refused before the pipeline gate is read or the repo asked,
+// and nothing is pushed.
+func TestNothingMergesInAContributionProject(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	mr := e.openTaskMR(t)
+	e.projects.mu.Lock()
+	e.projects.project.LandsThroughPullRequests = true
+	e.projects.mu.Unlock()
+
+	_, err := e.svc.Merge(ctx, e.owner, e.pid(), mr.ID, MergeInput{Push: true})
+	if !errors.Is(err, project.ErrNoLocalMerges) {
+		t.Fatalf("merge: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	handleServiceError(rec, err)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "open a pull request") {
+		t.Fatalf("answered %d %s", rec.Code, rec.Body)
+	}
+	if e.mergeCount() != 0 || len(e.projects.pushed) != 0 {
+		t.Fatalf("merges %+v, pushes %v", e.projects.merges, e.projects.pushed)
+	}
+	if got, _ := e.svc.repo.GetByID(ctx, mr.ID); got.Status != StatusOpen {
+		t.Fatalf("merge request %+v", got)
 	}
 }
 

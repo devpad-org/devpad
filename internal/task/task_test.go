@@ -238,6 +238,17 @@ type fakeSandboxes struct {
 	// is open it waits.
 	environment     *project.Environment
 	environmentGate chan struct{}
+	// upstreamSyncs counts the syncs a task's start asked for, each failing
+	// with syncErr when it is set.
+	upstreamSyncs int
+	syncErr       error
+}
+
+func (f *fakeSandboxes) SyncBeforeTask(context.Context, int64, int64, time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.upstreamSyncs++
+	return f.syncErr
 }
 
 func (f *fakeSandboxes) ProjectEnvironment(context.Context, int64, int64) (*project.Environment, error) {

@@ -113,8 +113,10 @@ func (s *service) decideApproval(ctx context.Context, mr *MergeRequest, reviewID
 		// Unguarded, the target was to stay where the review read it.
 		log.Printf("merge request %d: not merged automatically: %v", mr.ID, err)
 		reason = autoMergeReason(moved.cause)
-	// A merge request merged or closed meanwhile has nothing to say.
-	case errors.Is(err, errNotAutoMerged), errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidState):
+	// A merge request merged or closed meanwhile has nothing to say, and
+	// neither has one of a project that never merges locally, where none
+	// merges automatically.
+	case errors.Is(err, errNotAutoMerged), errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidState), errors.Is(err, project.ErrNoLocalMerges):
 	default:
 		log.Printf("merge request %d: not merged automatically: %v", mr.ID, err)
 		reason = autoMergeReason(err)

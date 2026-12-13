@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -160,4 +161,35 @@ func TestMergeRequestForgesStatus(t *testing.T) {
 			t.Fatalf("got %+v, %v", got, err)
 		}
 	})
+}
+
+// moveProjects fails every move of a project's upstream with err.
+type moveProjects struct {
+	project.Service
+	err error
+}
+
+func (m moveProjects) MoveUpstream(context.Context, int64, int64, string, string, string) (*project.Project, error) {
+	return nil, m.err
+}
+
+// The forge service hears why a project's upstream didn't move in its own
+// terms, which its handler answers as each deserves.
+func TestForgeProjectsMoveUpstream(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want error
+		text string
+	}{
+		{nil, nil, ""},
+		{project.ErrForbidden, forge.ErrProjectNotFound, ""},
+		{project.ErrUpstreamChanged, forge.ErrUpstreamChanged, ""},
+		{fmt.Errorf("%w: wait for the sync from the upstream to finish", project.ErrBusy), forge.ErrProjectBusy, "the project is busy: wait for the sync from the upstream to finish"},
+		{fmt.Errorf("%w: changes land through pull requests in this project", project.ErrInvalidInput), forge.ErrInvalidFork, "changes land through pull requests in this project"},
+	} {
+		err := forgeProjects{moveProjects{err: c.err}}.MoveUpstream(context.Background(), 1, 1, "a", "b", "me/widget")
+		if !errors.Is(err, c.want) || (c.want == nil && err != nil) || (c.text != "" && err.Error() != c.text) {
+			t.Errorf("%v: got %v", c.err, err)
+		}
+	}
 }

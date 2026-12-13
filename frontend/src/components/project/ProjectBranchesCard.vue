@@ -82,19 +82,35 @@ function pipelineBadge(name: string) {
 
 type BranchState = { text: string; tone: 'ok' | 'pending' | 'attention' | 'muted'; push: boolean; hint?: string }
 
+// Whether changes land through pull requests, so nothing merges into the
+// protected branches and devpad pushes none upstream: they move only by
+// syncing.
+const landsThroughPullRequests = computed(() => !!store.project?.landsThroughPullRequests)
+
 function branchState(b: UpstreamBranch): BranchState {
+  const pushes = !landsThroughPullRequests.value
   if (!b.sha) return { text: 'not in the project', tone: 'muted', push: false }
   if (!b.upstreamSha) {
     return status.value?.fetchedAt
-      ? { text: 'not on the upstream', tone: 'pending', push: true }
-      : { text: 'not synced', tone: 'muted', push: true }
+      ? { text: 'not on the upstream', tone: 'pending', push: pushes }
+      : { text: 'not synced', tone: 'muted', push: pushes }
   }
   if (b.ahead > 0 && b.behind > 0) {
     return {
       text: `diverged: ${b.ahead} here, ${b.behind} upstream`,
       tone: 'attention',
       push: false,
-      hint: `Merge origin/${b.branch} into a branch in the workspace and open a merge request into ${b.branch}.`,
+      hint: pushes
+        ? `Merge origin/${b.branch} into a branch in the workspace and open a merge request into ${b.branch}.`
+        : `It has commits merged in devpad before changes landed through pull requests, so a sync can't fast-forward it.`,
+    }
+  }
+  if (b.ahead > 0 && !pushes) {
+    return {
+      text: `${b.ahead} not on the upstream`,
+      tone: 'attention',
+      push: false,
+      hint: 'Merged in devpad before changes landed through pull requests. Devpad doesn\'t push it, so these commits reach the upstream only in a pull request.',
     }
   }
   if (b.ahead > 0) return { text: `${b.ahead} to push`, tone: 'pending', push: true }
@@ -200,7 +216,11 @@ onUnmounted(() => {
       </svg>
     </template>
 
-    <p class="card-lead">
+    <p v-if="landsThroughPullRequests" class="card-lead">
+      These are the branches merge requests target, and change only when devpad syncs them from the upstream: changes land through pull requests,
+      so nothing merges into them in devpad.
+    </p>
+    <p v-else class="card-lead">
       These change only through merge requests, and are the branches merge requests target{{ store.project?.upstreamUrl ? ' and devpad pushes upstream' : '' }}.
     </p>
 

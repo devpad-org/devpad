@@ -1,4 +1,4 @@
-import { apiClient } from './client'
+import { ApiError, apiClient } from './client'
 
 export type TaskStatus =
   | 'todo'
@@ -110,6 +110,23 @@ export interface AgentSettings {
   effort?: string
 }
 
+// A start refused because, in a project whose changes land through pull
+// requests, the sync from the upstream it waits for failed or is still
+// running: the user tries again, or starts without it (withoutSync), from
+// the protected branch as last synced.
+export interface UpstreamSyncRefusal {
+  running: boolean
+  // Why the sync failed, as devpad says it.
+  reason: string
+}
+
+// The refusal a start failed with, or null for any other failure.
+export function upstreamSyncRefusal(e: unknown): UpstreamSyncRefusal | null {
+  if (!(e instanceof ApiError) || e.status !== 409) return null
+  const body = e.body as { upstreamSync?: UpstreamSyncRefusal } | null
+  return body?.upstreamSync ?? null
+}
+
 export const taskApi = {
   list(projectId: number): Promise<{ tasks: Task[] }> {
     return apiClient.get(`/api/projects/${projectId}/tasks`)
@@ -129,6 +146,8 @@ export const taskApi = {
       // An issue of the project's upstream to link the task to; devpad
       // reads it from the forge.
       issueNumber?: number
+      // Starts it without syncing from the upstream first (UpstreamSyncRefusal).
+      withoutSync?: boolean
     } & AgentSettings,
   ): Promise<{ task: Task }> {
     return apiClient.post(`/api/projects/${projectId}/tasks`, input)
@@ -138,7 +157,7 @@ export const taskApi = {
   // starts at once on a branch made from baseBranch.
   handoff(
     projectId: number,
-    input: { conversationId: number; title: string; instructions: string; baseBranch: string } & AgentSettings,
+    input: { conversationId: number; title: string; instructions: string; baseBranch: string; withoutSync?: boolean } & AgentSettings,
   ): Promise<{ task: Task }> {
     return apiClient.post(`/api/projects/${projectId}/tasks/handoff`, input)
   },
@@ -156,7 +175,7 @@ export const taskApi = {
     return apiClient.delete(`/api/projects/${projectId}/tasks/${id}`)
   },
 
-  start(projectId: number, id: number, input: { message?: string } & AgentSettings = {}): Promise<{ task: Task }> {
+  start(projectId: number, id: number, input: { message?: string; withoutSync?: boolean } & AgentSettings = {}): Promise<{ task: Task }> {
     return apiClient.post(`/api/projects/${projectId}/tasks/${id}/start`, input)
   },
 

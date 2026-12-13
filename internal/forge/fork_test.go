@@ -310,3 +310,58 @@ func TestForkHandlers(t *testing.T) {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// A project whose upstream is the user's fork moves to the fork's parent,
+// written as the old upstream was, and keeps the old upstream as its fork;
+// devpad refuses where the old upstream couldn't be the project's fork.
+func TestUseParentAsUpstream(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, fakeProjects{
+		1: "git@github.com:me/widget.git",
+		2: "https://github.com/me/widget",
+		3: "git@github.com:acme/widget.git",
+		4: "git@github.com:them/widget.git",
+		5: "git@github.com:me/secret.git",
+	})
+	env.github.answer("GET /user", 200, map[string]string{"X-OAuth-Scopes": "public_repo"}, `{"login":"me"}`)
+	env.github.answer("GET /repos/acme/widget", 200, nil, `{"full_name":"acme/widget","default_branch":"main","fork":false,"permissions":{"pull":true}}`)
+	env.github.answer("GET /repos/me/widget", 200, nil, `{"full_name":"me/widget","fork":true,"parent":{"full_name":"acme/widget"},"permissions":{"admin":true,"push":true}}`)
+	env.github.answer("GET /repos/them/widget", 200, nil, `{"full_name":"them/widget","fork":true,"parent":{"full_name":"acme/widget"},"permissions":{"pull":true}}`)
+	env.github.answer("GET /repos/me/secret", 200, nil, `{"full_name":"me/secret","fork":true,"parent":{"full_name":"acme/secret"},"permissions":{"admin":true,"push":true}}`)
+	env.github.answer("GET /repos/acme/secret", 404, nil, `{"message":"Not Found"}`)
+	if _, err := env.svc.Connect(ctx, 1, "github.com", "ghp_x"); err != nil {
+		t.Fatal(err)
+	}
+
+	for id, want := range map[int64]string{1: "git@github.com:acme/widget.git", 2: "https://github.com/acme/widget"} {
+		got, err := env.svc.UseParentAsUpstream(ctx, 1, id)
+		if err != nil {
+			t.Fatalf("project %d: %v", id, err)
+		}
+		if env.projects.upstreams[id] != want || env.projects.forks[id] != "me/widget" {
+			t.Fatalf("project %d: upstream %q, fork %q", id, env.projects.upstreams[id], env.projects.forks[id])
+		}
+		if got.Status != RepoOK || got.Repo == nil || got.Repo.Path != "acme/widget" || got.Fork == nil || got.Fork.Path != "me/widget" || got.Fork.Problem != "" {
+			t.Fatalf("project %d: got %+v", id, got)
+		}
+	}
+
+	for id, want := range map[int64]string{
+		3: "acme/widget isn't a fork of a repository your GitHub account can see, so there's nothing for it to contribute to.",
+		4: "Devpad can't make them/widget the project's fork: your GitHub account me can't push to it.",
+		5: "Your GitHub account can't see acme/secret, the repository me/secret is a fork of.",
+	} {
+		before := env.projects.upstreams[id]
+		_, err := env.svc.UseParentAsUpstream(ctx, 1, id)
+		if !errors.Is(err, ErrInvalidFork) || err.Error() != want {
+			t.Errorf("project %d: got %v, want %q", id, err, want)
+		}
+		if env.projects.upstreams[id] != before || env.projects.forks[id] != "" {
+			t.Errorf("project %d: a refused move changed it to %q, fork %q", id, env.projects.upstreams[id], env.projects.forks[id])
+		}
+	}
+
+	if _, err := env.svc.UseParentAsUpstream(ctx, 2, 1); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("another user's project: %v", err)
+	}
+}

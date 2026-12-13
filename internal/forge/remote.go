@@ -115,15 +115,61 @@ func PushURL(upstreamURL, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	known := false
-	for _, h := range KnownHosts() {
-		known = known || h.Name == remote.Host
-	}
-	if !known {
+	if !knownHost(remote.Host) {
 		return "", ErrUnknownHost
 	}
 	if !validPath(path) {
 		return "", ErrRepoNotFound
 	}
 	return "git@" + remote.Host + ":" + path + ".git", nil
+}
+
+// OnKnownHost reports whether a git remote URL names a repository on a
+// forge host devpad works with (KnownHosts), where pull requests can open.
+func OnKnownHost(rawURL string) bool {
+	remote, err := ParseRemote(rawURL)
+	return err == nil && knownHost(remote.Host)
+}
+
+func knownHost(name string) bool {
+	for _, h := range KnownHosts() {
+		if h.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// WithPath is a git remote URL for the repository at path on the same host
+// as rawURL, written as rawURL is: the same scheme, user, host and port,
+// and a .git suffix where rawURL has one, so git reaches the one as it
+// reaches the other. It fails for a URL that names no repository on a
+// forge and for a path that names none.
+func WithPath(rawURL, path string) (string, error) {
+	remote, err := ParseRemote(rawURL)
+	if err != nil {
+		return "", err
+	}
+	if !validPath(path) {
+		return "", ErrRepoNotFound
+	}
+	raw := strings.TrimSpace(rawURL)
+	suffix := ""
+	if strings.HasSuffix(strings.TrimSuffix(raw, "/"), ".git") {
+		suffix = ".git"
+	}
+	var out string
+	if scheme, rest, ok := strings.Cut(raw, "://"); ok {
+		authority, _, _ := strings.Cut(rest, "/")
+		out = scheme + "://" + authority + "/" + path + suffix
+	} else {
+		authority, _, _ := strings.Cut(raw, ":")
+		out = authority + ":" + path + suffix
+	}
+	// What git reads from it must be the repository asked for, on the
+	// same host, however rawURL was written.
+	if moved, err := ParseRemote(out); err != nil || moved.Host != remote.Host || moved.Path != path {
+		return "", ErrNotARemote
+	}
+	return out, nil
 }

@@ -250,6 +250,9 @@ func New(h Host) (Forge, error) {
 var (
 	// ErrUnknownHost is a host devpad doesn't call.
 	ErrUnknownHost = errors.New("devpad doesn't work with this forge host")
+	// ErrProjectBusy is a project that can't change as asked just now,
+	// such as while it syncs from its upstream; its message says why.
+	ErrProjectBusy = errors.New("the project is busy")
 	// ErrNoToken is an empty token.
 	ErrNoToken = errors.New("no token")
 	// ErrNotConnected is a host the user has saved no token for.
