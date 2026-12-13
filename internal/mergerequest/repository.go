@@ -85,6 +85,10 @@ type Repository interface {
 	// unmerged commits and what needs the user, with when it read it and no
 	// problem.
 	RecordPullRequestRead(ctx context.Context, pr *PullRequest) error
+	// SetPullRequestHead records that a merge request's pull request's
+	// branch is at head on the forge, as devpad just pushed it or brought
+	// it in.
+	SetPullRequestHead(ctx context.Context, mergeRequestID int64, head string) error
 	// SetPullRequestProblem records why devpad couldn't read a merge
 	// request's pull request, keeping what it read before.
 	SetPullRequestProblem(ctx context.Context, mergeRequestID int64, problem string) error
@@ -327,6 +331,13 @@ func (r *repository) RecordPullRequestRead(ctx context.Context, pr *PullRequest)
 		return fmt.Errorf("recording what devpad read of the pull request: %w", err)
 	}
 	pr.FollowProblem = ""
+	return nil
+}
+
+func (r *repository) SetPullRequestHead(ctx context.Context, mergeRequestID int64, head string) error {
+	if _, err := r.db.ExecContext(ctx, `UPDATE merge_request_pull_requests SET head_sha = ?, forge_head_sha = ? WHERE merge_request_id = ?`, head, head, mergeRequestID); err != nil {
+		return fmt.Errorf("recording the pull request's branch: %w", err)
+	}
 	return nil
 }
 

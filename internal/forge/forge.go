@@ -233,6 +233,13 @@ type Forge interface {
 	// whether they changed. It fails with ErrPullRequestNotFound where the
 	// repository has no such pull request that the token can see.
 	PullRequestStatus(ctx context.Context, token, path string, number int64, cond *Conditional) (PullRequestStatus, error)
+	// PullRequestText reads a pull request's title and description. It
+	// fails with ErrPullRequestNotFound as PullRequestStatus does.
+	PullRequestText(ctx context.Context, token, path string, number int64) (PullRequestText, error)
+	// EditPullRequest replaces a pull request's title and description. It
+	// fails with ErrPullRequestNotFound as PullRequestStatus does, and with
+	// an *APIError where the forge refuses it.
+	EditPullRequest(ctx context.Context, token, path string, number int64, edit PullRequestEdit) error
 }
 
 // New returns the API client for a host.

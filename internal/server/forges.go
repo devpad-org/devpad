@@ -189,6 +189,37 @@ func (f mergeRequestForges) Status(ctx context.Context, userID int64, pr *merger
 	return pullRequestReading(read.PullRequest, read.ChecksURL)
 }
 
+func (f mergeRequestForges) Text(ctx context.Context, userID int64, pr *mergerequest.PullRequest) (*mergerequest.PullRequestText, error) {
+	read, err := f.forges.PullRequestText(ctx, userID, pr.Host, pr.Repo, pr.Number)
+	if err != nil {
+		return nil, err
+	}
+	if read.Status != forge.RepoOK || read.Text == nil {
+		return &mergerequest.PullRequestText{Problem: sentence(read.Problem())}, nil
+	}
+	return &mergerequest.PullRequestText{
+		Title:    read.Text.Title,
+		Body:     read.Text.Body,
+		BodyCut:  read.Text.BodyCut,
+		Draft:    read.Text.Draft,
+		TitleMax: forge.MaxPullRequestTitleRunes,
+		BodyMax:  forge.MaxPullRequestBodyRunes,
+	}, nil
+}
+
+func (f mergeRequestForges) Edit(ctx context.Context, userID int64, pr *mergerequest.PullRequest, title, body string) error {
+	reach, err := f.forges.EditPullRequest(ctx, userID, pr.Host, pr.Repo, pr.Number, forge.PullRequestEdit{Title: title, Body: body})
+	switch {
+	case errors.Is(err, forge.ErrInvalidPullRequest):
+		return fmt.Errorf("%w: %s", mergerequest.ErrInvalidInput, strings.TrimPrefix(err.Error(), forge.ErrInvalidPullRequest.Error()+": "))
+	case err != nil:
+		return err
+	case reach.Status != forge.RepoOK:
+		return fmt.Errorf("%w: %s", mergerequest.ErrPullRequestRefused, reach.Problem())
+	}
+	return nil
+}
+
 // pullRequestReading maps a pull request as the forge read it to the merge
 // request service's terms, value by value: one devpad doesn't know is an
 // error, never a guess.

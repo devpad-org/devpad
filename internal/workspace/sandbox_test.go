@@ -66,6 +66,8 @@ func (a *recordingAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("bundle:" + r.URL.Query().Get("branch")))
 	case "/api/repo/fetch-base":
 		json.NewEncoder(w).Encode(map[string]string{"branch": "devpad/" + r.URL.Query().Get("branch"), "sha": "def"})
+	case "/api/repo/catch-up":
+		json.NewEncoder(w).Encode(map[string]any{"branch": r.URL.Query().Get("branch"), "before": "abc", "sha": "def", "target": "def", "moved": true})
 	case "/api/git/jobs/checkout":
 		if checkout != nil {
 			checkout(w, r)
@@ -256,6 +258,15 @@ func TestSandboxRepoOperationsUseRecordedBranch(t *testing.T) {
 	if err != nil || got.Branch != "devpad/main" || ra.bodies["/api/repo/fetch-base"] != "latest-main" {
 		t.Fatalf("fetch base: %+v %v body=%q", got, err, ra.bodies["/api/repo/fetch-base"])
 	}
+
+	// Catching up names the sandbox's own branch, from devpad's record.
+	caught, err := svc.CatchUpSandbox(ctx, 1, ws.ID, strings.NewReader("latest-feature"))
+	if err != nil || !caught.Moved || caught.SHA != "def" || ra.bodies["/api/repo/catch-up"] != "latest-feature" {
+		t.Fatalf("catch up: %+v %v body=%q", caught, err, ra.bodies["/api/repo/catch-up"])
+	}
+	if paths := ra.paths(); paths[len(paths)-1] != "/api/repo/catch-up?branch=feature%2Fx" {
+		t.Fatalf("asked %v", paths)
+	}
 }
 
 func TestSandboxRepoOperationsRejectOtherWorkspaces(t *testing.T) {
@@ -277,6 +288,9 @@ func TestSandboxRepoOperationsRejectOtherWorkspaces(t *testing.T) {
 		t.Fatalf("expected ErrNotSandbox, got %v", err)
 	}
 	if _, err := svc.FetchSandboxBase(ctx, 1, interactive.ID, "main", strings.NewReader("")); !errors.Is(err, ErrNotSandbox) {
+		t.Fatalf("expected ErrNotSandbox, got %v", err)
+	}
+	if _, err := svc.CatchUpSandbox(ctx, 1, interactive.ID, strings.NewReader("")); !errors.Is(err, ErrNotSandbox) {
 		t.Fatalf("expected ErrNotSandbox, got %v", err)
 	}
 	if _, _, err := svc.BundleSandboxBranch(ctx, 2, sandbox.ID); !errors.Is(err, ErrForbidden) {

@@ -166,6 +166,14 @@ type PullRequests interface {
 	// it now, with the token of the user whose it is, in the background:
 	// Problem says why it couldn't, as for a token the forge rejected.
 	Status(ctx context.Context, userID int64, pr *PullRequest) (*PullRequestReading, error)
+	// Text reads a pull request's title and description as its forge has
+	// them, with the user's token: Problem says why it couldn't.
+	Text(ctx context.Context, userID int64, pr *PullRequest) (*PullRequestText, error)
+	// Edit replaces a pull request's title and description, at the user's
+	// request. It fails with ErrPullRequestRefused, saying why, where the
+	// forge didn't take them, and with ErrInvalidInput for text devpad
+	// won't send.
+	Edit(ctx context.Context, userID int64, pr *PullRequest, title, body string) error
 }
 
 // PullRequestDraft is what opening a pull request from a merge request
@@ -199,23 +207,34 @@ func (s *service) PullRequestDraft(ctx context.Context, userID, projectID, mrID 
 	if err != nil {
 		return nil, err
 	}
-	draft := &PullRequestDraft{Target: target, Title: mr.Title, Body: strings.TrimSpace(mr.Description)}
-	if mr.TaskID != 0 {
-		t, err := s.tasks.Get(ctx, userID, projectID, mr.TaskID)
-		switch {
-		case err == nil:
-			draft.Issue = fixedIssue(t, target)
-		case !errors.Is(err, task.ErrNotFound):
-			return nil, err
-		}
-	}
-	if draft.Issue != 0 && !mentionsFix(draft.Body, draft.Issue) {
-		if draft.Body != "" {
-			draft.Body += "\n\n"
-		}
-		draft.Body += fmt.Sprintf("Fixes #%d", draft.Issue)
+	draft := &PullRequestDraft{Target: target}
+	if draft.Title, draft.Body, draft.Issue, err = s.draftText(ctx, mr, target.Host, target.Repo); err != nil {
+		return nil, err
 	}
 	return draft, nil
+}
+
+// draftText is a pull request's title and description as the merge request
+// has them, the description saying it fixes the issue its task was made
+// from where that is an issue of repo on host, with that issue's number.
+func (s *service) draftText(ctx context.Context, mr *MergeRequest, host, repo string) (title, body string, issue int64, err error) {
+	title, body = mr.Title, strings.TrimSpace(mr.Description)
+	if mr.TaskID != 0 {
+		t, err := s.tasks.Get(ctx, mr.UserID, mr.ProjectID, mr.TaskID)
+		switch {
+		case err == nil:
+			issue = fixedIssue(t, host, repo)
+		case !errors.Is(err, task.ErrNotFound):
+			return "", "", 0, err
+		}
+	}
+	if issue != 0 && !mentionsFix(body, issue) {
+		if body != "" {
+			body += "\n\n"
+		}
+		body += fmt.Sprintf("Fixes #%d", issue)
+	}
+	return title, body, issue, nil
 }
 
 // pullRequestTarget asks the forge service where the project's pull
@@ -238,8 +257,8 @@ func (s *service) pullRequestTarget(ctx context.Context, userID, projectID int64
 // the upstream's, so that a pull request there says it fixes it; 0 where
 // the task was made from none, or from an issue of another repository, as
 // one made before the project's upstream moved.
-func fixedIssue(t *task.Task, target *PullRequestTarget) int64 {
-	if t.Issue == nil || target.Host == "" || t.Issue.Host != target.Host || !strings.EqualFold(t.Issue.Repo, target.Repo) {
+func fixedIssue(t *task.Task, host, repo string) int64 {
+	if t.Issue == nil || host == "" || t.Issue.Host != host || !strings.EqualFold(t.Issue.Repo, repo) {
 		return 0
 	}
 	return t.Issue.Number

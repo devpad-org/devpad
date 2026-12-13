@@ -104,3 +104,69 @@ func TestTheForkFollowsTheUpstream(t *testing.T) {
 		t.Fatalf("another upstream kept the fork %q", got.ForkPath)
 	}
 }
+
+func TestFetchBranchReadsWhereThePullRequestsBranchIs(t *testing.T) {
+	e := setupTest(t)
+	ctx := context.Background()
+	const upstream = "git@github.com:acme/widget.git"
+	p := e.createProject(t, CreateInput{Name: "proj", UpstreamURL: upstream})
+	theirs := strings.Repeat("b", 40)
+	e.repoAgent.fetchedSHAs = map[string]string{"task/1": theirs}
+
+	if _, err := e.svc.SetFork(ctx, e.userID, p.ID, upstream, "me/widget"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.svc.FetchBranch(ctx, e.userID, p.ID, FetchBranchInput{Branch: "task/1", Fork: "me/widget"})
+	if err != nil || got.SHA != theirs {
+		t.Fatalf("fetch from the fork: %+v %v", got, err)
+	}
+	want := agent.RepoFetchBranchRequest{Branch: "task/1", URL: "git@github.com:me/widget.git"}
+	if len(e.repoAgent.branchFetches) != 1 || e.repoAgent.branchFetches[0] != want {
+		t.Fatalf("fetched %+v", e.repoAgent.branchFetches)
+	}
+	for name, in := range map[string]FetchBranchInput{
+		"another fork":         {Branch: "task/1", Fork: "me/other"},
+		"the upstream instead": {Branch: "task/1"},
+		"a protected branch":   {Branch: "main", Fork: "me/widget"},
+		"an option":            {Branch: "--all", Fork: "me/widget"},
+	} {
+		if _, err := e.svc.FetchBranch(ctx, e.userID, p.ID, in); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+
+	if _, err := e.svc.SetFork(ctx, e.userID, p.ID, upstream, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.FetchBranch(ctx, e.userID, p.ID, FetchBranchInput{Branch: "task/1"}); err != nil {
+		t.Fatalf("fetch from the upstream: %v", err)
+	}
+	if got := e.repoAgent.branchFetches[len(e.repoAgent.branchFetches)-1]; got.URL != "" {
+		t.Fatalf("fetched %+v", got)
+	}
+}
+
+func TestFastForwardBranchMovesOnlyUnprotectedBranches(t *testing.T) {
+	e := setupTest(t)
+	ctx := context.Background()
+	p := e.createProject(t, CreateInput{Name: "proj"})
+	from, to := strings.Repeat("a", 40), strings.Repeat("b", 40)
+
+	got, err := e.svc.FastForwardBranch(ctx, e.userID, p.ID, FastForwardInput{Branch: "task/1", From: from, To: to})
+	if err != nil || got.SHA != to {
+		t.Fatalf("fast-forward: %+v %v", got, err)
+	}
+	want := agent.RepoFastForwardRequest{Branch: "task/1", From: from, To: to}
+	if len(e.repoAgent.fastForwards) != 1 || e.repoAgent.fastForwards[0] != want {
+		t.Fatalf("moved %+v", e.repoAgent.fastForwards)
+	}
+	if _, err := e.svc.FastForwardBranch(ctx, e.userID, p.ID, FastForwardInput{Branch: "main", From: from, To: to}); !errors.Is(err, ErrProtectedBranch) {
+		t.Fatalf("the default branch: %v", err)
+	}
+	if _, err := e.svc.FastForwardBranch(ctx, e.userID, p.ID, FastForwardInput{Branch: "task/1", From: from, To: "abc"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("a short commit: %v", err)
+	}
+	if len(e.repoAgent.fastForwards) != 1 {
+		t.Fatalf("a refused fast-forward reached the repo: %+v", e.repoAgent.fastForwards)
+	}
+}

@@ -133,6 +133,10 @@ type SandboxService interface {
 	SeedSandboxRepo(ctx context.Context, userID, workspaceID int64, base string, bundle io.Reader) (*agent.RepoBranch, error)
 	BundleSandboxBranch(ctx context.Context, userID, workspaceID int64) (branch string, bundle io.ReadCloser, err error)
 	FetchSandboxBase(ctx context.Context, userID, workspaceID int64, branch string, bundle io.Reader) (*agent.RepoBranch, error)
+	// CatchUpSandbox brings the commits of a bundle of the sandbox's own
+	// branch into it, as devpad/<branch>, and fast-forwards its checkout
+	// of the branch to them where it can.
+	CatchUpSandbox(ctx context.Context, userID, workspaceID int64, bundle io.Reader) (*agent.RepoCatchUp, error)
 	StartSandbox(ctx context.Context, userID, workspaceID int64) (*Workspace, error)
 }
 

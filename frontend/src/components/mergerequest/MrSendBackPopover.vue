@@ -7,7 +7,7 @@ import { useMergeRequest } from './useMergeRequest'
 // The Send back button and the popover that starts the task's agent again
 // on the feedback for the current commit, with a note from the user.
 // Escape closes it through the modal, which knows what is on top.
-const { busy, sendBackOpen, sendBackNote, sendBackError, sendBackReviews, openThreads, sendBack } = useMergeRequest()
+const { mr, busy, sendBackOpen, sendBackNote, sendBackError, sendBackReviews, openThreads, pullRequestBranch, sendBack } = useMergeRequest()
 
 const box = ref<HTMLElement | null>(null)
 const input = ref<HTMLTextAreaElement | null>(null)
@@ -47,6 +47,14 @@ onUnmounted(() => {
             <MrIcon name="close" :size="14" />
           </button>
         </div>
+        <p v-if="pullRequestBranch?.forgeMoved" class="notice notice-warning notice-row pop-notice">
+          <MrIcon name="warning" :size="13" />
+          <span>
+            Someone pushed to the branch of pull request #{{ mr?.pullRequest?.number }} on the forge. Bring their commits in with
+            <strong>Update pull request</strong> first: otherwise the agent works without them, and its commits and theirs diverge, which
+            devpad can't push.
+          </span>
+        </p>
         <p v-if="hasFeedback" class="form-hint pop-hint">
           The agent gets
           <template v-if="sendBackReviews.length">the {{ plural(sendBackReviews.length, 'review') }} of this commit</template>
@@ -117,7 +125,8 @@ onUnmounted(() => {
   font-weight: 500;
 }
 
-.pop-hint {
+.pop-hint,
+.pop-notice {
   margin: 0;
 }
 

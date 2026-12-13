@@ -123,6 +123,20 @@ func (s *service) BundleSandboxBranch(ctx context.Context, userID, workspaceID i
 	return ws.Branch, bundle, nil
 }
 
+// CatchUpSandbox brings the commits of a bundle of the branch a sandbox
+// owns into it, as devpad/<branch>, and fast-forwards the sandbox's
+// checkout to them where it has nothing they lack, as before its agent's
+// next round when commits came to the branch without it. The branch comes
+// from devpad's record, never from the sandbox, and the answer is only fit
+// for telling the sandbox's agent.
+func (s *service) CatchUpSandbox(ctx context.Context, userID, workspaceID int64, bundle io.Reader) (*agent.RepoCatchUp, error) {
+	ws, c, err := s.sandboxAgent(ctx, userID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return c.RepoCatchUp(ctx, ws.Branch, bundle)
+}
+
 // FetchSandboxBase refreshes devpad/<branch> in a sandbox or project
 // workspace from a bundle of a canonical branch, so work that landed after
 // the workspace was seeded can be merged in.

@@ -55,6 +55,14 @@ type fakeProjects struct {
 	// branchPushErr what pushing one fails with.
 	branchPushes  []project.PushBranchInput
 	branchPushErr error
+	// forkHeads is where each pull request's branch is where devpad pushed
+	// it, as reading it finds; branchFetches records each read.
+	forkHeads     map[string]string
+	branchFetches []project.FetchBranchInput
+	// fastForwards records each branch moved forward without a task.
+	fastForwards []project.FastForwardInput
+	// comparisons overrides what comparing a base with a head says.
+	comparisons map[[2]string]agent.RepoComparison
 	// setup is what AwaitSetup reports; while setupGate is open (non-nil
 	// and not closed) it waits. awaited records each wait's sandbox.
 	setup     *project.Setup
@@ -136,7 +144,26 @@ func (f *fakeProjects) Branches(context.Context, int64, int64) (*agent.RepoRefs,
 }
 
 func (f *fakeProjects) Compare(_ context.Context, _, _ int64, base, head string) (*agent.RepoComparison, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c, ok := f.comparisons[[2]string{base, head}]; ok {
+		return &c, nil
+	}
 	return &agent.RepoComparison{Base: base, Head: head, MergeBase: "base1", Ahead: 2, Behind: 1}, nil
+}
+
+func (f *fakeProjects) FetchBranch(_ context.Context, _, _ int64, in project.FetchBranchInput) (*agent.RepoBranch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.branchFetches = append(f.branchFetches, in)
+	return &agent.RepoBranch{Branch: in.Branch, SHA: f.forkHeads[in.Branch]}, nil
+}
+
+func (f *fakeProjects) FastForwardBranch(_ context.Context, _, _ int64, in project.FastForwardInput) (*agent.RepoBranch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fastForwards = append(f.fastForwards, in)
+	return &agent.RepoBranch{Branch: in.Branch, SHA: in.To}, nil
 }
 
 func (f *fakeProjects) Diff(_ context.Context, _, _ int64, base, head string) (*agent.RepoDiff, error) {
@@ -291,6 +318,25 @@ type fakeTasks struct {
 	budgetErr error
 	// pipelines are the pipeline results the task was told, in order.
 	pipelines []task.PipelineResult
+	// fastForwards are the moves of tasks' branches, from and to, and
+	// fastForwardErr what they fail with, as while an agent works.
+	fastForwards   [][2]string
+	fastForwardErr error
+}
+
+func (f *fakeTasks) FastForwardBranch(_ context.Context, _, _, taskID int64, from, to string) (*task.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.tasks[taskID]
+	if !ok {
+		return nil, task.ErrNotFound
+	}
+	if f.fastForwardErr != nil {
+		return nil, f.fastForwardErr
+	}
+	f.fastForwards = append(f.fastForwards, [2]string{from, to})
+	clone := *t
+	return &clone, nil
 }
 
 func (f *fakeTasks) PipelineEnded(_ context.Context, _, _, taskID int64, res task.PipelineResult) (*task.Task, error) {

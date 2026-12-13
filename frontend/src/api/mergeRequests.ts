@@ -137,6 +137,53 @@ export interface PullRequestTarget {
   bodyMax: number
 }
 
+// How an open merge request's branch stands against its open pull
+// request's, as devpad last pushed it and read it.
+export interface PullRequestBranch {
+  // The merge request's commits devpad hasn't pushed to the pull request,
+  // and those devpad pushed that the merge request no longer has, as after
+  // a rebase: an update is waiting where ahead is more than 0 and behind is
+  // 0.
+  ahead: number
+  behind: number
+  // The merge request has moved from where devpad pushed it, but devpad
+  // couldn't count how.
+  uncounted: boolean
+  // Someone pushed to the pull request's branch on the forge, as the
+  // upstream's maintainers can, as devpad last read it.
+  forgeMoved: boolean
+}
+
+// A pull request's title and description as its forge has them now, for
+// you to edit when updating it.
+export interface PullRequestText {
+  // Why devpad couldn't read them, as a sentence; the rest is empty then.
+  problem: string
+  title: string
+  body: string
+  // The description was cut to the most devpad sends.
+  bodyCut: boolean
+  draft: boolean
+  // The most characters of a title and of a description devpad sends.
+  titleMax: number
+  bodyMax: number
+  // The merge request's title and description, as opening the pull request
+  // now would start from.
+  mergeRequestTitle: string
+  mergeRequestBody: string
+}
+
+// What bringing a pull request up to date did.
+export interface PullRequestUpdate {
+  pullRequest: PullRequest
+  // The merge request's commits devpad pushed to the pull request's branch,
+  // and those of the pull request's branch it brought into the merge
+  // request's.
+  pushed: number
+  broughtIn: number
+  textUpdated: boolean
+}
+
 // What opening a pull request from a merge request starts from.
 export interface PullRequestDraft {
   title: string
@@ -258,8 +305,10 @@ export interface ReviewComment {
 }
 
 // What moved a merge request's source branch: a task's agent finishing a
-// round, a publish from the project workspace, or a merge into the branch.
-export type PushSource = 'task' | 'workspace' | 'merge' | 'upstream'
+// round, a publish from the project workspace, a merge into the branch, a
+// sync from the upstream, or commits brought in from its pull request's
+// branch.
+export type PushSource = 'task' | 'workspace' | 'merge' | 'upstream' | 'pull_request'
 
 // The source branch moving from beforeSha to headSha, at the time devpad
 // saw it.
@@ -308,6 +357,9 @@ export interface MergeRequestDetail extends MergeRequest {
   pushes: Push[]
   ahead: number
   behind: number
+  // How the branch stands against its pull request's, null unless both are
+  // open.
+  pullRequestBranch: PullRequestBranch | null
   task: MergeRequestTask | null
 }
 
@@ -425,6 +477,25 @@ export const mergeRequestApi = {
     input: { title: string; body: string; draft: boolean; headSha: string },
   ): Promise<{ pullRequest: PullRequest; existing: boolean }> {
     return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/pull-request`, input)
+  },
+
+  // The title and description of the merge request's open pull request as
+  // its forge has them, for you to edit.
+  pullRequestText(projectId: number, id: number): Promise<{ text: PullRequestText }> {
+    return apiClient.get(`/api/projects/${projectId}/merge-requests/${id}/pull-request/text`)
+  },
+
+  // Brings the merge request's open pull request up to date: pushes the
+  // merge request's new commits, at headSha, which must still be its head,
+  // or brings in commits pushed to the pull request's branch that only add
+  // to the merge request's; and replaces the pull request's title and
+  // description where both are given.
+  updatePullRequest(
+    projectId: number,
+    id: number,
+    input: { headSha: string; title?: string; body?: string },
+  ): Promise<PullRequestUpdate> {
+    return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/pull-request/update`, input)
   },
 
   // Says you've seen what happened to the merge request's pull request,

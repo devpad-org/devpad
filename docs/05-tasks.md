@@ -55,7 +55,7 @@ Each task works on a branch of its own, `task/<id>`, in a sandbox: a fresh works
 4. **Changes requested**: you or a review asked for changes, or a pipeline failure waits for you. **Send back to agent** sends the feedback, and the agent picks up where it left off, on the same branch.
 5. **Merged** or **Cancelled**. A task whose merge request targets a branch devpad [merges into automatically](/docs/branches#automatic-merges) is merged as soon as a review agent approves it.
 
-The sandbox stops after each round, freeing its slot, and keeps the branch and the agent's transcript for the next. **Cancel task** stops the agent and removes the sandbox; anything already published stays. A task that **Failed** can be started again with **Retry**, with another model if you like.
+The sandbox stops after each round, freeing its slot, and keeps the branch and the agent's transcript for the next. When commits came to the task's branch without its agent, as ones a maintainer pushed to its [pull request](/docs/forges#updating-pull-requests), the next round starts from them, and the agent is told which they are. A round whose commits leave them out fails rather than replace them, and **Retry** asks the agent to merge them. **Cancel task** stops the agent and removes the sandbox; anything already published stays. A task that **Failed** can be started again with **Retry**, with another model if you like.
 
 The agent has no remote and no credentials: it can't push, merge or touch a protected branch. Devpad collects its branch when it finishes.
 
