@@ -9,6 +9,7 @@ import { PIPELINE_COPY } from '@/components/pipeline/pipelineCopy'
 import { fullTime, timeAgo } from '@/utils/time'
 import { shortSha } from './format'
 import MrPullRequestPopover from './MrPullRequestPopover.vue'
+import MrUpdatePullRequestPopover from './MrUpdatePullRequestPopover.vue'
 import { useMergeRequest } from './useMergeRequest'
 
 // The merge widget for an open merge request: its checks, any conflicts, the
@@ -43,6 +44,9 @@ const {
   syncFromUpstream,
   mergesLocally,
   canOpenPullRequest,
+  canUpdatePullRequest,
+  updateWaiting,
+  pullRequestBranch,
 } = useMergeRequest()
 
 // How it merged: by you, by devpad on a review agent's approval, or
@@ -116,6 +120,8 @@ const gateShut = computed(() => {
             Pull request #{{ mr.pullRequest.number }}
           </a>
           <MrPullRequestPopover v-else-if="canOpenPullRequest" primary />
+          <!-- The main action while an update waits, or commits pushed on the forge do. -->
+          <MrUpdatePullRequestPopover v-if="canUpdatePullRequest" :primary="updateWaiting || !!pullRequestBranch?.forgeMoved" />
         </div>
       </div>
       <div v-else class="merge-footer">

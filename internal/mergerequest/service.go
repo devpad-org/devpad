@@ -78,6 +78,18 @@ type Service interface {
 	// branch of its target's name, which the merge request keeps. Only the
 	// user opens one.
 	OpenPullRequest(ctx context.Context, userID, projectID, mrID int64, in OpenPullRequestInput) (*PullRequest, error)
+	// PullRequestText reads the title and description of the merge
+	// request's open pull request as its forge has them, for the user to
+	// edit.
+	PullRequestText(ctx context.Context, userID, projectID, mrID int64) (*PullRequestText, error)
+	// UpdatePullRequest brings an open merge request's open pull request up
+	// to date, at the user's request: it reads the pull request's branch
+	// where devpad pushed it and pushes the merge request's new commits
+	// there, or, where someone pushed commits there that only add to the
+	// merge request's, brings them into its branch; and it replaces the
+	// pull request's title and description where asked. A branch that has
+	// diverged from the pull request's is refused, never pushed over.
+	UpdatePullRequest(ctx context.Context, userID, projectID, mrID int64, in UpdatePullRequestInput) (*PullRequestUpdate, error)
 	// WatchPullRequest says the user has the merge request on screen, so
 	// devpad reads its pull request, if it has one, more often for a while.
 	WatchPullRequest(ctx context.Context, userID, projectID, mrID int64)
@@ -148,6 +160,8 @@ type Projects interface {
 	Merge(ctx context.Context, userID, projectID int64, in project.MergeInput) (*agent.RepoMergeResult, error)
 	Push(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
 	PushBranch(ctx context.Context, userID, projectID int64, in project.PushBranchInput) (*agent.RepoBranch, error)
+	FetchBranch(ctx context.Context, userID, projectID int64, in project.FetchBranchInput) (*agent.RepoBranch, error)
+	FastForwardBranch(ctx context.Context, userID, projectID int64, in project.FastForwardInput) (*agent.RepoBranch, error)
 }
 
 // Workspaces is the workspace surface review sandboxes, and the tools of
@@ -167,6 +181,7 @@ type Tasks interface {
 	SetBudget(ctx context.Context, userID, projectID, taskID int64, budgetUSD float64) (*task.Task, error)
 	Budget(ctx context.Context, userID, projectID, taskID int64) (*domain.Budget, error)
 	PipelineEnded(ctx context.Context, userID, projectID, taskID int64, res task.PipelineResult) (*task.Task, error)
+	FastForwardBranch(ctx context.Context, userID, projectID, taskID int64, from, to string) (*task.Task, error)
 }
 
 // Runs is the agent runner surface review agents need.
@@ -353,9 +368,11 @@ func invalid(format string, args ...any) error {
 // lock serializes changes to one merge request ("mr:<id>") or review
 // ("review:<id>"), the merge requests a task opens ("task:<id>"), merge
 // requests opening against branches being deleted ("sources:<project
-// id>"), and opening one merge request's pull request ("pull:<id>"), under
-// which no other of these is taken. A task's branch needs no sources lock: the
-// task's own guard keeps it until the task is closed.
+// id>"), and opening or updating one merge request's pull request
+// ("pull:<id>"), which is taken under none of these: updating one takes
+// the merge request's lock under it, to move the merge request. A task's
+// branch needs no sources lock: the task's own guard keeps it until the
+// task is closed.
 func (s *service) lock(kind string, id int64) func() {
 	key := fmt.Sprintf("%s:%d", kind, id)
 	s.mu.Lock()
@@ -748,6 +765,9 @@ func (s *service) Get(ctx context.Context, userID, projectID, mrID int64) (*Deta
 	if mr.Status == StatusOpen {
 		if cmp, err := s.projects.Compare(ctx, userID, projectID, mr.TargetBranch, mr.SourceBranch); err == nil {
 			d.Ahead, d.Behind = cmp.Ahead, cmp.Behind
+		}
+		if mr.PullRequest != nil && mr.PullRequest.State == PullRequestOpen {
+			d.PullRequestBranch = s.pullRequestBranch(ctx, mr)
 		}
 	}
 	return d, nil

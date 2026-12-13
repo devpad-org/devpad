@@ -207,6 +207,16 @@ type Service interface {
 	// couldn't read it, as for a token the forge rejected, which devpad
 	// doesn't send again until the user saves another.
 	PullRequestStatus(ctx context.Context, userID int64, host, path string, number int64) (FollowedPullRequest, error)
+	// PullRequestText reads the title and description of a pull request
+	// devpad opened on the repository at path on host, with the user's
+	// token, for the user to edit. Its status says why devpad couldn't.
+	PullRequestText(ctx context.Context, userID int64, host, path string, number int64) (ReadPullRequestText, error)
+	// EditPullRequest replaces the title and description of a pull request
+	// devpad opened on the repository at path on host, with the user's
+	// token, at their own request. Its status is ok where the forge took
+	// them, and says why not otherwise. It fails with ErrInvalidPullRequest
+	// for a title or description devpad won't send.
+	EditPullRequest(ctx context.Context, userID int64, host, path string, number int64, edit PullRequestEdit) (Reach, error)
 }
 
 type limitKey struct {

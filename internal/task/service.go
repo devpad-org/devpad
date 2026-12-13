@@ -43,6 +43,13 @@ type Service interface {
 	RequestChanges(ctx context.Context, userID, projectID, taskID int64, feedback string, start bool) (*Task, error)
 	// Merged closes a task whose branch has been merged and removes its sandbox.
 	Merged(ctx context.Context, userID, projectID, taskID int64) (*Task, error)
+	// FastForwardBranch moves the task's branch forward in the canonical
+	// repo, from the commit it must be at to a later one devpad brought in,
+	// as commits the upstream's maintainers pushed to the pull request
+	// opened from it. It refuses while the task's agent is working, whose
+	// round would publish over them; the agent's next round starts from
+	// them.
+	FastForwardBranch(ctx context.Context, userID, projectID, taskID int64, from, to string) (*Task, error)
 	// SetReviewHook registers who is told when a task is ready for review.
 	SetReviewHook(h ReviewHook)
 	// PipelineEnded tells the task how the pipeline guarding its merge
@@ -116,7 +123,10 @@ type Projects interface {
 	AwaitEnvironment(ctx context.Context, userID, projectID int64) (*project.Environment, error)
 	ProjectEnvironment(ctx context.Context, userID, projectID int64) (*project.Environment, error)
 	Compare(ctx context.Context, userID, projectID int64, base, head string) (*agent.RepoComparison, error)
+	Log(ctx context.Context, userID, projectID int64, base, head string) (*agent.RepoLog, error)
 	SyncBeforeTask(ctx context.Context, userID, projectID int64, wait time.Duration) error
+	FastForwardBranch(ctx context.Context, userID, projectID int64, in project.FastForwardInput) (*agent.RepoBranch, error)
+	CatchUpSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoCatchUp, error)
 }
 
 // Workspaces is the workspace lifecycle surface tasks need.
@@ -1140,12 +1150,14 @@ func (s *service) startRun(ctx context.Context, t *Task, ws *workspace.Workspace
 	if _, err := s.projects.SyncSandboxBase(ctx, t.UserID, t.ProjectID, ws.ID); err != nil {
 		log.Printf("task %d: refreshing devpad/%s in sandbox %d: %v", t.ID, p.DefaultBranch, ws.ID, err)
 	}
+	caughtUp := s.catchUp(ctx, t, ws)
 	pending := runMessage{text: t.PendingMessage, previousError: t.Error}
 	t.Status, t.WorkspaceID, t.Error = StatusInProgress, ws.ID, ""
 	conversationID, seed, prompt, err := s.runInput(ctx, t, p, sandbox, pending)
 	if err != nil {
 		return err
 	}
+	prompt += caughtUp
 	// The task keeps its message and conversation until the run starts: a
 	// run that cannot start saves nothing to the conversation, so a retry
 	// has to build the same start again.

@@ -68,6 +68,20 @@ type Service interface {
 	// must be at, to the project's fork, or to its upstream where in.Fork
 	// is empty, for a pull request. It never forces.
 	PushBranch(ctx context.Context, userID, projectID int64, in PushBranchInput) (*agent.RepoBranch, error)
+	// FetchBranch reads a branch that isn't protected from the project's
+	// fork, or its upstream where in.Fork is empty, where devpad pushed it
+	// for a pull request, bringing its commits into the canonical repo
+	// without moving any branch, and says the commit it is at there: empty
+	// where it isn't there.
+	FetchBranch(ctx context.Context, userID, projectID int64, in FetchBranchInput) (*agent.RepoBranch, error)
+	// FastForwardBranch moves a branch that isn't protected forward, from
+	// the commit it must be at to a later one the canonical repo has,
+	// telling no branch listener.
+	FastForwardBranch(ctx context.Context, userID, projectID int64, in FastForwardInput) (*agent.RepoBranch, error)
+	// CatchUpSandbox fast-forwards a task sandbox's checkout of its branch
+	// to the canonical branch where it can, bringing the canonical branch
+	// in as devpad/<branch> either way.
+	CatchUpSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoCatchUp, error)
 	// SetFork records fork, which the forge service has checked is a fork
 	// of upstream the user can push to, as the project's fork, or none when
 	// it's empty. It fails with ErrUpstreamChanged where the project's

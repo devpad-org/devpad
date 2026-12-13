@@ -233,6 +233,12 @@ type fakeRepoAgent struct {
 	pushed   []string
 	// branchPushes records each branch pushed for a pull request.
 	branchPushes []agent.RepoPushBranchRequest
+	// branchFetches records each pull request's branch read, and
+	// fetchedSHAs is the commit each branch is at where it is read.
+	branchFetches []agent.RepoFetchBranchRequest
+	fetchedSHAs   map[string]string
+	// fastForwards records each branch moved forward.
+	fastForwards []agent.RepoFastForwardRequest
 	bundled      []string // branches requested as bundles
 	imported     map[string][]byte
 	importErr    string
@@ -436,6 +442,19 @@ func (a *fakeRepoAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		json.NewEncoder(w).Encode(agent.RepoBranch{Branch: req.Branch, SHA: req.SHA})
+	case "/api/repo/fetch-branch":
+		var req agent.RepoFetchBranchRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		if req.URL == "" && !a.expectsOrigin(w, r) {
+			return
+		}
+		a.branchFetches = append(a.branchFetches, req)
+		json.NewEncoder(w).Encode(agent.RepoBranch{Branch: req.Branch, SHA: a.fetchedSHAs[req.Branch]})
+	case "/api/repo/fast-forward":
+		var req agent.RepoFastForwardRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		a.fastForwards = append(a.fastForwards, req)
+		json.NewEncoder(w).Encode(agent.RepoBranch{Branch: req.Branch, SHA: req.To})
 	case "/api/repo/compare":
 		q := r.URL.Query()
 		json.NewEncoder(w).Encode(agent.RepoComparison{Base: q.Get("base"), Head: q.Get("head"), Ahead: a.ahead[q.Get("head")]})
@@ -668,6 +687,14 @@ func (f *fakeWorkspaces) BundleSandboxBranch(_ context.Context, _, id int64) (st
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.byID[id].Branch, io.NopCloser(strings.NewReader(f.sandboxBundle)), nil
+}
+
+func (f *fakeWorkspaces) CatchUpSandbox(_ context.Context, _, id int64, bundle io.Reader) (*agent.RepoCatchUp, error) {
+	body, _ := io.ReadAll(bundle)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seeds[id] = "catch-up <- " + string(body)
+	return &agent.RepoCatchUp{}, nil
 }
 
 func (f *fakeWorkspaces) FetchSandboxBase(_ context.Context, _, id int64, branch string, bundle io.Reader) (*agent.RepoBranch, error) {
@@ -1314,6 +1341,26 @@ func TestSyncSandboxBaseFetchesDefaultBranch(t *testing.T) {
 	plain := e.workspaces.add(&workspace.Workspace{UserID: e.userID, Kind: workspace.KindInteractive})
 	if _, err := e.svc.SyncSandboxBase(ctx, e.userID, p.ID, plain.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for a non-sandbox, got %v", err)
+	}
+}
+
+func TestCatchUpSandboxBringsInItsOwnBranch(t *testing.T) {
+	e := setupTest(t)
+	p := e.createProject(t, CreateInput{Name: "proj"})
+	ctx := context.Background()
+	ws, err := e.svc.CreateSandbox(ctx, e.userID, p.ID, SandboxInput{Branch: "task/1", Kind: string(workspace.KindTask)})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := e.svc.CatchUpSandbox(ctx, e.userID, p.ID, ws.ID); err != nil || e.workspaces.seeds[ws.ID] != "catch-up <- bundle-of-task/1" {
+		t.Fatalf("catch-up: %v seed=%q", err, e.workspaces.seeds[ws.ID])
+	}
+	review, err := e.svc.CreateSandbox(ctx, e.userID, p.ID, SandboxInput{Branch: "review/2", Kind: string(workspace.KindReview)})
+	if err != nil {
+		t.Fatalf("create review: %v", err)
+	}
+	if _, err := e.svc.CatchUpSandbox(ctx, e.userID, p.ID, review.ID); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("a review sandbox: %v", err)
 	}
 }
 

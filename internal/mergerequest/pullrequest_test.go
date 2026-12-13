@@ -36,6 +36,28 @@ type fakePullRequests struct {
 	reading   *PullRequestReading
 	statusErr error
 	reads     int
+	// text is what Text reads; edits records each Edit's title and
+	// description, and editErr is what Edit fails with.
+	text    PullRequestText
+	edits   [][2]string
+	editErr error
+}
+
+func (f *fakePullRequests) Text(context.Context, int64, *PullRequest) (*PullRequestText, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t := f.text
+	return &t, nil
+}
+
+func (f *fakePullRequests) Edit(_ context.Context, _ int64, _ *PullRequest, title, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.editErr != nil {
+		return f.editErr
+	}
+	f.edits = append(f.edits, [2]string{title, body})
+	return nil
 }
 
 func (f *fakePullRequests) Status(_ context.Context, _ int64, _ *PullRequest) (*PullRequestReading, error) {

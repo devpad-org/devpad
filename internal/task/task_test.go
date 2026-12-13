@@ -1,6 +1,7 @@
 package task
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -242,6 +243,41 @@ type fakeSandboxes struct {
 	// with syncErr when it is set.
 	upstreamSyncs int
 	syncErr       error
+	// branchSHAs overrides where Branches says a branch is; catchUp is what
+	// catching a sandbox up reports, caughtUp each sandbox caught up, and
+	// log what a log of the canonical repo lists. fastForwards records each
+	// branch moved forward, failing with fastForwardErr when it is set.
+	branchSHAs     map[string]string
+	catchUp        agent.RepoCatchUp
+	caughtUp       []int64
+	log            agent.RepoLog
+	fastForwards   []project.FastForwardInput
+	fastForwardErr error
+}
+
+func (f *fakeSandboxes) Log(_ context.Context, _, _ int64, base, head string) (*agent.RepoLog, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	l := f.log
+	return &l, nil
+}
+
+func (f *fakeSandboxes) FastForwardBranch(_ context.Context, _, _ int64, in project.FastForwardInput) (*agent.RepoBranch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fastForwardErr != nil {
+		return nil, f.fastForwardErr
+	}
+	f.fastForwards = append(f.fastForwards, in)
+	return &agent.RepoBranch{Branch: in.Branch, SHA: in.To}, nil
+}
+
+func (f *fakeSandboxes) CatchUpSandbox(_ context.Context, _, _, workspaceID int64) (*agent.RepoCatchUp, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.caughtUp = append(f.caughtUp, workspaceID)
+	res := f.catchUp
+	return &res, nil
 }
 
 func (f *fakeSandboxes) SyncBeforeTask(context.Context, int64, int64, time.Duration) error {
@@ -301,7 +337,7 @@ func (f *fakeSandboxes) Branches(_ context.Context, _, _ int64) (*agent.RepoRefs
 	defer f.mu.Unlock()
 	refs := &agent.RepoRefs{DefaultBranch: f.project.DefaultBranch, Branches: []agent.RepoRef{{Name: f.project.DefaultBranch, SHA: "0001"}}}
 	for _, b := range f.branches {
-		refs.Branches = append(refs.Branches, agent.RepoRef{Name: b, SHA: "0002"})
+		refs.Branches = append(refs.Branches, agent.RepoRef{Name: b, SHA: cmp.Or(f.branchSHAs[b], "0002")})
 	}
 	return refs, nil
 }

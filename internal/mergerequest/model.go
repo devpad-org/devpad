@@ -253,6 +253,10 @@ const (
 	// PushUpstream is devpad fast-forwarding the source branch, a protected
 	// branch, to commits that landed in the project's upstream.
 	PushUpstream PushSource = "upstream"
+	// PushPullRequest is devpad fast-forwarding the source branch, at the
+	// user's request, to commits pushed to its pull request's branch on the
+	// forge, as by the upstream's maintainers.
+	PushPullRequest PushSource = "pull_request"
 )
 
 // Push records an open merge request's source branch moving from BeforeSHA
@@ -280,6 +284,27 @@ type Detail struct {
 	// Ahead and Behind count commits relative to the target branch; they are
 	// only filled in for open merge requests.
 	Ahead, Behind int
+	// PullRequestBranch is how the merge request's branch stands against
+	// its pull request's, nil unless both are open.
+	PullRequestBranch *PullRequestBranch
+}
+
+// PullRequestBranch is how an open merge request's branch stands against
+// its open pull request's branch, as devpad last pushed it and read it.
+type PullRequestBranch struct {
+	// Ahead counts the merge request's commits devpad hasn't pushed to the
+	// pull request, and Behind those devpad pushed that the merge request
+	// no longer has, as after a rebase: an update is waiting where Ahead is
+	// more than 0 and Behind is 0.
+	Ahead  int
+	Behind int
+	// Uncounted says the merge request has moved from where devpad pushed
+	// it, but devpad couldn't count how.
+	Uncounted bool
+	// ForgeMoved says the pull request's branch was at a commit devpad
+	// didn't push when devpad last read it: someone pushed to it on the
+	// forge, as the upstream's maintainers can.
+	ForgeMoved bool
 }
 
 // Change is what a merge request changes: the files of its diff, and the

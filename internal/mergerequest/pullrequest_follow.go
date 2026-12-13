@@ -144,12 +144,38 @@ type follower struct {
 	// tried is when devpad last tried to read each merge request's pull
 	// request, whether or not it could.
 	tried map[int64]time.Time
+	// pushed is when devpad last moved each merge request's pull request's
+	// branch, so that a read begun before then doesn't record the branch
+	// where it was.
+	pushed map[int64]time.Time
 	// wake asks the follower to look for pull requests due a read now.
 	wake chan struct{}
 }
 
 func newFollower() *follower {
-	return &follower{watched: map[int64]time.Time{}, tried: map[int64]time.Time{}, wake: make(chan struct{}, 1)}
+	return &follower{watched: map[int64]time.Time{}, tried: map[int64]time.Time{}, pushed: map[int64]time.Time{}, wake: make(chan struct{}, 1)}
+}
+
+// moved records that devpad moved a merge request's pull request's branch
+// at, and has its pull request read again soon, as its checks start over.
+func (f *follower) moved(mrID int64, at time.Time) {
+	f.mu.Lock()
+	f.pushed[mrID] = at
+	f.tried[mrID] = time.Time{}
+	f.mu.Unlock()
+	select {
+	case f.wake <- struct{}{}:
+	default:
+	}
+}
+
+// movedSince reports whether devpad moved a merge request's pull request's
+// branch after since.
+func (f *follower) movedSince(mrID int64, since time.Time) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	at, ok := f.pushed[mrID]
+	return ok && at.After(since)
 }
 
 // watch marks a merge request on screen until followWatchFor from now, and
@@ -196,6 +222,11 @@ func (f *follower) due(p *FollowedPullRequest, now time.Time) bool {
 func (f *follower) triedAt(mrID int64, at time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if pushed, ok := f.pushed[mrID]; ok && pushed.After(at) {
+		// Devpad moved the branch since this read began, and asked for
+		// another read soon (moved).
+		return
+	}
 	f.tried[mrID] = at
 }
 
@@ -207,6 +238,11 @@ func (f *follower) forget(following map[int64]bool, now time.Time) {
 	for id := range f.tried {
 		if !following[id] {
 			delete(f.tried, id)
+		}
+	}
+	for id, at := range f.pushed {
+		if !following[id] || now.Sub(at) > followReadTimeout {
+			delete(f.pushed, id)
 		}
 	}
 	for id, until := range f.watched {
@@ -261,7 +297,8 @@ func (s *service) followDue(ctx context.Context) {
 // forge, outside any lock, then records what it found under the merge
 // request's.
 func (s *service) readPullRequest(ctx context.Context, mrID int64) {
-	defer s.follow.triedAt(mrID, time.Now())
+	started := time.Now()
+	defer s.follow.triedAt(mrID, started)
 	mr, err := s.repo.GetByID(ctx, mrID)
 	if err != nil || mr == nil {
 		return
@@ -279,15 +316,15 @@ func (s *service) readPullRequest(ctx context.Context, mrID int64) {
 		}
 		return
 	}
-	if err := s.recordPullRequest(ctx, mrID, read); err != nil && ctx.Err() == nil {
+	if err := s.recordPullRequest(ctx, mrID, read, started); err != nil && ctx.Err() == nil {
 		log.Printf("merge request %d: recording pull request #%d: %v", mrID, pr.Number, err)
 	}
 }
 
 // recordPullRequest records what devpad read of a merge request's pull
-// request, and merges the merge request where the upstream merged it, under
-// the merge request's lock.
-func (s *service) recordPullRequest(ctx context.Context, mrID int64, read *PullRequestReading) error {
+// request, from a read begun at started, and merges the merge request where
+// the upstream merged it, under the merge request's lock.
+func (s *service) recordPullRequest(ctx context.Context, mrID int64, read *PullRequestReading, started time.Time) error {
 	unlock := s.lock("mr", mrID)
 	defer unlock()
 	mr, err := s.repo.GetByID(ctx, mrID)
@@ -304,7 +341,12 @@ func (s *service) recordPullRequest(ctx context.Context, mrID int64, read *PullR
 
 	before := *pr
 	now := time.Now()
-	pr.State, pr.Draft, pr.ForgeHeadSHA = read.State, read.Draft, read.HeadSHA
+	pr.State, pr.Draft = read.State, read.Draft
+	if !s.follow.movedSince(mrID, started) {
+		// A read begun before devpad moved the branch knows it only where
+		// it was.
+		pr.ForgeHeadSHA = read.HeadSHA
+	}
 	pr.MergeSHA, pr.Merger, pr.EndedAt = read.MergeSHA, read.Merger, read.EndedAt
 	pr.Review, pr.Checks = read.Review, read.Checks
 	pr.CheckedAt, pr.FollowProblem = &now, ""

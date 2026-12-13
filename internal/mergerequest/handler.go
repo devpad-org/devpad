@@ -92,6 +92,17 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	}
 	body["reviews"], body["comments"], body["pushes"] = reviews, comments, pushes
 	body["ahead"], body["behind"] = d.Ahead, d.Behind
+	// How the branch stands against its pull request's, null unless both
+	// are open.
+	body["pullRequestBranch"] = nil
+	if b := d.PullRequestBranch; b != nil {
+		body["pullRequestBranch"] = map[string]any{
+			"ahead":      b.Ahead,
+			"behind":     b.Behind,
+			"uncounted":  b.Uncounted,
+			"forgeMoved": b.ForgeMoved,
+		}
+	}
 	body["task"] = nil
 	if d.Task != nil {
 		body["task"] = taskSummaryResponse(d.Task)
@@ -210,6 +221,67 @@ func (h *Handler) HandleOpenPullRequest(w http.ResponseWriter, r *http.Request) 
 		status = http.StatusOK
 	}
 	writeJSON(w, status, map[string]any{"pullRequest": pullRequestResponse(pr), "existing": pr.Existing})
+}
+
+// HandlePullRequestText reads the title and description of a merge
+// request's open pull request as its forge has them, for the user to edit.
+func (h *Handler) HandlePullRequestText(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	t, err := h.service.PullRequestText(r.Context(), user.ID, projectID, mrID)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"text": map[string]any{
+		// Why devpad couldn't read them, as a sentence; the rest is empty
+		// then.
+		"problem": t.Problem,
+		"title":   t.Title,
+		"body":    t.Body,
+		// The description was cut to the most devpad sends.
+		"bodyCut":  t.BodyCut,
+		"draft":    t.Draft,
+		"titleMax": t.TitleMax,
+		"bodyMax":  t.BodyMax,
+		// The merge request's title and description, as opening the pull
+		// request now would start from.
+		"mergeRequestTitle": t.MergeRequestTitle,
+		"mergeRequestBody":  t.MergeRequestBody,
+	}})
+}
+
+// HandleUpdatePullRequest brings a merge request's open pull request up to
+// date: it pushes the merge request's new commits to the pull request's
+// branch, or brings in commits pushed there that only add to the merge
+// request's, and replaces the pull request's title and description where
+// the request names them.
+func (h *Handler) HandleUpdatePullRequest(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		HeadSHA string  `json:"headSha"`
+		Title   *string `json:"title"`
+		Body    *string `json:"body"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	u, err := h.service.UpdatePullRequest(r.Context(), user.ID, projectID, mrID, UpdatePullRequestInput(req))
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pullRequest": pullRequestResponse(u.PullRequest),
+		"pushed":      u.Pushed,
+		"broughtIn":   u.BroughtIn,
+		"textUpdated": u.TextUpdated,
+	})
 }
 
 // HandleDiff lists the files a merge request changes, and those of them

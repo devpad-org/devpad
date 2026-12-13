@@ -93,7 +93,7 @@ The forge takes one open pull request from a branch into a branch. If one is alr
 - **Your own account's**: the merge request links to it, and devpad says it did. That pull request keeps the title, description and draft state it has; the ones in the form aren't sent. This is how a pull request that opened without devpad hearing of it gets linked, as when the forge answered too late: press **Open pull request** again.
 - **Another account's**: devpad refuses and names the pull request.
 
-Once the pull request is open, the merge request links to it beside its branches, and **Open pull request** goes away: a merge request has one pull request at most. The merge request stays open, and can still be merged (except in a contribution project), closed or sent back to its task's agent, and devpad [follows the pull request](#following-pull-requests). Only you open pull requests: no agent or assistant can, and devpad never opens one by itself.
+Once the pull request is open, the merge request links to it beside its branches, and **Open pull request** goes away: a merge request has one pull request at most. The merge request stays open, and can still be merged (except in a contribution project), closed or sent back to its task's agent, and devpad [follows the pull request](#following-pull-requests). Later commits reach the pull request only when you [update it](#updating-pull-requests). Only you open pull requests: no agent or assistant can, and devpad never opens one by itself.
 
 Devpad pushes with your SSH key, as it does for syncing, to `git@github.com:you/widget.git` or the same on gitlab.com, so the key must be added to your account on the forge.
 
@@ -115,13 +115,29 @@ A pull request needs you when a maintainer approves it or asks for changes, when
 
 Devpad stops reading a pull request once it has merged, and once it's closed while its merge request is closed too. When it can't read one, the card says why. If the forge rejected your token, devpad doesn't send that token again until you save another under **Settings > Forges**. While the forge refuses calls for its rate limit, devpad waits until the time it gave.
 
+## Updating a pull request {#updating-pull-requests}
+
+A pull request doesn't follow its merge request by itself. When the task's agent answers a review with new commits, they reach the pull request only when you send them. While the pull request is open, its card says when commits are waiting to be pushed, and **Update pull request** on the card opens a form. In a [contribution project](#contribution-projects), the button is on the merge card instead, as its main action while commits wait.
+
+Devpad first reads the pull request's branch where it pushed it, on [your fork](#fork) or the upstream, since the upstream's maintainers can push to it too. Then:
+
+- **Only the merge request has new commits**: devpad pushes them, at the commit the merge request showed when you opened the form. It never forces.
+- **Only the pull request's branch has new commits**, as when a maintainer pushed a fix to it: devpad brings them into the merge request's branch, and the merge request moves to them. Its activity says the commits came from the pull request. For a task's branch, devpad does this only while the task's agent isn't working, since the agent's round would leave them out. Before the agent's next round, devpad moves the agent's checkout to them, or asks the agent to merge them where it can't, and tells the agent which commits came, quoting their messages as their authors', not yours. For a branch you published from your project workspace, `git pull` brings them into your workspace.
+- **Both have commits the other lacks**: devpad refuses, and says how many each has. It never pushes over anyone's commits.
+
+The pull request's card also says when devpad last read the pull request's branch at a commit devpad didn't push: **Someone pushed to its branch on the forge**. Bring those commits in with **Update pull request** before you send the merge request back to its task's agent. Otherwise the agent works without them, and its commits and theirs diverge. **Send back** warns you when this is the case.
+
+The form also edits the pull request's **Title** and **Description**. They start from the pull request's as the forge has them now, which a maintainer may have edited, and devpad sends them only if you change them. **Use the merge request's title and description** fills in the merge request's instead, which its task's agent rewrites each round, ending with `Fixes #N` as when you opened it. Editing them never moves the pull request into or out of draft.
+
+Devpad refuses to update a pull request that's closed or merged upstream, or whose branch is gone from your fork. It also refuses when the merge request has moved since you opened the form, when the project's fork is no longer the one the pull request's branch is on, and when the merge request no longer has commits devpad pushed, as after a rebase. Like opening one, updating a pull request uses your SSH key to read and push the branch, and only you can do it.
+
 ## Contribution projects {#contribution-projects}
 
 A contribution project is one whose changes reach its upstream only as pull requests, as when you contribute to a repository you don't maintain. Turn on **Changes land through pull requests** in the **Forge repository** card on the **Project** page. It's off until you turn it on, and the card marks it **Suggested** when your account can't push to the upstream. It needs an upstream on github.com or gitlab.com.
 
 In a contribution project:
 
-- Nothing merges into the protected branches in devpad. In place of **Merge**, a merge request's main action is **Open pull request**, then the pull request's link once it's open. The merge request becomes **Merged upstream** when the upstream's maintainers merge the pull request (see [Following pull requests](#following-pull-requests)).
+- Nothing merges into the protected branches in devpad. In place of **Merge**, a merge request's main action is **Open pull request**, then the pull request's link and **Update pull request** once it's open. The merge request becomes **Merged upstream** when the upstream's maintainers merge the pull request (see [Following pull requests](#following-pull-requests)).
 - Nothing merges automatically either. Turning the setting on unticks every branch under **Merge automatically**, and the **Branches** dialog takes no new tick there while it's on.
 - Devpad never pushes a protected branch upstream. The protected branches move only when devpad syncs them from the upstream, so a sync never finds one diverged. Commits merged in devpad before you turned the setting on stay on their branch, and the **Protected branches** card says so.
 - Starting a task whose branch is made from a protected branch syncs from the upstream first, so the task starts from the upstream's latest commit. A sync from the last minute counts. If the sync fails, or is still running after 20 seconds, the agent doesn't start, and the dialog says why: **Retry** tries again, and **Start anyway** starts the task from the branch as devpad last synced it. When the assistant starts a task and the sync fails, it tells you so. A task that starts by itself, once the tasks it's [blocked by](/docs/tasks#linked-tasks) are merged, starts from the last sync, since devpad uses your SSH key only when you ask.
@@ -145,6 +161,6 @@ Then turn on **Changes land through pull requests** if your changes are to reach
 
 - Your token is stored encrypted with the server's encryption key and never shown again, not even to you. If an admin changes that key, the card says to enter your token again.
 - Only devpad's server calls the forge, and only github.com's and gitlab.com's APIs. No workspace, sandbox, agent or pipeline job ever gets your token.
-- Devpad reads with it: who you are, the project's repository and your fork when you open the **Project** page, its issues when you open the **Issues** view or make a task from one, a task's issue when you open the task, where a pull request would go when you open a merge request's **Open pull request** form, and the repository your upstream is a fork of when you [contribute to it](#contributing-from-your-fork). Devpad keeps what it read of an issue for a minute, then asks the forge whether it changed.
+- Devpad reads with it: who you are, the project's repository and your fork when you open the **Project** page, its issues when you open the **Issues** view or make a task from one, a task's issue when you open the task, where a pull request would go when you open a merge request's **Open pull request** form, a pull request's title and description when you open its **Update pull request** form and where its branch goes when you update it, and the repository your upstream is a fork of when you [contribute to it](#contributing-from-your-fork). Devpad keeps what it read of an issue for a minute, then asks the forge whether it changed.
 - The one thing devpad reads with your token without your asking is the pull requests you opened from merge requests, which it [follows](#following-pull-requests) in the background until they merge.
-- Devpad writes with it only when you press a button: **Create fork** forks the upstream into your account, and **Open pull request** opens a pull request. No agent, assistant or background work ever writes to a forge.
+- Devpad writes with it only when you press a button: **Create fork** forks the upstream into your account, **Open pull request** opens a pull request, and **Update pull request** replaces a pull request's title and description where you changed them. No agent, assistant or background work ever writes to a forge.
