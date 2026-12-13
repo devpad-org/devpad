@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { watch } from 'vue'
+import { computed, watch } from 'vue'
 import type { AgentRun, AttentionItem } from '@/api/ai'
-import { attentionItemKey, useAttentionStore } from '@/stores/attention'
+import { attentionItemKey, pullRequestAttentionKey, useAttentionStore } from '@/stores/attention'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useProjectStore } from '@/stores/projects'
 import AttentionItemCard from '@/components/ide/AttentionItemCard.vue'
+import PullRequestAttentionCard from '@/components/inbox/PullRequestAttentionCard.vue'
 
-// The agents in this project waiting for the user, answered in place. Each
-// item opens where its work lives without leaving the shell.
+// What in this project waits for the user: agents, answered in place, and
+// pull requests something happened to upstream. Each item opens where its
+// work lives without leaving the shell.
 const props = defineProps<{
   items: AttentionItem[]
   // The project workspace, whose runs are the user's own assistant.
@@ -20,6 +22,9 @@ const emit = defineEmits<{ 'open-chat': [run: AgentRun] }>()
 const attention = useAttentionStore()
 const store = useActiveProjectStore()
 const projects = useProjectStore()
+
+// This project's pull requests that need the user.
+const pullRequests = computed(() => attention.pullRequests.filter((item) => item.projectId === store.projectId))
 
 interface ItemSource {
   detail: string
@@ -69,7 +74,13 @@ watch(
       <button class="all-link" @click="attention.panelOpen = true">All projects</button>
     </div>
     <div class="side-body inbox-body">
-      <p v-if="items.length === 0" class="side-empty">Nothing in this project needs you right now.</p>
+      <p v-if="items.length === 0 && pullRequests.length === 0" class="side-empty">Nothing in this project needs you right now.</p>
+      <PullRequestAttentionCard
+        v-for="item in pullRequests"
+        :key="pullRequestAttentionKey(item)"
+        :item="item"
+        @open-merge-request="store.selectedMergeRequestId = $event"
+      />
       <AttentionItemCard v-for="item in items" :key="attentionItemKey(item)" :item="item">
         <template #source>
           <span>{{ source(item).detail }}</span>

@@ -14,9 +14,10 @@ import (
 // stubForges answers where pull requests go and how opening one went.
 type stubForges struct {
 	forge.Service
-	target  forge.PullRequestTarget
-	opened  forge.OpenedPullRequest
-	openErr error
+	target   forge.PullRequestTarget
+	opened   forge.OpenedPullRequest
+	openErr  error
+	followed forge.FollowedPullRequest
 }
 
 func (s stubForges) PullRequestTarget(context.Context, int64, int64) (forge.PullRequestTarget, error) {
@@ -89,4 +90,74 @@ func TestMergeRequestForges(t *testing.T) {
 	if err := (mergeRequestForges{}).Check("Fix it", strings.Repeat("x", forge.MaxPullRequestBodyRunes+1)); !errors.Is(err, mergerequest.ErrInvalidInput) {
 		t.Errorf("a long description: %v", err)
 	}
+}
+
+func (s stubForges) PullRequestStatus(context.Context, int64, string, string, int64) (forge.FollowedPullRequest, error) {
+	return s.followed, nil
+}
+
+func TestMergeRequestForgesStatus(t *testing.T) {
+	ctx := context.Background()
+	pr := &mergerequest.PullRequest{Host: "github.com", Repo: "acme/widget", Number: 12}
+
+	t.Run("each of the forge's values has its own", func(t *testing.T) {
+		states := map[forge.PullRequestState]mergerequest.PullRequestState{
+			forge.PullRequestOpen:   mergerequest.PullRequestOpen,
+			forge.PullRequestClosed: mergerequest.PullRequestClosed,
+			forge.PullRequestMerged: mergerequest.PullRequestMerged,
+		}
+		reviews := map[forge.ReviewDecision]mergerequest.PullRequestReview{
+			forge.ReviewNone:             mergerequest.PullRequestReviewNone,
+			forge.ReviewApproved:         mergerequest.PullRequestApproved,
+			forge.ReviewChangesRequested: mergerequest.PullRequestChangesRequired,
+		}
+		checks := map[forge.ChecksState]mergerequest.ChecksState{
+			forge.ChecksNone:    mergerequest.ChecksNone,
+			forge.ChecksPending: mergerequest.ChecksPending,
+			forge.ChecksWaiting: mergerequest.ChecksWaiting,
+			forge.ChecksPassed:  mergerequest.ChecksPassed,
+			forge.ChecksFailed:  mergerequest.ChecksFailed,
+		}
+		for state, wantState := range states {
+			for review, wantReview := range reviews {
+				for check, wantCheck := range checks {
+					s := stubForges{followed: forge.FollowedPullRequest{
+						Reach:       forge.Reach{Status: forge.RepoOK},
+						PullRequest: &forge.PullRequestStatus{State: state, Review: review, Checks: forge.Checks{State: check, Total: 3, Failed: 1}, Merger: "maint"},
+						ChecksURL:   "https://github.com/acme/widget/pull/12/checks",
+					}}
+					got, err := mergeRequestForges{forges: s}.Status(ctx, 1, pr)
+					if err != nil {
+						t.Fatalf("%s/%s/%s: %v", state, review, check, err)
+					}
+					want := mergerequest.PullRequestReading{State: wantState, Review: wantReview, Merger: "maint",
+						Checks: mergerequest.PullRequestChecks{State: wantCheck, Total: 3, Failed: 1, URL: "https://github.com/acme/widget/pull/12/checks"}}
+					if *got != want {
+						t.Fatalf("got %+v, want %+v", got, want)
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("a value devpad doesn't know is an error", func(t *testing.T) {
+		for _, st := range []forge.PullRequestStatus{
+			{State: "reopened"},
+			{State: forge.PullRequestOpen, Review: "maybe"},
+			{State: forge.PullRequestOpen, Checks: forge.Checks{State: "flaky"}},
+		} {
+			s := stubForges{followed: forge.FollowedPullRequest{Reach: forge.Reach{Status: forge.RepoOK}, PullRequest: &st}}
+			if got, err := (mergeRequestForges{forges: s}).Status(ctx, 1, pr); err == nil {
+				t.Fatalf("%+v read as %+v", st, got)
+			}
+		}
+	})
+
+	t.Run("why devpad couldn't read it", func(t *testing.T) {
+		s := stubForges{followed: forge.FollowedPullRequest{Reach: forge.Reach{Status: forge.RepoTokenRejected, Host: "github.com", Label: "GitHub"}}}
+		got, err := mergeRequestForges{forges: s}.Status(ctx, 1, pr)
+		if err != nil || !strings.HasPrefix(got.Problem, "GitHub rejected your token") || !strings.HasSuffix(got.Problem, ".") || got.State != "" {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+	})
 }

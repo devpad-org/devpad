@@ -96,7 +96,49 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	if d.Task != nil {
 		body["task"] = taskSummaryResponse(d.Task)
 	}
+	if d.MergeRequest.PullRequest != nil {
+		// The page reads its merge request every few seconds while it
+		// shows, so devpad reads the pull request more often meanwhile.
+		h.service.WatchPullRequest(r.Context(), user.ID, projectID, mrID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"mergeRequest": body})
+}
+
+// HandlePullRequestSeen records that the user has seen what happened to a
+// merge request's pull request, which then no longer needs them.
+func (h *Handler) HandlePullRequestSeen(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	if err := h.service.PullRequestSeen(r.Context(), user.ID, projectID, mrID); err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// HandlePullRequestAttention lists the user's merge requests, in every
+// project, whose pull request needs them.
+func (h *Handler) HandlePullRequestAttention(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	mrs, err := h.service.PullRequestsNeedingYou(r.Context(), user.ID)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	items := make([]map[string]any, 0, len(mrs))
+	for _, mr := range mrs {
+		items = append(items, map[string]any{
+			"projectId":      mr.ProjectID,
+			"mergeRequestId": mr.ID,
+			"taskId":         mr.TaskID,
+			"title":          mr.Title,
+			"status":         mr.Status,
+			"pullRequest":    pullRequestResponse(mr.PullRequest),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // HandlePullRequestDraft says where a pull request from a merge request
@@ -542,6 +584,28 @@ func pullRequestResponse(pr *PullRequest) map[string]any {
 		"baseBranch": pr.BaseBranch,
 		"draft":      pr.Draft,
 		"openedAt":   pr.OpenedAt,
+		// What follows is as devpad last read it from the forge.
+		"state":        pr.State,
+		"forgeHeadSha": pr.ForgeHeadSHA,
+		"mergeSha":     pr.MergeSHA,
+		"merger":       pr.Merger,
+		"endedAt":      pr.EndedAt,
+		"review":       pr.Review,
+		"checks": map[string]any{
+			"state":   pr.Checks.State,
+			"total":   pr.Checks.Total,
+			"failed":  pr.Checks.Failed,
+			"pending": pr.Checks.Pending,
+			"url":     pr.Checks.URL,
+		},
+		"checkedAt": pr.CheckedAt,
+		// Why devpad couldn't read it last time it tried, as a sentence.
+		"followProblem": pr.FollowProblem,
+		// The merge request's commits it merged without.
+		"unmergedCommits": pr.UnmergedCommits,
+		// What happened to it that needs the user, until they open the
+		// merge request.
+		"needsYou": pr.NeedsYou,
 	}
 }
 

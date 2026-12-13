@@ -27,6 +27,7 @@ import { taskApi } from '@/api/tasks'
 import { branchActionError } from '@/components/project/branchErrors'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useAiModelStore } from '@/stores/aiModels'
+import { useAttentionStore } from '@/stores/attention'
 import { useToastStore } from '@/stores/toasts'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import type { Pipeline } from '@/api/pipelines'
@@ -93,6 +94,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   const projectStore = useActiveProjectStore()
   const git = useWorkspaceGitStore()
   const aiModelStore = useAiModelStore()
+  const attention = useAttentionStore()
   const toasts = useToastStore()
 
   const mr = ref<MergeRequestDetail | null>(null)
@@ -626,7 +628,47 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     if (gen !== generation) return
     const headChanged = mr.value?.headSha !== res.mergeRequest.headSha || mr.value?.status !== res.mergeRequest.status
     mr.value = res.mergeRequest
+    void markPullRequestSeen()
     if (headChanged || !diff.value) await Promise.all([loadDiff(gen), loadCommits(gen)])
+  }
+
+  // You have the merge request in front of you, so what happened to its
+  // pull request no longer needs you: once for each thing that happened.
+  let seenNeed = ''
+  async function markPullRequestSeen() {
+    const m = mr.value
+    const need = m?.pullRequest?.needsYou ?? ''
+    if (!m || !need) {
+      seenNeed = ''
+      return
+    }
+    const key = `${m.id}:${need}`
+    if (seenNeed === key || document.visibilityState !== 'visible') return
+    seenNeed = key
+    try {
+      await mergeRequestApi.pullRequestSeen(projectId.value, m.id)
+      attention.sawPullRequest(m.id)
+    } catch {
+      // The next refresh tries again.
+      seenNeed = ''
+    }
+  }
+
+  // Merged upstream, the change reaches the project's branches when devpad
+  // syncs from the upstream, which takes your SSH key, so you start it.
+  const syncing = ref(false)
+  async function syncFromUpstream() {
+    const id = projectId.value
+    syncing.value = true
+    try {
+      const res = await projectApi.syncUpstream(id)
+      const moved = res.branches.filter((b) => b.fastForwarded).map((b) => b.branch)
+      showNotice(moved.length ? `Fast-forwarded ${moved.join(', ')} from the upstream.` : 'Synced from the upstream: no protected branch was behind it.')
+    } catch (e) {
+      showError(errorText(e, 'Sync failed'))
+    } finally {
+      syncing.value = false
+    }
   }
 
   // The commits only add to the timeline, so it shows without them when
@@ -1215,6 +1257,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     pullRequestWarnings,
     canOpenPullRequest,
     openPullRequest,
+    syncing,
+    syncFromUpstream,
     strategy,
     pushAfterMerge,
     conflicts,

@@ -136,7 +136,7 @@ func (f *fakeProjects) Branches(context.Context, int64, int64) (*agent.RepoRefs,
 }
 
 func (f *fakeProjects) Compare(_ context.Context, _, _ int64, base, head string) (*agent.RepoComparison, error) {
-	return &agent.RepoComparison{Base: base, Head: head, Ahead: 2, Behind: 1}, nil
+	return &agent.RepoComparison{Base: base, Head: head, MergeBase: "base1", Ahead: 2, Behind: 1}, nil
 }
 
 func (f *fakeProjects) Diff(_ context.Context, _, _ int64, base, head string) (*agent.RepoDiff, error) {

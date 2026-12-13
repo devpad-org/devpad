@@ -36,7 +36,18 @@ const {
   taskBudgetStop,
   continueTask,
   continueError,
+  syncing,
+  syncFromUpstream,
 } = useMergeRequest()
+
+// How it merged: by you, by devpad on a review agent's approval, or
+// upstream, where its pull request merged.
+const mergedTitle = computed(() => {
+  const m = mr.value
+  if (!m) return ''
+  if (m.mergedBy === 'upstream') return `Merged upstream into ${m.targetBranch}`
+  return `${m.mergedBy === 'auto' ? 'Merged automatically' : 'Merged'} into ${m.targetBranch}`
+})
 
 // The pipeline keeps the merge request from merging, so merging asks first.
 const gateShut = computed(() => {
@@ -134,23 +145,41 @@ const gateShut = computed(() => {
 
     <section v-else class="card outcome-card" :class="`state-${mr.status}`">
       <span class="outcome-icon"><MrIcon :name="statusIcon" :size="18" /></span>
-      <div v-if="mr.status === 'merged'">
-        <strong>{{ mr.mergedBy === 'auto' ? 'Merged automatically' : 'Merged' }} into {{ mr.targetBranch }}</strong>
+      <div v-if="mr.status === 'merged'" class="outcome-text">
+        <strong>{{ mergedTitle }}</strong>
         <p class="muted outcome-detail">
-          as <span class="mono">{{ shortSha(mr.mergeSha) }}</span>
-          <span :title="fullTime(mr.mergedAt)"> &middot; {{ timeAgo(mr.mergedAt) }}</span>
+          <template v-if="mr.mergeSha">as <span class="mono">{{ shortSha(mr.mergeSha) }}</span></template>
+          <span :title="fullTime(mr.mergedAt)"><template v-if="mr.mergeSha"> &middot; </template>{{ timeAgo(mr.mergedAt) }}</span>
           <template v-if="mr.mergedBy === 'auto'"> &middot; after a review agent approved it</template>
+          <template v-if="mr.mergedBy === 'upstream' && mr.pullRequest">
+            &middot; pull request #{{ mr.pullRequest.number }}<template v-if="mr.pullRequest.merger"> by {{ mr.pullRequest.merger }}</template>
+          </template>
           <template v-if="mr.pipelineOverride">
             &middot; by you although {{ GATE_OVERRIDDEN[mr.pipelineOverride.state] }}<template v-if="mr.pipelineOverride.pipelineId">
               (#{{ mr.pipelineOverride.pipelineId }})</template
             >
           </template>
         </p>
+        <p v-if="mr.mergedBy === 'upstream'" class="muted outcome-detail">
+          {{ mr.targetBranch }} in devpad gets it when devpad syncs from the upstream, which takes your SSH key, so it waits for you.
+        </p>
       </div>
       <div v-else>
         <strong>Closed without merging</strong>
         <p class="muted outcome-detail" :title="fullTime(mr.updatedAt)">{{ timeAgo(mr.updatedAt) }}</p>
       </div>
+      <!-- After both outcomes, so the closed one stays the merged one's v-else. -->
+      <button
+        v-if="mr.status === 'merged' && mr.mergedBy === 'upstream' && project?.upstreamUrl"
+        class="btn btn-secondary btn-sm outcome-action"
+        :disabled="syncing"
+        title="Fetch the upstream and fast-forward the project's protected branches that are behind it"
+        @click="syncFromUpstream"
+      >
+        <span v-if="syncing" class="spinner spinner-sm" />
+        <MrIcon v-else name="retry" :size="13" />
+        Sync from upstream
+      </button>
     </section>
   </template>
 </template>
@@ -165,49 +194,6 @@ const gateShut = computed(() => {
 
 .budget-stop {
   margin: 0 var(--space-4) var(--space-3);
-}
-
-.checks {
-  list-style: none;
-}
-
-.check {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-}
-
-.check + .check {
-  border-top: 0.5px solid var(--border-hairline);
-}
-
-.check-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  color: var(--text-secondary);
-  background: var(--bg-neutral);
-}
-
-.check-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.check-title {
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-}
-
-.check-detail {
-  font-size: var(--font-size-xs);
-  color: var(--text-tertiary);
 }
 
 .conflicts {
@@ -305,6 +291,15 @@ const gateShut = computed(() => {
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
   font-size: var(--font-size-sm);
+}
+
+.outcome-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.outcome-action {
+  flex-shrink: 0;
 }
 
 .outcome-card strong {

@@ -39,6 +39,11 @@ const (
 	// agent approved it, into a branch the project merges into
 	// automatically.
 	MergedByAuto MergedBy = "auto"
+	// MergedByUpstream is the upstream merging the pull request the merge
+	// request became, as devpad read from its forge. Devpad merged nothing
+	// itself: the change reaches the project's branches when it syncs from
+	// the upstream.
+	MergedByUpstream MergedBy = "upstream"
 )
 
 // ReviewStatus tracks an agent review from start to submission.

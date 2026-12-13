@@ -724,6 +724,8 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/send-back", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandleSendBack)))
 	mux.Handle("GET /api/projects/{id}/merge-requests/{mrId}/pull-request", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandlePullRequestDraft)))
 	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/pull-request", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandleOpenPullRequest)))
+	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/pull-request/seen", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandlePullRequestSeen)))
+	mux.Handle("GET /api/pull-requests/attention", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandlePullRequestAttention)))
 
 	// AI API routes
 	mux.Handle("GET /api/ai/models", h.authMiddleware.RequireAuth(http.HandlerFunc(h.ai.HandleListModels)))

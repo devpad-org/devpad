@@ -78,6 +78,17 @@ type Service interface {
 	// branch of its target's name, which the merge request keeps. Only the
 	// user opens one.
 	OpenPullRequest(ctx context.Context, userID, projectID, mrID int64, in OpenPullRequestInput) (*PullRequest, error)
+	// WatchPullRequest says the user has the merge request on screen, so
+	// devpad reads its pull request, if it has one, more often for a while.
+	WatchPullRequest(ctx context.Context, userID, projectID, mrID int64)
+	// PullRequestSeen records that the user has seen what happened to the
+	// merge request's pull request, which then no longer needs them.
+	PullRequestSeen(ctx context.Context, userID, projectID, mrID int64) error
+	// PullRequestsNeedingYou lists the user's open merge requests, in every
+	// project, whose pull request needs them: a maintainer approved it or
+	// asked for changes, or it closed, or merged without commits of its
+	// merge request, since they last opened the merge request.
+	PullRequestsNeedingYou(ctx context.Context, userID int64) ([]*MergeRequest, error)
 
 	// TaskReadyForReview opens or updates the task's merge request.
 	TaskReadyForReview(ctx context.Context, t *task.Task, summary string)
@@ -117,7 +128,8 @@ type Service interface {
 	// decided.
 	BranchPipelineFinished(ctx context.Context, m BranchPipelineEnd)
 	project.SettingsListener
-	// Reconcile settles agent reviews interrupted by a server restart.
+	// Reconcile settles agent reviews interrupted by a server restart, and
+	// starts following the pull requests merge requests became.
 	Reconcile(ctx context.Context) error
 	Shutdown(ctx context.Context) error
 }
@@ -224,6 +236,9 @@ type service struct {
 	// sub-agents a run leaves running, and a continued run share one limit.
 	// See forgetReviewBudgets.
 	reviewBudgets map[int64]*domain.Budget
+	// follow is what devpad knows of the pull requests it follows beyond
+	// the database.
+	follow *follower
 }
 
 // Listener is told of a merge request's life, each time once it is
@@ -294,6 +309,7 @@ func NewService(d Deps) Service {
 		rootCancel:    cancel,
 		locks:         make(map[string]*sync.Mutex),
 		reviewBudgets: make(map[int64]*domain.Budget),
+		follow:        newFollower(),
 	}
 }
 
@@ -2079,16 +2095,7 @@ func (s *service) mergeLocked(ctx context.Context, userID, projectID, mrID int64
 	if err := s.repo.Update(ctx, mr); err != nil {
 		return nil, err
 	}
-	s.ended(ctx, mr)
-	s.removeReviewSandboxes(ctx, mr, "the merge request was merged")
-	if mr.TaskID != 0 {
-		if _, err := s.tasks.Merged(ctx, userID, projectID, mr.TaskID); err != nil && !errors.Is(err, task.ErrNotFound) {
-			log.Printf("merge request %d: closing task %d: %v", mr.ID, mr.TaskID, err)
-		}
-	}
-	// Once the merge is done, task closed included, no approval of it is
-	// left to decide.
-	s.settleApprovalsOf(ctx, mr)
+	s.closeMerged(ctx, mr, "the merge request was merged")
 
 	out := &MergeResult{MergeRequest: mr}
 	if in.Push {
@@ -2367,6 +2374,7 @@ func (s *service) Reconcile(ctx context.Context) error {
 	// request follows its pipeline (followOpen).
 	s.spawn(s.followOpen)
 	s.spawn(s.markOpen)
+	s.spawn(s.followPullRequests)
 	return nil
 }
 

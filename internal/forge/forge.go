@@ -227,6 +227,12 @@ type Forge interface {
 	// with an *APIError where the forge refuses it, as for a base branch it
 	// doesn't have or a branch with nothing the base lacks.
 	OpenPullRequest(ctx context.Context, token, path string, spec PullRequestSpec) (PullRequest, error)
+	// PullRequestStatus reads a pull request of the repository at path as
+	// it is now: open, closed or merged, its maintainers' decision and its
+	// checks. Given the answers a read kept in cond, it asks the forge only
+	// whether they changed. It fails with ErrPullRequestNotFound where the
+	// repository has no such pull request that the token can see.
+	PullRequestStatus(ctx context.Context, token, path string, number int64, cond *Conditional) (PullRequestStatus, error)
 }
 
 // New returns the API client for a host.

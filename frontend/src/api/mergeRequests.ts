@@ -23,9 +23,9 @@ export interface MergeRequest {
   baseSha: string
   mergeSha: string
   mergedAt: string | null
-  // Who merged it: the user, or devpad once a review agent approved it.
-  // Empty until it is merged.
-  mergedBy: 'user' | 'auto' | ''
+  // Who merged it: the user, devpad once a review agent approved it, or
+  // the upstream, where its pull request merged. Empty until it is merged.
+  mergedBy: 'user' | 'auto' | 'upstream' | ''
   // You merged it although its pipeline hadn't let it through: how the
   // merge gate stood then, and the pipeline that stood. Null otherwise.
   pipelineOverride: PipelineOverride | null
@@ -61,6 +61,57 @@ export interface PullRequest {
   baseBranch: string
   draft: boolean
   openedAt: string
+  // What follows is as devpad last read it from the forge, which it does
+  // every few minutes while the pull request is open, and more often while
+  // its merge request is on screen.
+  state: PullRequestState
+  // The commit its branch is at on the forge, which a maintainer's push can
+  // move past headSha.
+  forgeHeadSha: string
+  // Once it merged: the commit the forge merged it as, and who merged it.
+  mergeSha: string
+  merger: string
+  // When it merged or closed.
+  endedAt: string | null
+  review: PullRequestReview
+  checks: PullRequestChecks
+  // When devpad last read it, null before it has.
+  checkedAt: string | null
+  // Why devpad couldn't read it last time it tried, as a sentence.
+  followProblem: string
+  // The merge request's commits it merged without: they came after devpad
+  // pushed it, so the merge request stayed open.
+  unmergedCommits: number
+  // What happened to it that you haven't seen, until you open the merge
+  // request.
+  needsYou: PullRequestNeed
+}
+
+export type PullRequestState = 'open' | 'closed' | 'merged'
+// What the upstream's maintainers decided of it, '' for neither.
+export type PullRequestReview = '' | 'approved' | 'changes_requested'
+export type PullRequestNeed = '' | 'approved' | 'changes_requested' | 'closed' | 'merged'
+
+// What a pull request's checks came to: never their output, which is on
+// the forge. '' where it has none; waiting where they wait for a
+// maintainer to let them run.
+export interface PullRequestChecks {
+  state: '' | 'pending' | 'waiting' | 'passed' | 'failed'
+  total: number
+  failed: number
+  pending: number
+  // The forge's page of them.
+  url: string
+}
+
+// A merge request, in any project, whose pull request needs you.
+export interface PullRequestAttention {
+  projectId: number
+  mergeRequestId: number
+  taskId: number
+  title: string
+  status: MergeRequestStatus
+  pullRequest: PullRequest
 }
 
 // Where a pull request from the project goes, and whether one can open.
@@ -374,6 +425,17 @@ export const mergeRequestApi = {
     input: { title: string; body: string; draft: boolean; headSha: string },
   ): Promise<{ pullRequest: PullRequest; existing: boolean }> {
     return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/pull-request`, input)
+  },
+
+  // Says you've seen what happened to the merge request's pull request,
+  // which then no longer needs you.
+  pullRequestSeen(projectId: number, id: number): Promise<void> {
+    return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/pull-request/seen`, {})
+  },
+
+  // Your merge requests, in every project, whose pull request needs you.
+  pullRequestAttention(): Promise<{ items: PullRequestAttention[] }> {
+    return apiClient.get('/api/pull-requests/attention')
   },
 
   // Starts the task's agent again on the feedback, with an optional note.

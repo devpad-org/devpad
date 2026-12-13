@@ -17,6 +17,7 @@ export const DOC_LINKS = {
   issues: '/docs/forges#issues',
   projectFork: '/docs/forges#fork',
   pullRequests: '/docs/forges#pull-requests',
+  followingPullRequests: '/docs/forges#following-pull-requests',
   previews: '/docs/projects#previews',
   runConfigurations: '/docs/projects#run-configurations',
   protectedBranches: '/docs/branches#protected-branches',

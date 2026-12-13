@@ -68,6 +68,34 @@ type PullRequest struct {
 	// it, so it has the title and description it had, not those asked for.
 	// Only OpenPullRequest sets it.
 	Existing bool
+
+	// What follows is the pull request as devpad last read it from its
+	// forge, which it does in the background while it is open.
+
+	// State is open, closed or merged.
+	State PullRequestState
+	// ForgeHeadSHA is the commit its branch is at on the forge, which a
+	// maintainer's push can move past HeadSHA.
+	ForgeHeadSHA string
+	// MergeSHA is the commit the forge merged it as, Merger the login of
+	// who merged it, and EndedAt when it merged or closed.
+	MergeSHA string
+	Merger   string
+	EndedAt  *time.Time
+	// Review is what the upstream's maintainers decided of it.
+	Review PullRequestReview
+	Checks PullRequestChecks
+	// CheckedAt is when devpad last read it, nil before it has.
+	CheckedAt *time.Time
+	// FollowProblem says, as a sentence, why devpad couldn't read it last
+	// time it tried, empty where it could.
+	FollowProblem string
+	// UnmergedCommits counts the commits of the merge request it merged
+	// without, which moved on after devpad pushed it, and so stayed open.
+	UnmergedCommits int
+	// NeedsYou is what happened to it that the user hasn't seen since,
+	// until they next open the merge request.
+	NeedsYou PullRequestNeed
 }
 
 // PullRequestTarget is where a pull request from a project's merge requests
@@ -134,6 +162,10 @@ type PullRequests interface {
 	// the branch into the base already. It fails with
 	// ErrPullRequestRefused, saying why, where the forge didn't open it.
 	Open(ctx context.Context, userID, projectID int64, spec PullRequestSpec) (*OpenedPullRequest, error)
+	// Status reads a pull request a merge request became as its forge has
+	// it now, with the token of the user whose it is, in the background:
+	// Problem says why it couldn't, as for a token the forge rejected.
+	Status(ctx context.Context, userID int64, pr *PullRequest) (*PullRequestReading, error)
 }
 
 // PullRequestDraft is what opening a pull request from a merge request
