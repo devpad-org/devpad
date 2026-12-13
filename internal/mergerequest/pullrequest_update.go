@@ -246,7 +246,10 @@ func (s *service) UpdatePullRequest(ctx context.Context, userID, projectID, mrID
 	}
 	if in.Title != nil {
 		if err := s.pullRequests.Edit(ctx, userID, pr, title, body); err != nil {
-			if out.Pushed > 0 || out.BroughtIn > 0 {
+			switch {
+			case out.Replaced > 0:
+				return nil, fmt.Errorf("the pull request's branch was replaced, but not its title and description: %w", err)
+			case out.Pushed > 0 || out.BroughtIn > 0:
 				return nil, fmt.Errorf("the commits went, but not the title and description: %w", err)
 			}
 			return nil, err

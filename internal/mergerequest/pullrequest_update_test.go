@@ -281,6 +281,27 @@ func TestUpdatePullRequestReplacesABranchThatDroppedCommits(t *testing.T) {
 	}
 }
 
+func TestUpdatePullRequestSaysTheBranchWasReplacedWhereTheTextWasRefused(t *testing.T) {
+	e := setup(t)
+	mr, forge := e.openPullRequest(t)
+	// Going back to an older commit pushes no commit, but replaces the
+	// branch all the same.
+	e.nextRound(t, "head0")
+	e.compares("head1", "head0", 0, 1)
+	e.forkAt("head1")
+	forge.mu.Lock()
+	forge.editErr = fmt.Errorf("%w: GitHub refused: Validation Failed", ErrPullRequestRefused)
+	forge.mu.Unlock()
+	title, body := "Add a cart", "Handles carts."
+	_, err := e.update(mr.ID, UpdatePullRequestInput{HeadSHA: "head0", Replace: "head1", Title: &title, Body: &body})
+	if !errors.Is(err, ErrPullRequestRefused) || !strings.Contains(err.Error(), "the pull request's branch was replaced, but not its title and description") {
+		t.Fatalf("got %v", err)
+	}
+	if got := e.pullRequest(t, mr.ID).HeadSHA; got != "head0" {
+		t.Fatalf("recorded the pull request's branch at %s", got)
+	}
+}
+
 func TestUpdatePullRequestNeverReplacesCommitsPushedSince(t *testing.T) {
 	e := setup(t)
 	mr, _ := e.openPullRequest(t)

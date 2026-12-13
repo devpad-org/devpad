@@ -401,8 +401,9 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     const b = pullRequestBranch.value
     return !!b && b.ahead > 0 && b.behind === 0
   })
-  // The merge request and its pull request no longer share what devpad
-  // pushed, as after a rebase, which an update can't push over.
+  // The merge request no longer has commits of its pull request's branch,
+  // as after a rebase, or devpad couldn't compare the two: an update
+  // replaces the pull request's branch, at your word for what it drops.
   const pullRequestRewritten = computed(() => {
     const b = pullRequestBranch.value
     return !!b && (b.behind > 0 || b.uncounted)
@@ -1375,9 +1376,12 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     const { pushed, broughtIn, replaced, textUpdated } = res
     const said: string[] = []
     if (replaced) {
+      const branch = mr.value?.sourceBranch ?? 'the merge request'
+      // A branch that went back to an older commit pushes none of its own.
       said.push(
-        `Replaced the branch of pull request #${number} with ${mr.value?.sourceBranch ?? 'the merge request'}'s: ` +
-          `${plural(pushed, 'commit')} in place of ${replaced}.`,
+        pushed
+          ? `Replaced the branch of pull request #${number} with ${branch}'s: ${plural(pushed, 'commit')} in place of ${replaced}.`
+          : `Replaced the branch of pull request #${number} with ${branch}'s, dropping ${plural(replaced, 'commit')}.`,
       )
     } else if (pushed) said.push(`Pushed ${plural(pushed, 'commit')} to pull request #${number}.`)
     if (broughtIn) {

@@ -105,28 +105,30 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <p v-if="pullRequestRewritten" class="notice notice-warning notice-row pop-notice">
-          <MrIcon name="warning" :size="13" />
-          <span>
-            <span class="mono">{{ mr.sourceBranch }}</span> no longer has
-            <template v-if="pullRequestBranch && pullRequestBranch.behind">{{ plural(pullRequestBranch.behind, 'commit') }}</template>
-            <template v-else>every commit</template>
-            of the pull request's branch, as after a rebase. Updating replaces the pull request's branch on
-            <span class="mono">{{ pr.headRepo }}</span> with <span class="mono">{{ mr.sourceBranch }}</span> at
-            <span class="mono">{{ shortSha(updateHead) }}</span>, dropping them, only if nobody has pushed there since devpad last pushed or
-            read it at <span class="mono">{{ shortSha(pr.headSha) }}</span>.
-            <DocLink topic="rebasedPullRequests" label="Rebasing a pull request" />
-          </span>
-        </p>
-        <!-- Whose commits go, a maintainer's that devpad brought in among them. -->
-        <ul v-if="pullRequestRewritten && dropped.length" class="dropped" aria-label="Commits replacing the branch drops">
-          <li v-for="c in dropped" :key="c.sha" class="dropped-commit">
-            <span class="mono dropped-sha">{{ shortSha(c.sha) }}</span>
-            <span class="dropped-subject">{{ c.subject }}</span>
-            <span class="dropped-author">{{ c.author }}</span>
-          </li>
-          <li v-if="pullRequestBranch?.dropped?.truncated" class="dropped-commit dropped-more">and more</li>
-        </ul>
+        <template v-if="pullRequestRewritten">
+          <p class="notice notice-warning notice-row pop-notice">
+            <MrIcon name="warning" :size="13" />
+            <span>
+              <span class="mono">{{ mr.sourceBranch }}</span> no longer has
+              <template v-if="pullRequestBranch && pullRequestBranch.behind">{{ plural(pullRequestBranch.behind, 'commit') }}</template>
+              <template v-else>every commit</template>
+              of the pull request's branch, as after a rebase. Updating replaces the pull request's branch on
+              <span class="mono">{{ pr.headRepo }}</span> with <span class="mono">{{ mr.sourceBranch }}</span> at
+              <span class="mono">{{ shortSha(updateHead) }}</span>, dropping them, only if nobody has pushed there since devpad last pushed or
+              read it at <span class="mono">{{ shortSha(pr.headSha) }}</span>.
+              <DocLink topic="rebasedPullRequests" label="Rebasing a pull request" />
+            </span>
+          </p>
+          <!-- Whose commits go, a maintainer's that devpad brought in among them. -->
+          <ul v-if="dropped.length" class="dropped" aria-label="Commits replacing the branch drops">
+            <li v-for="c in dropped" :key="c.sha" class="dropped-commit">
+              <span class="mono dropped-sha">{{ shortSha(c.sha) }}</span>
+              <span class="dropped-subject">{{ c.subject }}</span>
+              <span class="dropped-author">{{ c.author }}</span>
+            </li>
+            <li v-if="pullRequestBranch?.dropped?.truncated" class="dropped-commit dropped-more">and more</li>
+          </ul>
+        </template>
         <p v-else-if="updateWaiting" class="pop-route">
           Pushes {{ plural(pullRequestBranch?.ahead ?? 0, 'commit') }} of <span class="mono">{{ mr.sourceBranch }}</span>, up to
           <span class="mono">{{ shortSha(updateHead) }}</span>, to <span class="mono">{{ pr.headRepo }}</span>, after checking nobody pushed
