@@ -34,6 +34,7 @@ const {
   pullRequestBranch,
   updateWaiting,
   pullRequestRewritten,
+  updateReplaces,
   fillMergeRequestText,
   updatePullRequest,
 } = useMergeRequest()
@@ -50,6 +51,12 @@ const titleInput = ref<HTMLInputElement | null>(null)
 const pr = computed(() => mr.value?.pullRequest ?? null)
 // The commits of the pull request's branch replacing it drops.
 const dropped = computed(() => pullRequestBranch.value?.dropped?.commits ?? [])
+// What devpad couldn't do to show what replacing drops, where it couldn't.
+const unlisted = computed(() =>
+  pullRequestBranch.value?.behind
+    ? "list the commits of the pull request's branch it no longer has"
+    : "compare it with the pull request's branch",
+)
 const text = computed(() => (updateText.value && !updateText.value.problem ? updateText.value : null))
 // The merge request has moved since the popover opened, so the commit it
 // would push isn't the one it shows now.
@@ -105,14 +112,12 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <template v-if="pullRequestRewritten">
+        <template v-if="updateReplaces && pullRequestBranch">
           <p class="notice notice-warning notice-row pop-notice">
             <MrIcon name="warning" :size="13" />
             <span>
-              <span class="mono">{{ mr.sourceBranch }}</span> no longer has
-              <template v-if="pullRequestBranch && pullRequestBranch.behind">{{ plural(pullRequestBranch.behind, 'commit') }}</template>
-              <template v-else>every commit</template>
-              of the pull request's branch, as after a rebase. Updating replaces the pull request's branch on
+              <span class="mono">{{ mr.sourceBranch }}</span> no longer has {{ plural(pullRequestBranch.behind, 'commit') }} of the pull
+              request's branch, as after a rebase. Updating replaces the pull request's branch on
               <span class="mono">{{ pr.headRepo }}</span> with <span class="mono">{{ mr.sourceBranch }}</span> at
               <span class="mono">{{ shortSha(updateHead) }}</span>, dropping them, only if nobody has pushed there since devpad last pushed or
               read it at <span class="mono">{{ shortSha(pr.headSha) }}</span>.
@@ -120,15 +125,25 @@ onUnmounted(() => {
             </span>
           </p>
           <!-- Whose commits go, a maintainer's that devpad brought in among them. -->
-          <ul v-if="dropped.length" class="dropped" aria-label="Commits replacing the branch drops">
+          <ul class="dropped" aria-label="Commits replacing the branch drops">
             <li v-for="c in dropped" :key="c.sha" class="dropped-commit">
               <span class="mono dropped-sha">{{ shortSha(c.sha) }}</span>
               <span class="dropped-subject">{{ c.subject }}</span>
               <span class="dropped-author">{{ c.author }}</span>
             </li>
-            <li v-if="pullRequestBranch?.dropped?.truncated" class="dropped-commit dropped-more">and more</li>
+            <li v-if="pullRequestBranch.dropped?.truncated" class="dropped-commit dropped-more">and more</li>
           </ul>
         </template>
+        <!-- Devpad couldn't count or list what replacing drops, so this update replaces nothing. -->
+        <p v-else-if="pullRequestRewritten" class="notice notice-warning notice-row pop-notice">
+          <MrIcon name="warning" :size="13" />
+          <span>
+            <span class="mono">{{ mr.sourceBranch }}</span> has moved from what devpad pushed, and devpad couldn't {{ unlisted }}.
+            Updating reads that branch first and replaces nothing: it pushes or brings in commits where one branch only adds to the other,
+            and otherwise says so, and then lists what replacing the branch would drop, for you to agree to.
+            <DocLink topic="rebasedPullRequests" label="Rebasing a pull request" />
+          </span>
+        </p>
         <p v-else-if="updateWaiting" class="pop-route">
           Pushes {{ plural(pullRequestBranch?.ahead ?? 0, 'commit') }} of <span class="mono">{{ mr.sourceBranch }}</span>, up to
           <span class="mono">{{ shortSha(updateHead) }}</span>, to <span class="mono">{{ pr.headRepo }}</span>, after checking nobody pushed
@@ -213,8 +228,8 @@ onUnmounted(() => {
           <button class="btn btn-primary btn-sm" :disabled="busy || !canUpdate" @click="updatePullRequest">
             <span v-if="busy" class="spinner spinner-sm" />
             <MrIcon v-else name="retry" :size="13" />
-            <template v-if="busy">{{ pullRequestRewritten ? 'Replacing…' : 'Updating…' }}</template>
-            <template v-else>{{ pullRequestRewritten ? 'Replace branch and update' : 'Update pull request' }}</template>
+            <template v-if="busy">{{ updateReplaces ? 'Replacing…' : 'Updating…' }}</template>
+            <template v-else>{{ updateReplaces ? 'Replace branch and update' : 'Update pull request' }}</template>
           </button>
         </div>
       </div>

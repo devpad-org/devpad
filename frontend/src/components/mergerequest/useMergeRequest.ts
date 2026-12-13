@@ -402,11 +402,21 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     return !!b && b.ahead > 0 && b.behind === 0
   })
   // The merge request no longer has commits of its pull request's branch,
-  // as after a rebase, or devpad couldn't compare the two: an update
-  // replaces the pull request's branch, at your word for what it drops.
+  // as after a rebase, or devpad couldn't compare the two: the card and the
+  // form warn of it, and an update replaces the pull request's branch once
+  // devpad lists what that drops (updateReplaces).
   const pullRequestRewritten = computed(() => {
     const b = pullRequestBranch.value
     return !!b && (b.behind > 0 || b.uncounted)
+  })
+  // An update replaces the pull request's branch only once devpad has
+  // counted and listed the commits that drops, for you to see as you agree.
+  // Where it couldn't compare the two, a plain update reads the pull
+  // request's branch first and replaces nothing, which lets it compare them
+  // next time.
+  const updateReplaces = computed(() => {
+    const b = pullRequestBranch.value
+    return !!b && b.behind > 0 && (b.dropped?.commits.length ?? 0) > 0
   })
   // An open merge request of a project with an upstream can become a pull
   // request there, once.
@@ -1356,14 +1366,22 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     }
     // Where the merge request no longer has commits devpad pushed, as after
     // a rebase, the update replaces the pull request's branch, from the
-    // commit the popover showed it at.
-    const replace = pullRequestRewritten.value ? pr.headSha : undefined
+    // commit the popover showed it at, with what that drops listed.
+    const replace = updateReplaces.value ? pr.headSha : undefined
     void act(async () => {
-      const res = await mergeRequestApi.updatePullRequest(projectId.value, mrId.value, {
-        headSha: updateHead.value,
-        ...(sendText ? { title: updateTitle.value.trim(), body: updateBody.value } : {}),
-        ...(replace ? { replace } : {}),
-      })
+      let res: PullRequestUpdate
+      try {
+        res = await mergeRequestApi.updatePullRequest(projectId.value, mrId.value, {
+          headSha: updateHead.value,
+          ...(sendText ? { title: updateTitle.value.trim(), body: updateBody.value } : {}),
+          ...(replace ? { replace } : {}),
+        })
+      } catch (e) {
+        // The update read the pull request's branch before it refused, so
+        // devpad may now compare the two, and list what replacing drops.
+        void refresh()
+        throw e
+      }
       updateOpen.value = false
       updateText.value = null
       showNotice(updateSummary(res, pr.number))
@@ -1543,6 +1561,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     pullRequestBranch,
     updateWaiting,
     pullRequestRewritten,
+    updateReplaces,
     fillMergeRequestText,
     updatePullRequest,
     syncing,

@@ -94,7 +94,9 @@ const rows = computed<Row[]>(() => {
       title: b.behind
         ? `${mr.value?.sourceBranch} no longer has ${commits(b.behind)} of the pull request's branch`
         : `${mr.value?.sourceBranch} has moved from what devpad pushed`,
-      detail: 'as after a rebase: Update pull request replaces its branch on the forge',
+      detail: b.behind
+        ? 'as after a rebase: Update pull request replaces its branch on the forge'
+        : "devpad couldn't compare the two: Update pull request reads its branch first",
     })
   }
   if (b?.forgeMoved) {
