@@ -3,7 +3,8 @@ import { computed, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { currentTheme, terminalFontFamily, terminalTheme } from '@/theme'
+import { currentTheme, terminalTheme } from '@/theme'
+import { codeFontFamily, codeFontReady } from '@/utils/codeFont'
 import { useServiceStore } from '@/stores/services'
 import { serviceTypeLabel } from '@/components/ide/serviceCatalog'
 
@@ -112,8 +113,10 @@ function connect() {
   terminal = new Terminal({
     cursorBlink: true,
     fontSize: 13,
-    lineHeight: 1.2,
-    fontFamily: terminalFontFamily,
+    // The font's own line, which sets a row of text comfortably and is the
+    // one height at which the lines of a box or a tree meet.
+    lineHeight: 1,
+    fontFamily: codeFontFamily(),
     fontWeight: '400',
     fontWeightBold: '700',
     letterSpacing: 0,
@@ -246,11 +249,20 @@ function disconnect() {
   reconnectAttempt = 0
 }
 
-onMounted(() => {
+// The terminal opens once its font is there (see codeFontReady); until
+// then there is none for a change of workspace to replace.
+let fontReady = false
+let unmounted = false
+
+onMounted(async () => {
+  await codeFontReady()
+  if (unmounted) return
+  fontReady = true
   connect()
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   disconnect()
 })
 
@@ -260,7 +272,7 @@ watch(currentTheme, () => {
 
 watch(() => props.workspaceId, () => {
   disconnect()
-  connect()
+  if (fontReady) connect()
 })
 
 watch(() => props.visible, (visible) => {
@@ -366,7 +378,7 @@ watch(() => props.visible, (visible) => {
   height: 100%;
   width: 100%;
   background: var(--terminal-bg);
-  font-family: var(--font-terminal);
+  font-family: var(--font-mono);
   font-synthesis: none;
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;
@@ -379,7 +391,7 @@ watch(() => props.visible, (visible) => {
 }
 
 .terminal-body :deep(.xterm-rows) {
-  font-family: var(--font-terminal);
+  font-family: var(--font-mono);
   font-synthesis: none;
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;

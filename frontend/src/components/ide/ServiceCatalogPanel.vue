@@ -281,7 +281,7 @@ async function deployService(row: CatalogRow) {
   color: var(--text-tertiary);
   font-size: var(--font-size-2xs);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
 }
 

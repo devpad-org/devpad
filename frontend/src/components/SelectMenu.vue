@@ -484,7 +484,7 @@ onUnmounted(() => {
   align-self: flex-start;
   font-size: var(--font-size-xs);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
   color: var(--text-tertiary);
 }

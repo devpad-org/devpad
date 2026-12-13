@@ -272,7 +272,7 @@ async function onRunAgain() {
 .fact dt {
   font-size: var(--font-size-2xs);
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
   color: var(--text-tertiary);
 }
@@ -299,7 +299,7 @@ async function onRunAgain() {
 .pv-label {
   font-size: var(--font-size-2xs);
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
   color: var(--text-tertiary);
 }

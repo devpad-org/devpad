@@ -14,12 +14,35 @@
 
   --ide-header-title-size: var(--font-size-xs);
 
+  /* Tracking. Geist is spaced for text, so a title's step is set a little
+     tighter, the more the larger it is, and a label in capitals, which a font
+     spaces to sit beside lowercase, a little wider. Text at md and under
+     keeps the font's own spacing. A rule that sets a title at lg, xl or 2xl
+     sets the tracking of that step with it; an uppercase label takes
+     --tracking-caps. */
+  --tracking-lg: -0.01em;
+  --tracking-xl: -0.015em;
+  --tracking-2xl: -0.02em;
+  --tracking-caps: 0.05em;
+
   /* Typography */
   /* Geist and Geist Mono are loaded in fonts.css. What follows them shows
      only until they arrive, so it names each system's own UI and code font. */
   --font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'Geist Mono Variable', 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
-  --font-terminal: ui-monospace, 'SFMono-Regular', Menlo, Monaco, 'Cascadia Mono', 'DejaVu Sans Mono', 'Liberation Mono', Consolas, 'Courier New', monospace;
+
+  /* Code is set with Geist Mono's coding ligatures, its `ss11` set: => != <=
+     and the like drawn as one sign, each still as wide as the characters it
+     stands for. Only code takes it: the editors, which read this token, and
+     the fenced code blocks of what people and agents write. A terminal, a
+     log, the docs' examples, inline code and the commands, branch names and
+     paths the UI shows never do: there every character is read for itself. */
+  --font-features-code: 'ss11';
+
+  /* The widest a column of text to read is set: just under 100 characters of
+     md text, and 80 columns of a code block. Wider, the eye loses its place
+     coming back to the start of the next line. */
+  --reading-width: 660px;
 
   /* Spacing */
   --space-1: 4px;
@@ -107,6 +130,10 @@ pre {
   font-family: var(--font-mono);
 }
 
+pre > code {
+  font-feature-settings: var(--font-features-code);
+}
+
 /* A browser makes these bold by itself: 700, or for b and strong "bolder",
    which inside a 600 heading is 900. The fonts have every weight to give, so
    without this they would be far heavier than anything the UI sets, whose
@@ -114,6 +141,12 @@ pre {
    class that sets a weight still does. */
 :where(b, strong, th, h1, h2, h3, h4, h5, h6) {
   font-weight: 600;
+}
+
+/* A title that runs to a second line breaks into lines of like length rather
+   than leave a word or two on the last. */
+:where(h1, h2, h3, h4, h5, h6) {
+  text-wrap: balance;
 }
 
 :focus-visible {

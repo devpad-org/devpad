@@ -99,6 +99,7 @@ const emit = defineEmits<{
 
 .modal-title {
   font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
   font-weight: 600;
 }
 
@@ -128,10 +129,10 @@ const emit = defineEmits<{
 }
 
 .fingerprint-row dt {
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
+  color: var(--text-tertiary);
+  font-size: var(--font-size-2xs);
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
 }
 

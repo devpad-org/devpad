@@ -197,7 +197,7 @@
   height: 30px;
   background: var(--ide-surface-bg);
   border-bottom: 0.5px solid var(--border-subtle);
-  font-size: var(--font-size-2xs);
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-tertiary);
   text-align: left;

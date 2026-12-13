@@ -338,7 +338,6 @@ function formatDate(dateStr: string) {
   font-weight: 600;
   border-radius: var(--radius-md);
   transition: all var(--transition-fast);
-  letter-spacing: 0.01em;
 }
 
 .btn-open {

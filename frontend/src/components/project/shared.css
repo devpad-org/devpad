@@ -17,6 +17,7 @@
 
 .page-title {
   font-size: var(--font-size-2xl);
+  letter-spacing: var(--tracking-2xl);
   font-weight: 500;
   margin-bottom: var(--space-1);
   overflow-wrap: anywhere;

@@ -130,6 +130,7 @@ function handleSubmit() {
 
 .modal-title {
   font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
   font-weight: 600;
 }
 

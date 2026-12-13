@@ -330,6 +330,7 @@ async function dismissConversion() {
 
 .hero-name {
   font-size: var(--font-size-xl);
+  letter-spacing: var(--tracking-xl);
   font-weight: 600;
   line-height: 1.2;
   color: var(--text-primary);
@@ -404,13 +405,14 @@ async function dismissConversion() {
 .stat-label {
   font-size: var(--font-size-2xs);
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
   color: var(--text-tertiary);
 }
 
 .stat-value {
   font-size: var(--font-size-2xl);
+  letter-spacing: var(--tracking-2xl);
   font-weight: 600;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
@@ -421,6 +423,7 @@ async function dismissConversion() {
   align-items: center;
   gap: var(--space-2);
   font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
   line-height: 1.6;
 }
 
@@ -572,6 +575,7 @@ async function dismissConversion() {
 
   .stat-value {
     font-size: var(--font-size-xl);
+    letter-spacing: var(--tracking-xl);
   }
 }
 

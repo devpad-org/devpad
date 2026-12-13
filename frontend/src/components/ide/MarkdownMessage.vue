@@ -101,15 +101,23 @@ async function onClick(event: MouseEvent): Promise<void> {
   margin: 0 0 var(--space-2);
 }
 
+/* Text keeps to a line that can be read, however wide the place it is shown
+   in; code and tables take the room they need. */
+:where(.markdown-body) :deep(:is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6)) {
+  max-width: var(--reading-width);
+}
+
 /* After the rules above: the .code-block one weighs as much as this. */
 :where(.markdown-body) :deep(:last-child),
 :where(.markdown-body) :deep(.code-block > pre) {
   margin-bottom: 0;
 }
 
+/* A heading here is the size of the text around it, so that what an agent
+   writes under one doesn't shout; its weight is what marks it. */
 :where(.markdown-body) :deep(:is(h1, h2, h3, h4, h5, h6)) {
   font-size: var(--font-size-md);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 :where(.markdown-body) :deep(:is(ul, ol)) {

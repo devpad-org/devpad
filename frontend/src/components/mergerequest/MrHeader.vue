@@ -120,6 +120,7 @@ const rereviewHint = computed(() => {
 .modal-title {
   margin: var(--space-1) 0 var(--space-2);
   font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
 }
 
 .summary {

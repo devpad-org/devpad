@@ -412,11 +412,13 @@ const byProject = computed(() => {
 
 .stat-value {
   font-size: var(--font-size-xl);
+  letter-spacing: var(--tracking-xl);
   font-weight: 600;
 }
 
 .stat-hero .stat-value {
   font-size: 2rem;
+  letter-spacing: var(--tracking-2xl);
   line-height: 1.2;
 }
 

@@ -131,7 +131,7 @@ function pick(tab: BottomTab) {
   font-weight: 500;
   color: var(--text-tertiary);
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: var(--tracking-caps);
   box-shadow: inset 0 -2px 0 transparent;
   transition: color var(--transition-fast), box-shadow var(--transition-fast);
 }

@@ -339,7 +339,7 @@ onUnmounted(() => {
   font-size: var(--font-size-2xs);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--tracking-caps);
   color: var(--text-tertiary);
   margin-bottom: var(--space-2);
 }

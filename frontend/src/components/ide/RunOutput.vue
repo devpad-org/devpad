@@ -5,7 +5,8 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { ApiError } from '@/api/client'
 import { commandActive, runApi } from '@/api/run'
-import { currentTheme, terminalFontFamily, terminalTheme } from '@/theme'
+import { currentTheme, terminalTheme } from '@/theme'
+import { codeFontFamily, codeFontReady } from '@/utils/codeFont'
 import { useRunStore } from '@/stores/runs'
 
 // Shows a command's output as its terminal drew it, following it while it
@@ -78,19 +79,26 @@ async function follow(commandId: string, token: { cancelled: boolean }) {
 function start(commandId: string | null) {
   if (following) following.cancelled = true
   following = null
-  terminal?.reset()
+  // Not open yet: opening it starts the command shown by then.
+  if (!terminal) return
+  terminal.reset()
   if (!commandId) return
   const token = { cancelled: false }
   following = token
   void follow(commandId, token)
 }
 
-onMounted(() => {
-  if (!host.value) return
+let unmounted = false
+
+onMounted(async () => {
+  // xterm sizes its cells from the font once, as it opens.
+  await codeFontReady()
+  if (unmounted || !host.value) return
   terminal = new Terminal({
     fontSize: 13,
-    lineHeight: 1.2,
-    fontFamily: terminalFontFamily,
+    // The font's own line: see TerminalPanel.
+    lineHeight: 1,
+    fontFamily: codeFontFamily(),
     fontWeight: '400',
     fontWeightBold: '700',
     theme: terminalTheme(),
@@ -112,6 +120,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   if (following) following.cancelled = true
   observer?.disconnect()
   terminal?.dispose()
@@ -144,7 +153,7 @@ watch(currentTheme, () => {
 .run-output :deep(.xterm) {
   height: 100%;
   width: 100%;
-  font-family: var(--font-terminal);
+  font-family: var(--font-mono);
   font-synthesis: none;
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;

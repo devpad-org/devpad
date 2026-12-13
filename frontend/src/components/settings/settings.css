@@ -6,6 +6,7 @@
 
 .page-title {
   font-size: var(--font-size-xl);
+  letter-spacing: var(--tracking-xl);
   font-weight: 500;
   color: var(--text-primary);
   margin-bottom: var(--space-1);

@@ -105,7 +105,6 @@ const shown = computed(() => props.job.status !== 'queued')
   color: var(--accent);
   font-size: var(--font-size-2xs);
   font-weight: 600;
-  letter-spacing: 0.03em;
 }
 
 .note-time {

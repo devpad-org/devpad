@@ -405,6 +405,7 @@ async function saveRename(oldName: string) {
 
 .modal-title {
   font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
   font-weight: 600;
   flex: 1;
 }
@@ -560,11 +561,11 @@ async function saveRename(oldName: string) {
 }
 
 .remote-url-label {
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--text-muted);
+  letter-spacing: var(--tracking-caps);
+  color: var(--text-tertiary);
   width: 36px;
   flex-shrink: 0;
 }

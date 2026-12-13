@@ -265,7 +265,7 @@ async function deleteEditingAgent(): Promise<void> {
   margin: 0;
   color: var(--text-primary);
   font-size: var(--font-size-md);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .agents-add,
@@ -388,7 +388,7 @@ async function deleteEditingAgent(): Promise<void> {
   overflow: hidden;
   color: var(--text-primary);
   font-size: var(--font-size-xs);
-  font-weight: 650;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -405,6 +405,7 @@ async function deleteEditingAgent(): Promise<void> {
 .agent-card-scope {
   color: var(--accent);
   font-family: var(--font-mono);
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
 }
 
@@ -495,7 +496,7 @@ async function deleteEditingAgent(): Promise<void> {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
   font-size: var(--font-size-xs);
-  font-weight: 650;
+  font-weight: 600;
   transition: all var(--transition-fast);
 }
 

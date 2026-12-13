@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type * as MonacoType from 'monaco-editor'
-import { editorFontFamily, getLanguageFromPath, loadMonaco } from '@/composables/useMonacoEditor'
+import { EDITOR_LINE_HEIGHT, getLanguageFromPath, loadMonaco } from '@/composables/useMonacoEditor'
+import { codeFontFamily, codeFontFeatures } from '@/utils/codeFont'
 import { DEVPAD_MONACO_THEME, registerDevpadTheme } from '@/theme'
 
 const props = defineProps<{
@@ -50,7 +51,9 @@ async function renderDiff() {
       minimap: { enabled: false },
       lineNumbers: 'on',
       fontSize: 14,
-      fontFamily: editorFontFamily(),
+      lineHeight: EDITOR_LINE_HEIGHT,
+      fontFamily: codeFontFamily(),
+      fontLigatures: codeFontFeatures(),
       scrollBeyondLastLine: false,
       smoothScrolling: true,
       renderWhitespace: 'selection',
