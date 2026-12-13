@@ -12,6 +12,9 @@
 //  - the few sizes that are not text at all (the root itself, the size iOS
 //    needs of a field, a box drawn in em, display type) are listed below, each
 //    with its reason, and a listed one that is gone fails too.
+//  - letter-spacing is a --tracking-* token of main.css or 0, a label set in
+//    capitals takes --tracking-caps, and the few spacings that are something
+//    else are listed below like the sizes.
 // Run with `npm run check-type-scale` (`npm run build` runs it too); exits
 // non-zero on any problem.
 
@@ -32,6 +35,11 @@ const EXCEPTIONS = [
   { file: 'components/ide/WorkspaceServiceCard.vue', selector: '.card-tile', value: '1.05rem', why: 'sizes a service tile, as above' },
   { file: 'components/ide/EditorPanel.vue', selector: '.logo-text', value: '4rem', why: "the empty editor's wordmark, which is a picture" },
   { file: 'views/UsageView.vue', selector: '.stat-hero .stat-value', value: '2rem', why: "display type: the Usage page's one headline figure" },
+]
+
+// Letter-spacings that are not a tracking token, by the file and rule they are in.
+const TRACKING_EXCEPTIONS = [
+  { file: 'components/auth/auth.css', selector: '.form-field .code-input', value: '0.4em', why: 'a one-time code, read and typed digit by digit' },
 ]
 
 const problems = []
@@ -148,6 +156,38 @@ for (const e of EXCEPTIONS) {
   if (!used.has(e)) fail(`${e.file}: ${e.selector} no longer sets font-size: ${e.value} (${e.why}); take it off the list in scripts/check-type-scale.mjs`)
 }
 
+// ── Tracking ───────────────────────────────────────────────────────────────
+
+const trackings = new Set([...(main?.text.matchAll(/(--tracking-[\w-]+)\s*:/g) ?? [])].map((m) => m[1]))
+if (!trackings.has('--tracking-caps')) fail('main.css defines no --tracking-caps')
+
+for (const f of styled) {
+  for (const m of f.text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selector = oneLine(m[1].replace(/^[\s\S]*<style[^>]*>/, ''))
+    const line = lineOf(f.text, m.index + m[1].length)
+    const spacing = m[2].match(/(?<![\w-])letter-spacing\s*:\s*([^;]+)/)?.[1].trim()
+    const capitals = /(?<![\w-])text-transform\s*:\s*uppercase/.test(m[2])
+    if (capitals && spacing !== 'var(--tracking-caps)') {
+      fail(`${f.name}:${line}: ${selector} is set in capitals, so its letter-spacing is var(--tracking-caps), not ${spacing ?? 'the font\'s own'}`)
+      continue
+    }
+    if (spacing === undefined) continue
+    checked++
+    const token = spacing.match(/^var\((--tracking-[\w-]+)\)$/)?.[1]
+    if (token ? trackings.has(token) : spacing === '0') continue
+    const exception = TRACKING_EXCEPTIONS.find((e) => e.file === f.name && e.selector === selector && e.value === spacing)
+    if (exception) {
+      used.add(exception)
+      continue
+    }
+    fail(`${f.name}:${line}: ${selector} sets letter-spacing: ${spacing}, ` + (token ? `and main.css defines no ${token}` : 'which is not a tracking token (--tracking-*)'))
+  }
+}
+
+for (const e of TRACKING_EXCEPTIONS) {
+  if (!used.has(e)) fail(`${e.file}: ${e.selector} no longer sets letter-spacing: ${e.value} (${e.why}); take it off the list in scripts/check-type-scale.mjs`)
+}
+
 // ── Sizes given as numbers ─────────────────────────────────────────────────
 
 // Monaco and xterm take their size in pixels.
@@ -164,4 +204,4 @@ if (problems.length > 0) {
   console.log(`\n${problems.length} type scale problem${problems.length === 1 ? '' : 's'}`)
   process.exit(1)
 }
-console.log(`type scale: ok (${checked} sizes on ${steps.size} steps: ${[...steps.values()].join(', ')}px)`)
+console.log(`type scale: ok (${checked} sizes and spacings on ${steps.size} steps: ${[...steps.values()].join(', ')}px)`)

@@ -149,7 +149,7 @@ onUnmounted(stopPolling)
             <th>User</th>
             <th>State</th>
             <th>Memory</th>
-            <th>CPU Time</th>
+            <th>CPU time</th>
             <th>Command</th>
             <th class="action-col">Action</th>
           </tr>
@@ -295,12 +295,16 @@ onUnmounted(stopPolling)
   font-size: var(--font-size-xs);
 }
 
+/* A cell is one short value, kept on one line (393.5 MB, 5m 12s), with
+   figures that line up down a column. */
 .process-table th,
 .process-table td {
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border-hairline);
   text-align: left;
   vertical-align: middle;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .process-table th {
@@ -308,11 +312,9 @@ onUnmounted(stopPolling)
   top: 0;
   z-index: 1;
   background: var(--bg-elevated);
-  color: var(--text-secondary);
-  font-size: var(--font-size-2xs);
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  color: var(--text-tertiary);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
 }
 
 .process-table tbody tr:hover {

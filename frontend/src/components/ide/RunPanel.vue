@@ -208,7 +208,7 @@ function preview(port: number) {
   font-weight: 500;
   color: var(--text-tertiary);
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: var(--tracking-caps);
 }
 
 .run-list-note,

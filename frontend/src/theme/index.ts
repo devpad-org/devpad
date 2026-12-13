@@ -109,8 +109,6 @@ function tokenHex(t: (name: string) => string, name: string): string {
 
 // ── Terminal ───────────────────────────────────────────────────────────────
 
-export const terminalFontFamily = "ui-monospace, 'SFMono-Regular', Menlo, Monaco, 'Cascadia Mono', 'DejaVu Sans Mono', 'Liberation Mono', Consolas, 'Courier New', monospace"
-
 /** The xterm theme for the theme in use. */
 export function terminalTheme(): ITheme {
   const t = tokens()

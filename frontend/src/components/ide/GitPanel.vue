@@ -899,7 +899,7 @@ watch(
 .git-section-title {
   font-size: var(--font-size-2xs);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
   color: var(--text-secondary);
 }
@@ -1056,7 +1056,7 @@ watch(
 .git-commit-card-label {
   font-size: var(--font-size-2xs);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
   color: var(--text-tertiary);
 }
@@ -1189,7 +1189,7 @@ watch(
   margin: var(--space-2) 0 var(--space-1);
   font-size: var(--font-size-2xs);
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-caps);
   color: var(--text-tertiary);
 }
 

@@ -106,12 +106,10 @@ const priceColumns: { key: keyof TokenPrices; label: string }[] = [
   text-align: left;
   padding: var(--space-2) var(--space-3);
   font-size: var(--font-size-xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-  background: var(--bg-surface-alt);
-  border-bottom: 0.5px solid var(--border-default);
+  font-weight: 500;
+  color: var(--text-tertiary);
+  background: var(--bg-raised);
+  border-bottom: 0.5px solid var(--border-subtle);
 }
 
 .pricing-table td {
@@ -129,10 +127,11 @@ const priceColumns: { key: keyof TokenPrices; label: string }[] = [
   text-align: right;
 }
 
+/* Figures in a column line up by their digits, in the UI's own font. */
 .pricing-table td.cell-price {
   text-align: right;
   white-space: nowrap;
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--font-size-sm);
 }
 

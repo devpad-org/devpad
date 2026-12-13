@@ -1,6 +1,7 @@
 import { ref, shallowRef, reactive, computed, onBeforeUnmount, watch, toValue, type Ref, type MaybeRefOrGetter } from 'vue'
 import type * as MonacoType from 'monaco-editor'
 import { DEVPAD_MONACO_THEME, registerDevpadTheme } from '@/theme'
+import { codeFontFamily, codeFontFeatures } from '@/utils/codeFont'
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker'
 import CssWorker from 'monaco-editor/language/css/css.worker?worker'
 import HtmlWorker from 'monaco-editor/language/html/html.worker?worker'
@@ -30,11 +31,6 @@ function getMonacoWorker(_workerId: string, label: string): Worker {
   }
 }
 
-/** The editors' font stack: --font-mono in main.css, so code in an editor and code in the UI are one font. */
-export function editorFontFamily(): string {
-  return getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim()
-}
-
 // Monaco places the cursor and selections by character widths it measures
 // once, when the first editor is laid out, which can be before the editor's
 // font has arrived: the widths are then the fallback font's. So it measures
@@ -45,6 +41,13 @@ function remeasureAsFontsArrive(m: typeof MonacoType) {
     if (event.fontfaces.length > 0) m.editor.remeasureFonts()
   })
 }
+
+/**
+ * The editors' line height, as a multiple of the font size. Left to itself
+ * Monaco picks one by operating system (1.5 on a Mac, 1.35 elsewhere), so
+ * the same file would be set tighter on Windows and Linux than on a Mac.
+ */
+export const EDITOR_LINE_HEIGHT = 1.5
 
 export async function loadMonaco(): Promise<typeof MonacoType> {
   if (monaco) return monaco
@@ -170,7 +173,9 @@ export function useMonacoEditor(
       },
       lineNumbers: 'on',
       fontSize: 14,
-      fontFamily: editorFontFamily(),
+      lineHeight: EDITOR_LINE_HEIGHT,
+      fontFamily: codeFontFamily(),
+      fontLigatures: codeFontFeatures(),
       tabSize: 2,
       insertSpaces: true,
       renderWhitespace: 'selection',

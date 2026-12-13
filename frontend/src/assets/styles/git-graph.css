@@ -39,6 +39,13 @@
   font-size: var(--ide-header-title-size);
 }
 
+/* A commit's time and author are words, set in the UI's font; its hash (a
+   code element) and its branches are code. */
+.commit-topline,
+.commit-meta {
+  font-family: var(--font-sans);
+}
+
 .graph-title {
   flex: 1;
   min-width: 0;

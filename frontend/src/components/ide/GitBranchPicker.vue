@@ -674,7 +674,7 @@ kbd {
   padding: var(--space-1) var(--space-2) 2px;
   font-size: var(--font-size-2xs);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
   color: var(--text-muted);
 }

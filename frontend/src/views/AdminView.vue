@@ -770,6 +770,7 @@ function isSelf(user: AdminUser): boolean {
 
 .admin-title {
   font-size: var(--font-size-2xl);
+  letter-spacing: var(--tracking-2xl);
   font-weight: 500;
   color: var(--text-primary);
   margin-bottom: var(--space-1);
@@ -869,9 +870,7 @@ function isSelf(user: AdminUser): boolean {
   text-align: left;
   padding: var(--space-3) var(--space-4);
   font-size: var(--font-size-xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-weight: 500;
   color: var(--text-tertiary);
   background: var(--bg-raised);
   border-bottom: 0.5px solid var(--border-subtle);
@@ -898,7 +897,6 @@ function isSelf(user: AdminUser): boolean {
 }
 
 .cell-email {
-  font-family: var(--font-mono);
   font-size: var(--font-size-sm);
 }
 
@@ -912,10 +910,10 @@ function isSelf(user: AdminUser): boolean {
   margin-left: var(--space-2);
   vertical-align: middle;
   padding: 1px 6px;
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--tracking-caps);
   border-radius: var(--radius-sm);
   background: var(--accent-glow);
   color: var(--accent);
@@ -998,6 +996,7 @@ function isSelf(user: AdminUser): boolean {
 
 .modal-title {
   font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
   font-weight: 600;
   color: var(--text-primary);
   margin-bottom: var(--space-2);

@@ -74,12 +74,15 @@
   background: var(--bg-raised);
 }
 
+/* Every row has a subject, so a heavy one would make the history a wall of
+   bold: its colour and size set it apart from the row's hash and author. */
 .commit-row strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-primary);
   font-size: var(--font-size-sm);
+  font-weight: 500;
   line-height: 1.35;
 }
 
@@ -125,6 +128,7 @@
   border-radius: var(--radius-sm);
   color: var(--graph-tertiary);
   background: var(--success-bg);
+  font-family: var(--font-mono);
 }
 
 .graph-state,
@@ -160,6 +164,7 @@
 .graph-empty h3 {
   color: var(--text-primary);
   font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
 }
 
 .graph-empty p {
@@ -189,7 +194,6 @@
 }
 
 .commit-card--ghost .commit-topline code {
-  letter-spacing: 0.02em;
   color: var(--text-muted);
 }
 

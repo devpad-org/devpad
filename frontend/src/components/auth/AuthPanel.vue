@@ -92,7 +92,7 @@ const host = window.location.host
   font-size: var(--font-size-xl);
   font-weight: 600;
   line-height: 1.2;
-  letter-spacing: -0.01em;
+  letter-spacing: var(--tracking-xl);
   color: var(--text-primary);
 }
 

@@ -93,6 +93,7 @@ watch(
 
 .settings-title {
   font-size: var(--font-size-2xl);
+  letter-spacing: var(--tracking-2xl);
   font-weight: 500;
   color: var(--text-primary);
   margin-bottom: var(--space-4);
@@ -115,7 +116,7 @@ watch(
   font-size: var(--font-size-2xs);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-caps);
   color: var(--text-muted);
 }
 

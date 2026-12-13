@@ -1305,12 +1305,14 @@ function scrollToBottom(options: { force?: boolean } = {}) {
 <style scoped>
 .agent-panel {
   --ide-header-icon: var(--accent);
-  /* The transcript's sizes, steps of the app's type scale: 13, 12 and 11px. */
-  --chat-text: var(--font-size-sm);
-  --chat-small: var(--font-size-xs);
-  --chat-micro: var(--font-size-2xs);
+  /* The transcript's sizes, steps of the app's type scale: 14, 13 and 12px.
+     A reply is text to read, so it is set like a description or the docs;
+     its steps and code are a step smaller, and times and counts two. */
+  --chat-text: var(--font-size-md);
+  --chat-small: var(--font-size-sm);
+  --chat-micro: var(--font-size-xs);
   /* How wide a line of the conversation runs, and the room either side. */
-  --chat-measure: 760px;
+  --chat-measure: var(--reading-width);
   --chat-gutter: var(--space-5);
   display: flex;
   flex-direction: column;
@@ -1558,7 +1560,7 @@ function scrollToBottom(options: { force?: boolean } = {}) {
   font-size: var(--font-size-lg);
   font-weight: 600;
   line-height: 1.35;
-  letter-spacing: -0.01em;
+  letter-spacing: var(--tracking-lg);
 }
 
 .empty-text {
@@ -2000,10 +2002,6 @@ function scrollToBottom(options: { force?: boolean } = {}) {
 @media (max-width: 768px), (pointer: coarse) and (max-height: 500px) {
   .agent-panel {
     --chat-gutter: var(--space-3);
-    /* 14, 13 and 12px: a phone is read from further away than its type suggests. */
-    --chat-text: var(--font-size-md);
-    --chat-small: var(--font-size-sm);
-    --chat-micro: var(--font-size-xs);
   }
 
   /* The ring alone says how full the context is; its title has the numbers. */
