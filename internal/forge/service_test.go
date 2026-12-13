@@ -46,6 +46,18 @@ func (p *testProjects) SetFork(_ context.Context, userID, projectID int64, upstr
 	return nil
 }
 
+func (p *testProjects) MoveUpstream(_ context.Context, userID, projectID int64, from, upstreamURL, fork string) error {
+	current, ok := p.upstreams[projectID]
+	if !ok || userID != 1 {
+		return ErrProjectNotFound
+	}
+	if current != from {
+		return ErrUpstreamChanged
+	}
+	p.upstreams[projectID], p.forks[projectID] = upstreamURL, fork
+	return nil
+}
+
 // fakeTasks has the issue each task was made from, all of them user 1's
 // tasks in project 1; a nil issue is a task made from none.
 type fakeTasks map[int64]*IssueRef

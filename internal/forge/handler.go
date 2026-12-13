@@ -128,6 +128,22 @@ func (h *Handler) HandleCreateProjectFork(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"forge": repo})
 }
 
+// HandleUseParent makes the project's upstream, the user's fork, the
+// project's fork, and the repository it is a fork of the upstream.
+func (h *Handler) HandleUseParent(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	id, ok := pathID(w, r, "id", "invalid project id")
+	if !ok {
+		return
+	}
+	repo, err := h.service.UseParentAsUpstream(r.Context(), user.ID, id)
+	if err != nil {
+		h.writeServiceError(w, err, "contribute to the fork's parent")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"forge": repo})
+}
+
 // HandleProjectIssues lists the open issues of a project's upstream: a page
 // of them, for a search or a label when given.
 func (h *Handler) HandleProjectIssues(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +236,7 @@ func (h *Handler) writeServiceError(w http.ResponseWriter, err error, doing stri
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrInvalidQuery), errors.Is(err, ErrInvalidFork), errors.Is(err, ErrInvalidPullRequest):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrUpstreamChanged), errors.Is(err, ErrForkChanged):
+	case errors.Is(err, ErrUpstreamChanged), errors.Is(err, ErrForkChanged), errors.Is(err, ErrProjectBusy):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrRepoNotFound):
 		writeError(w, http.StatusNotFound, err.Error())

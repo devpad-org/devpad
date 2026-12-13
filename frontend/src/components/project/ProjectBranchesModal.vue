@@ -36,6 +36,11 @@ const protectedSet = ref(new Set<string>())
 // The protected branches a task's merge request merges into once a review
 // agent approves it.
 const autoMergeSet = ref(new Set<string>())
+// Changes land through pull requests, so no merge request merges into a
+// protected branch, automatically or not, and the ticks are off.
+const noLocalMerges = computed(() => !!store.project?.landsThroughPullRequests)
+const NO_LOCAL_MERGES =
+  'Changes land through pull requests in this project, so nothing merges into its protected branches in devpad, automatically or not.'
 // The protected branches that run the project's pipeline, and whose merge
 // requests do.
 const pipelineSet = ref(new Set<string>())
@@ -412,11 +417,12 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                       <span class="check" aria-hidden="true"><MrIcon name="check" :size="12" :stroke-width="3" /></span>
                       <span class="toggle-text" aria-hidden="true">Run pipelines</span>
                     </label>
-                    <label class="row-toggle toggle-merge">
+                    <label class="row-toggle toggle-merge" :class="{ 'toggle-off': noLocalMerges }" :title="noLocalMerges ? NO_LOCAL_MERGES : undefined">
                       <input
                         type="checkbox"
                         class="toggle-input"
                         :checked="autoMergeSet.has(b)"
+                        :disabled="noLocalMerges"
                         :aria-label="`Merge automatically into ${b}`"
                         @change="toggleAutoMerge(b, checked($event))"
                       />
@@ -454,7 +460,8 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                 </div>
                 <div class="legend-item">
                   <dt><MrIcon name="merged" :size="12" /> Merge automatically</dt>
-                  <dd>
+                  <dd v-if="noLocalMerges">{{ NO_LOCAL_MERGES }}</dd>
+                  <dd v-else>
                     A task's merge request into a ticked branch merges as soon as a review agent approves it, and its pipeline passes where one guards the branch, with no one
                     looking first. Never tick a release branch such as <span class="mono">main</span>.
                   </dd>
@@ -905,6 +912,12 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .toggle-input:checked + .check .mr-icon {
   opacity: 1;
   transform: none;
+}
+
+/* No tick here can take: changes land through pull requests. */
+.toggle-off {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .toggle-input:focus-visible + .check {

@@ -73,6 +73,26 @@ type Service interface {
 	// it's empty. It fails with ErrUpstreamChanged where the project's
 	// upstream is no longer upstream.
 	SetFork(ctx context.Context, userID, projectID int64, upstream, fork string) (*Project, error)
+	// SetLandsThroughPullRequests makes the project a contribution
+	// project, whose changes reach its upstream only as pull requests
+	// (Project.MergesLocally), or an ordinary one again. Turning it on
+	// drops the branches it merges into automatically, and needs an
+	// upstream on a forge devpad works with. The settings listeners are
+	// told.
+	SetLandsThroughPullRequests(ctx context.Context, userID, projectID int64, on bool) (*Project, error)
+	// MoveUpstream points the project at upstreamURL with fork as its fork,
+	// provided its upstream is still from, as when a project whose upstream
+	// is the user's fork moves to the fork's parent, which the forge
+	// service has checked; then it starts a sync from the new upstream. It
+	// forgets what was synced from the old one, as SetUpstream does, and
+	// fails with ErrUpstreamChanged where the upstream isn't from.
+	MoveUpstream(ctx context.Context, userID, projectID int64, from, upstreamURL, fork string) (*Project, error)
+	// SyncBeforeTask syncs from the upstream before a task's branch is made
+	// from a protected branch, so it starts from the upstream's tip. A sync
+	// under a minute old does; otherwise it waits up to wait for one, and
+	// fails with an UpstreamSyncError when the sync fails or is still
+	// running then.
+	SyncBeforeTask(ctx context.Context, userID, projectID int64, wait time.Duration) error
 	Workspace(ctx context.Context, userID, projectID int64) (*workspace.Workspace, error)
 	OpenWorkspace(ctx context.Context, userID, projectID int64) (ws *workspace.Workspace, created bool, err error)
 	CheckoutWorkspaceBranch(ctx context.Context, userID, projectID int64, id, branch string, wait time.Duration) (*agent.GitJob, error)
@@ -691,6 +711,12 @@ func (s *service) setBranches(ctx context.Context, userID, projectID int64, in B
 	}
 	if next.AutoMergeBranches, err = protectedSubset(p.AutoMergeBranches, next, in.AutoMergeBranches, "merge requests cannot merge into it automatically"); err != nil {
 		return nil, nil, err
+	}
+	if !p.MergesLocally() && len(next.AutoMergeBranches) > 0 {
+		if in.AutoMergeBranches != nil {
+			return nil, nil, fmt.Errorf("%w, so no merge request merges into %s automatically", ErrNoLocalMerges, next.AutoMergeBranches[0])
+		}
+		next.AutoMergeBranches = []string{}
 	}
 	if next.PipelineBranches, err = protectedSubset(p.PipelineBranches, next, in.PipelineBranches, "it cannot run the pipeline"); err != nil {
 		return nil, nil, err
@@ -1355,11 +1381,12 @@ func (s *service) ReadAt(ctx context.Context, userID, projectID int64, in agent.
 	return c.RepoRead(ctx, in)
 }
 
-// Merge merges a branch into a protected branch, committing as the user.
-// The source can itself be protected, as when develop is released into
-// main, but then it is never squashed: its commits would be left out of the
-// target's history, and every later merge of the two would conflict. The
-// branch listeners are told of the target's move before it returns.
+// Merge merges a branch into a protected branch, committing as the user,
+// in a project that merges locally (Project.MergesLocally). The source can
+// itself be protected, as when develop is released into main, but then it
+// is never squashed: its commits would be left out of the target's
+// history, and every later merge of the two would conflict. The branch
+// listeners are told of the target's move before it returns.
 func (s *service) Merge(ctx context.Context, userID, projectID int64, in MergeInput) (*agent.RepoMergeResult, error) {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {
@@ -1371,6 +1398,9 @@ func (s *service) Merge(ctx context.Context, userID, projectID int64, in MergeIn
 	}
 	if !p.IsProtected(target) {
 		return nil, invalid("%s is not a protected branch, so nothing merges into it", target)
+	}
+	if !p.MergesLocally() {
+		return nil, fmt.Errorf("%w, so nothing merges into %s in devpad: open a pull request on the upstream instead", ErrNoLocalMerges, target)
 	}
 	if !validBranchName(in.Source) || in.Source == target {
 		return nil, invalid("source must be a branch other than %s", target)
@@ -1412,7 +1442,8 @@ func (s *service) Merge(ctx context.Context, userID, projectID int64, in MergeIn
 
 // Push pushes a protected branch, the default branch unless given, to the
 // project's upstream. It never forces, so a branch that moved upstream is
-// refused, and the user is told how to bring the upstream's work in.
+// refused, and the user is told how to bring the upstream's work in. A
+// project whose changes land through pull requests pushes none.
 func (s *service) Push(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error) {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {
@@ -1426,6 +1457,9 @@ func (s *service) Push(ctx context.Context, userID, projectID int64, branch stri
 	}
 	if !p.IsProtected(branch) {
 		return nil, invalid("only protected branches are pushed upstream")
+	}
+	if !p.MergesLocally() {
+		return nil, fmt.Errorf("%w, so devpad doesn't push %s upstream: it moves only by syncing from the upstream", ErrNoLocalMerges, branch)
 	}
 	c, err := s.repoAgent(ctx, p)
 	if err != nil {

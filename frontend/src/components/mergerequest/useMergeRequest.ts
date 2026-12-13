@@ -278,6 +278,10 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   // An open merge request of a project with an upstream can become a pull
   // request there, once.
   const canOpenPullRequest = computed(() => isOpen.value && Boolean(project.value?.upstreamUrl) && !mr.value?.pullRequest)
+  // Whether merge requests merge in devpad. In a contribution project, whose
+  // changes land through pull requests, they don't: the merge card's main
+  // action is the pull request instead.
+  const mergesLocally = computed(() => !project.value?.landsThroughPullRequests)
   // The reviews of the current head sent back with the note: all but approvals.
   const sendBackReviews = computed(() =>
     timelineReviews.value.filter((r) => r.status === 'submitted' && r.verdict !== 'approve' && r.headSha === mr.value?.headSha),
@@ -1256,6 +1260,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     pullRequestBodyProblem,
     pullRequestWarnings,
     canOpenPullRequest,
+    mergesLocally,
     openPullRequest,
     syncing,
     syncFromUpstream,

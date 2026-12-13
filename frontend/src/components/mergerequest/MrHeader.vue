@@ -9,7 +9,9 @@ import { useMergeRequest } from './useMergeRequest'
 
 // The modal's header: the merge request's title, state and branches, and
 // the pull request it became, with the actions that move it along: review
-// again, send back to the task's agent, open a pull request upstream.
+// again, send back to the task's agent, open a pull request upstream. In a
+// contribution project the pull request is the merge card's main action
+// instead.
 const emit = defineEmits<{ close: [] }>()
 
 const {
@@ -22,9 +24,14 @@ const {
   rereviewModel,
   canSendBack,
   canOpenPullRequest,
+  mergesLocally,
   taskWorking,
   rereview,
 } = useMergeRequest()
+
+// Opening a pull request is offered here beside merging, where merging is
+// the merge card's.
+const pullRequestHere = computed(() => canOpenPullRequest.value && mergesLocally.value)
 
 // The pull request's link says how it stands upstream.
 const pullRequestLabel = computed(() => {
@@ -85,7 +92,7 @@ const rereviewHint = computed(() => {
         </a>
       </div>
     </div>
-    <div v-if="isOpen && (latestAgentReview || canSendBack || canOpenPullRequest)" class="header-actions">
+    <div v-if="isOpen && (latestAgentReview || canSendBack || pullRequestHere)" class="header-actions">
       <button
         v-if="latestAgentReview"
         class="btn btn-secondary btn-sm"
@@ -98,7 +105,7 @@ const rereviewHint = computed(() => {
         Re-review
       </button>
       <MrSendBackPopover v-if="canSendBack" />
-      <MrPullRequestPopover v-if="canOpenPullRequest" />
+      <MrPullRequestPopover v-if="pullRequestHere" />
     </div>
     <button class="modal-close" aria-label="Close" title="Close (Esc)" @click="emit('close')">
       <MrIcon name="close" :size="16" />

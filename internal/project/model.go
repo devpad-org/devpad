@@ -62,6 +62,10 @@ var (
 	// ErrBranchHasTask refuses deleting a branch a task that is not merged
 	// or cancelled starts from or works on.
 	ErrBranchHasTask = errors.New("a task still uses this branch")
+	// ErrNoLocalMerges refuses what a contribution project never does
+	// (MergesLocally): merging into a protected branch, merging into one
+	// automatically, and pushing one upstream.
+	ErrNoLocalMerges = errors.New("changes land through pull requests in this project")
 )
 
 // Project is a repo that AI agents work on in parallel sandboxes. Its
@@ -95,8 +99,12 @@ type Project struct {
 	// their branches to; empty for none, where they push to the upstream
 	// itself. The forge service checks it before it is set, and changing
 	// the upstream to another repository forgets it.
-	ForkPath    string
-	SetupScript string
+	ForkPath string
+	// LandsThroughPullRequests makes the project a contribution project,
+	// whose changes reach its upstream only as pull requests: see
+	// MergesLocally.
+	LandsThroughPullRequests bool
+	SetupScript              string
 	// Environment is the body of a Dockerfile devpad builds on its own
 	// workspace image; EnvironmentImage is the last image that built from it,
 	// empty when none has.
@@ -128,10 +136,23 @@ func (p *Project) IsProtected(branch string) bool {
 	return false
 }
 
+// MergesLocally reports whether merge requests merge into the project's
+// protected branches in devpad, and devpad pushes those branches upstream:
+// the one rule each merge path and push asks, as each merge asks the
+// pipeline gate. A contribution project's (LandsThroughPullRequests) never
+// do: a merge request there ends in a pull request, which the upstream's
+// maintainers merge, nothing merges into its protected branches
+// automatically either, and they move only by syncing from the upstream,
+// so a sync never finds one diverged.
+func (p *Project) MergesLocally() bool {
+	return !p.LandsThroughPullRequests
+}
+
 // AutoMerges reports whether a task's merge request into branch merges on
-// its own once a review agent approves it. Only a protected branch can.
+// its own once a review agent approves it. Only a protected branch of a
+// project that merges locally can.
 func (p *Project) AutoMerges(branch string) bool {
-	return p.IsProtected(branch) && slices.Contains(p.AutoMergeBranches, branch)
+	return p.MergesLocally() && p.IsProtected(branch) && slices.Contains(p.AutoMergeBranches, branch)
 }
 
 // RunsPipelines reports whether branch runs the project's pipeline on each

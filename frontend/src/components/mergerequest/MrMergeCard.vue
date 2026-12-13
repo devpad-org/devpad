@@ -8,12 +8,15 @@ import { GATE_OVERRIDDEN, sentence } from '@/components/pipeline/pipelineFormat'
 import { PIPELINE_COPY } from '@/components/pipeline/pipelineCopy'
 import { fullTime, timeAgo } from '@/utils/time'
 import { shortSha } from './format'
+import MrPullRequestPopover from './MrPullRequestPopover.vue'
 import { useMergeRequest } from './useMergeRequest'
 
 // The merge widget for an open merge request: its checks, any conflicts, the
 // strategy and the merge button, which asks before merging over a pipeline
-// that keeps the merge request from merging. Merged and closed ones show
-// the outcome, and whether you merged over the pipeline.
+// that keeps the merge request from merging. In a contribution project,
+// where nothing merges in devpad, the main action is opening its pull
+// request instead, and then its link. Merged and closed ones show the
+// outcome, and whether you merged over the pipeline.
 const {
   mr,
   project,
@@ -38,6 +41,8 @@ const {
   continueError,
   syncing,
   syncFromUpstream,
+  mergesLocally,
+  canOpenPullRequest,
 } = useMergeRequest()
 
 // How it merged: by you, by devpad on a review agent's approval, or
@@ -58,7 +63,7 @@ const gateShut = computed(() => {
 
 <template>
   <template v-if="mr">
-    <section v-if="isOpen" class="card merge-card" aria-label="Merge">
+    <section v-if="isOpen" class="card merge-card" :class="{ 'merge-card-upstream': !mergesLocally }" aria-label="Merge">
       <ul class="checks">
         <li v-for="check in checks" :key="check.key" class="check" :class="`tone-${check.tone}`">
           <span class="check-icon">
@@ -93,7 +98,27 @@ const gateShut = computed(() => {
           Ask the task's agent to resolve them
         </button>
       </div>
-      <div class="merge-footer">
+      <div v-if="!mergesLocally" class="merge-footer">
+        <p class="form-hint upstream-hint">
+          <template v-if="mr.pullRequest">
+            Changes land through pull requests in this project, so this merges when the upstream's maintainers merge pull request
+            #{{ mr.pullRequest.number }}, never in devpad.
+          </template>
+          <template v-else>
+            Changes land through pull requests in this project, so this merges when the upstream's maintainers merge its pull request, never in
+            devpad.
+          </template>
+          <DocLink topic="contributionProjects" label="Contribution projects" />
+        </p>
+        <div class="merge-actions">
+          <a v-if="mr.pullRequest" class="btn btn-secondary" :href="mr.pullRequest.url" target="_blank" rel="noopener noreferrer">
+            <MrIcon name="external" :size="14" />
+            Pull request #{{ mr.pullRequest.number }}
+          </a>
+          <MrPullRequestPopover v-else-if="canOpenPullRequest" primary />
+        </div>
+      </div>
+      <div v-else class="merge-footer">
         <div class="merge-options">
           <div class="segmented" role="radiogroup" aria-label="Merge strategy">
             <button
@@ -190,6 +215,22 @@ const gateShut = computed(() => {
 <style scoped>
 .merge-card {
   overflow: hidden;
+}
+
+/* The pull request's form opens over what follows the card, so the card
+   doesn't clip it, and its footer keeps the card's corners. */
+.merge-card-upstream {
+  overflow: visible;
+}
+
+.merge-card-upstream .merge-footer {
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+
+.upstream-hint {
+  flex: 1 1 18rem;
+  min-width: 0;
+  margin: 0;
 }
 
 .budget-stop {

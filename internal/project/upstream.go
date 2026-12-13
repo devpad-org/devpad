@@ -337,7 +337,22 @@ func (s *service) fetchUpstream(ctx context.Context, userID, projectID int64) (*
 // setting the upstream again puts right a repo a failed change left
 // elsewhere. Until then the repo refuses to fetch from, push to or
 // fast-forward from its origin, which is not the project's.
+//
+// A project whose changes land through pull requests keeps an upstream they
+// can open on, so it can't lose its upstream or move to one elsewhere.
 func (s *service) SetUpstream(ctx context.Context, userID, projectID int64, rawURL string) (*Project, error) {
+	return s.setUpstream(ctx, userID, projectID, rawURL, nil)
+}
+
+// upstreamMove is a change of upstream that MoveUpstream asks for: from the
+// upstream the caller checked, with the fork it checked.
+type upstreamMove struct {
+	from string
+	fork string
+}
+
+// setUpstream is SetUpstream's work, and MoveUpstream's with move set.
+func (s *service) setUpstream(ctx context.Context, userID, projectID int64, rawURL string, move *upstreamMove) (*Project, error) {
 	upstream, err := upstreamURL(rawURL)
 	if err != nil {
 		return nil, err
@@ -359,6 +374,12 @@ func (s *service) SetUpstream(ctx context.Context, userID, projectID int64, rawU
 		return nil, err
 	}
 	changed := p.UpstreamURL != upstream
+	switch {
+	case move != nil && (p.UpstreamURL != move.from || !changed):
+		return nil, ErrUpstreamChanged
+	case changed && p.LandsThroughPullRequests && !opensPullRequests(upstream):
+		return nil, invalid("changes land through pull requests in this project, which needs an upstream on %s: turn that off on the Project page first", pullRequestHosts)
+	}
 	s.mu.Lock()
 	if run := s.upstreamSyncs[p.ID]; run != nil && !run.finished() {
 		s.mu.Unlock()
@@ -375,9 +396,7 @@ func (s *service) SetUpstream(ctx context.Context, userID, projectID int64, rawU
 	if !changed {
 		return p, nil
 	}
-	// The fork is a fork of the upstream, so it stays only while the
-	// upstream names the same repository, written another way.
-	if err := s.repo.SetUpstreamURL(ctx, p.ID, upstream, forge.SameRepository(p.UpstreamURL, upstream)); err != nil {
+	if err := s.recordUpstream(ctx, p, upstream, move); err != nil {
 		// Put the repo back, so it and the project agree. If that fails
 		// too, the repo refuses to use its origin until the upstream is set
 		// again.
@@ -393,6 +412,24 @@ func (s *service) SetUpstream(ctx context.Context, userID, projectID int64, rawU
 		hook.UpstreamChanged(p.ID)
 	}
 	return s.Get(ctx, userID, projectID)
+}
+
+// recordUpstream records upstream as p's upstream. The fork is a fork of
+// the upstream, so it stays only while the upstream names the same
+// repository, written another way, unless a move names the fork it goes
+// with.
+func (s *service) recordUpstream(ctx context.Context, p *Project, upstream string, move *upstreamMove) error {
+	if move == nil {
+		return s.repo.SetUpstreamURL(ctx, p.ID, upstream, forge.SameRepository(p.UpstreamURL, upstream))
+	}
+	moved, err := s.repo.MoveUpstream(ctx, p.ID, move.from, upstream, move.fork)
+	if err != nil {
+		return err
+	}
+	if !moved {
+		return ErrUpstreamChanged
+	}
+	return nil
 }
 
 // writeUpstreamKeys writes the user's SSH key into the repo container, the

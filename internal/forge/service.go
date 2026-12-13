@@ -28,6 +28,12 @@ type Projects interface {
 	// none when it's empty. It fails with ErrUpstreamChanged where the
 	// project's upstream is no longer upstream.
 	SetFork(ctx context.Context, userID, projectID int64, upstream, fork string) error
+	// MoveUpstream points the project's upstream at upstreamURL, and makes
+	// fork, a fork of it that devpad has checked, its fork, provided its
+	// upstream is still from; then devpad syncs from the new upstream. It
+	// fails with ErrUpstreamChanged where the upstream isn't from, and with
+	// ErrProjectBusy while the project can't change its upstream.
+	MoveUpstream(ctx context.Context, userID, projectID int64, from, upstreamURL, fork string) error
 }
 
 // Remotes are a project's upstream URL and the path of its fork, on the
@@ -166,6 +172,12 @@ type Service interface {
 	// the user's own account, or finds the fork the account has, and makes
 	// it the project's fork.
 	CreateProjectFork(ctx context.Context, userID, projectID int64) (ProjectRepo, error)
+	// UseParentAsUpstream turns a project whose upstream is a fork the
+	// user can push to into one that contributes to the fork's parent: the
+	// parent becomes the upstream, its URL written as the old upstream's
+	// is, and the old upstream the project's fork. It fails with
+	// ErrInvalidFork, saying why, where the upstream can't be moved so.
+	UseParentAsUpstream(ctx context.Context, userID, projectID int64) (ProjectRepo, error)
 	// PullRequestTarget says where a pull request from the project goes:
 	// the upstream, and the repository its branch is pushed to, the
 	// project's fork or the upstream itself. Its status is ok only where

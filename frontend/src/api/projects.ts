@@ -24,6 +24,10 @@ export interface Project {
   // The path of your fork of the upstream on its forge host, such as
   // me/widget, which pull requests push their branches to; empty for none.
   forkPath: string
+  // Changes land on the upstream only through pull requests: nothing
+  // merges into the protected branches in devpad, devpad never pushes them
+  // upstream, and they move only by syncing from the upstream.
+  landsThroughPullRequests: boolean
   setupScript: string
   // The body of a Dockerfile devpad builds on its workspace image for the
   // project's workspaces; empty for devpad's image as it is.
@@ -396,6 +400,13 @@ export const projectApi = {
   // merged into automatically.
   setBranches(id: number, input: BranchesInput): Promise<{ project: Project }> {
     return apiClient.put(`/api/projects/${id}/branches`, input)
+  },
+
+  // Turns "Changes land through pull requests" on or off. Turning it on
+  // drops the branches merged into automatically, and needs an upstream on
+  // github.com or gitlab.com.
+  setLandsThroughPullRequests(id: number, on: boolean): Promise<{ project: Project }> {
+    return apiClient.put(`/api/projects/${id}/contribution`, { landsThroughPullRequests: on })
   },
 
   // Deletes a branch that isn't protected and that nothing is using, only

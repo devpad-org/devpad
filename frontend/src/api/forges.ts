@@ -210,6 +210,13 @@ export const forgesApi = {
     return apiClient.post(`/api/projects/${projectId}/forge/fork`, {})
   },
 
+  // Makes the repository the upstream is a fork of the project's upstream,
+  // and the upstream, your fork, the project's fork. Devpad then syncs from
+  // the new upstream.
+  useParent(projectId: number): Promise<{ forge: ProjectForge }> {
+    return apiClient.post(`/api/projects/${projectId}/forge/parent`, {})
+  },
+
   // A page of the open issues of the project's upstream, newest first, or
   // best match first for a search.
   projectIssues(projectId: number, query: IssueQuery = {}): Promise<{ forge: ProjectIssues }> {

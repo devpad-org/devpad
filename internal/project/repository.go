@@ -59,6 +59,15 @@ type Repository interface {
 	// Update never writes it, for the same reason.
 	// it forgets the project's fork unless keepFork.
 	SetUpstreamURL(ctx context.Context, projectID int64, upstreamURL string, keepFork bool) error
+	// MoveUpstream records upstreamURL as a project's upstream, counting
+	// the change, and fork as its fork, provided its upstream is still
+	// from, and reports whether it was.
+	MoveUpstream(ctx context.Context, projectID int64, from, upstreamURL, fork string) (bool, error)
+	// SetLandsThroughPullRequests records whether the project's changes
+	// land through pull requests; turning it on drops every branch it
+	// merges into automatically. Update never writes it, for the same
+	// reason.
+	SetLandsThroughPullRequests(ctx context.Context, projectID int64, on bool) error
 	// ListWithEnvironment lists the projects that have an environment.
 	ListWithEnvironment(ctx context.Context) ([]*Project, error)
 	// ListWithPipelineBranches lists the ready projects that tick a branch
@@ -92,7 +101,7 @@ func NewRepository(db *sql.DB) Repository {
 	return &repository{db: db}
 }
 
-const projectColumns = `id, user_id, name, description, default_branch, protected_branches, auto_merge_branches, pipeline_branches, pipeline_config, upstream_url, upstream_version, fork_path, setup_script, environment, environment_image, max_sandboxes, auto_review, status, error, repo_container_id, repo_volume_name, repo_network_name, repo_agent_token, created_at, updated_at`
+const projectColumns = `id, user_id, name, description, default_branch, protected_branches, auto_merge_branches, pipeline_branches, pipeline_config, upstream_url, upstream_version, fork_path, lands_through_pull_requests, setup_script, environment, environment_image, max_sandboxes, auto_review, status, error, repo_container_id, repo_volume_name, repo_network_name, repo_agent_token, created_at, updated_at`
 
 // execer is a database or a transaction.
 type execer interface {
@@ -197,7 +206,7 @@ type rowScanner interface {
 func scanProject(row rowScanner) (*Project, error) {
 	p := &Project{}
 	var protected, autoMerge, pipelines string
-	err := row.Scan(&p.ID, &p.UserID, &p.Name, &p.Description, &p.DefaultBranch, &protected, &autoMerge, &pipelines, &p.PipelineConfig, &p.UpstreamURL, &p.UpstreamVersion, &p.ForkPath, &p.SetupScript, &p.Environment, &p.EnvironmentImage, &p.MaxSandboxes, &p.AutoReview, &p.Status, &p.Error, &p.RepoContainerID, &p.RepoVolumeName, &p.RepoNetworkName, &p.RepoAgentToken, &p.CreatedAt, &p.UpdatedAt)
+	err := row.Scan(&p.ID, &p.UserID, &p.Name, &p.Description, &p.DefaultBranch, &protected, &autoMerge, &pipelines, &p.PipelineConfig, &p.UpstreamURL, &p.UpstreamVersion, &p.ForkPath, &p.LandsThroughPullRequests, &p.SetupScript, &p.Environment, &p.EnvironmentImage, &p.MaxSandboxes, &p.AutoReview, &p.Status, &p.Error, &p.RepoContainerID, &p.RepoVolumeName, &p.RepoNetworkName, &p.RepoAgentToken, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -252,6 +261,29 @@ func (r *repository) SetUpstreamURL(ctx context.Context, projectID int64, upstre
 		`UPDATE projects SET upstream_url = ?, upstream_version = upstream_version + 1, fork_path = CASE WHEN ? THEN fork_path ELSE '' END, updated_at = ? WHERE id = ?`,
 		upstreamURL, keepFork, time.Now(), projectID); err != nil {
 		return fmt.Errorf("recording upstream: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) MoveUpstream(ctx context.Context, projectID int64, from, upstreamURL, fork string) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE projects SET upstream_url = ?, upstream_version = upstream_version + 1, fork_path = ?, updated_at = ? WHERE id = ? AND upstream_url = ?`,
+		upstreamURL, fork, time.Now(), projectID, from)
+	if err != nil {
+		return false, fmt.Errorf("recording upstream: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("recording upstream: %w", err)
+	}
+	return n == 1, nil
+}
+
+func (r *repository) SetLandsThroughPullRequests(ctx context.Context, projectID int64, on bool) error {
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE projects SET lands_through_pull_requests = ?, auto_merge_branches = CASE WHEN ? THEN '[]' ELSE auto_merge_branches END, updated_at = ? WHERE id = ?`,
+		on, on, time.Now(), projectID); err != nil {
+		return fmt.Errorf("recording whether changes land through pull requests: %w", err)
 	}
 	return nil
 }

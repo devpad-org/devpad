@@ -116,6 +116,7 @@ type Projects interface {
 	AwaitEnvironment(ctx context.Context, userID, projectID int64) (*project.Environment, error)
 	ProjectEnvironment(ctx context.Context, userID, projectID int64) (*project.Environment, error)
 	Compare(ctx context.Context, userID, projectID int64, base, head string) (*agent.RepoComparison, error)
+	SyncBeforeTask(ctx context.Context, userID, projectID int64, wait time.Duration) error
 }
 
 // Workspaces is the workspace lifecycle surface tasks need.
@@ -405,6 +406,13 @@ func (s *service) Create(ctx context.Context, userID, projectID int64, in Create
 			return nil, err
 		}
 	}
+	// A sync that fails leaves no task behind either; the task is then
+	// started without syncing again.
+	if in.Start && !in.WithoutSync && !blockedByAny(links) {
+		if err := s.syncBeforeStart(ctx, p, in.BaseBranch); err != nil {
+			return nil, err
+		}
+	}
 	budgetUSD := 0.0
 	if in.BudgetUSD != nil {
 		budgetUSD = *in.BudgetUSD
@@ -438,7 +446,7 @@ func (s *service) Create(ctx context.Context, userID, projectID int64, in Create
 		return nil, err
 	}
 	if in.Start {
-		started, err := s.Start(ctx, userID, projectID, t.ID, StartInput{})
+		started, err := s.Start(ctx, userID, projectID, t.ID, StartInput{WithoutSync: true})
 		if err != nil {
 			// Whoever asked to start it will try again, which would otherwise
 			// leave a duplicate on the board each time.
@@ -562,6 +570,7 @@ func (s *service) Handoff(ctx context.Context, userID, projectID int64, in Hando
 		Start:         true,
 		BaseBranch:    in.BaseBranch,
 		Handoff:       transcript,
+		WithoutSync:   in.WithoutSync,
 	})
 }
 
@@ -638,6 +647,11 @@ func (s *service) Budget(ctx context.Context, userID, projectID, taskID int64) (
 // in the background as soon as its project has a free sandbox slot, and
 // failures are recorded on the task.
 func (s *service) Start(ctx context.Context, userID, projectID, taskID int64, in StartInput) (*Task, error) {
+	if !in.WithoutSync {
+		if err := s.syncBeforeTask(ctx, userID, projectID, taskID); err != nil {
+			return nil, err
+		}
+	}
 	unlock := s.lock(taskID)
 	defer unlock()
 	t, err := s.get(ctx, userID, projectID, taskID)
@@ -649,6 +663,51 @@ func (s *service) Start(ctx context.Context, userID, projectID, taskID int64, in
 	// pipeline rounds again.
 	t.PipelineRounds = t.PipelineRounds.reset()
 	return s.start(ctx, t, in)
+}
+
+// startSyncWait is how long starting a task waits for the sync from the
+// upstream before it, after which the start is refused for the user to try
+// again or start without it.
+const startSyncWait = 20 * time.Second
+
+// syncBeforeTask syncs from the upstream before the user starts a task
+// whose branch is still to be made (syncBeforeStart). It reads the task
+// without its lock, which the sync must not hold up: a task that turns out
+// not to need the sync at all syncs anyway, which does no harm, and one
+// that can't start is refused by Start itself.
+func (s *service) syncBeforeTask(ctx context.Context, userID, projectID, taskID int64) error {
+	t, err := s.get(ctx, userID, projectID, taskID)
+	if err != nil || !t.Status.Startable() || t.BaseSHA != "" || t.HeadSHA != "" {
+		return nil
+	}
+	if t.Status == StatusTodo {
+		if blocked, err := s.blocked(ctx, t.ID); err != nil || blocked {
+			return nil
+		}
+	}
+	p, err := s.projects.Get(ctx, userID, projectID)
+	if err != nil {
+		return nil
+	}
+	return s.syncBeforeStart(ctx, p, t.BaseBranch)
+}
+
+// syncBeforeStart syncs from the upstream before a task whose branch is
+// about to be made from base, the default branch when empty, starts, in a
+// project whose changes land through pull requests: there the protected
+// branches move only by syncing, so the task starts from the upstream's
+// tip. It fails, so the start is refused, when the sync fails or is still
+// running after startSyncWait. Only a start the user asks for syncs: a
+// task that starts by itself once unblocked starts from the last sync,
+// since devpad uses the user's SSH key only when they ask.
+func (s *service) syncBeforeStart(ctx context.Context, p *project.Project, base string) error {
+	if base == "" {
+		base = p.DefaultBranch
+	}
+	if p.MergesLocally() || p.UpstreamURL == "" || p.Status != project.StatusReady || !p.IsProtected(base) {
+		return nil
+	}
+	return s.projects.SyncBeforeTask(ctx, p.UserID, p.ID, startSyncWait)
 }
 
 // start queues a task the caller has locked and loaded.

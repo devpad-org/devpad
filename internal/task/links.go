@@ -186,6 +186,17 @@ func (s *service) newTaskLinks(ctx context.Context, p *project.Project, userID i
 	return out, nil
 }
 
+// blockedByAny reports whether a new task's links have it wait for a task
+// not merged yet, so that starting it leaves it to start when unblocked.
+func blockedByAny(links []pendingLink) bool {
+	for _, l := range links {
+		if l.blocks && l.other.Status != StatusMerged {
+			return true
+		}
+	}
+	return false
+}
+
 // linkNew stores a new task's links. The task was listed from the moment it
 // was stored, so a link made from another task since may already have it
 // block something: each blocking link is checked for a cycle like any other.

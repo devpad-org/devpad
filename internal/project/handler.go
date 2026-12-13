@@ -167,6 +167,29 @@ func (h *Handler) HandleSetBranches(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"project": Response(p)})
 }
 
+// HandleSetLandsThroughPullRequests turns the project's "Changes land
+// through pull requests" setting on or off.
+func (h *Handler) HandleSetLandsThroughPullRequests(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		LandsThroughPullRequests *bool `json:"landsThroughPullRequests"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.LandsThroughPullRequests == nil {
+		writeError(w, http.StatusBadRequest, "landsThroughPullRequests is required")
+		return
+	}
+	p, err := h.service.SetLandsThroughPullRequests(r.Context(), user.ID, id, *req.LandsThroughPullRequests)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"project": Response(p)})
+}
+
 // HandleDeleteBranch deletes a branch of the project, only while it points
 // at the commit the sha query names.
 func (h *Handler) HandleDeleteBranch(w http.ResponseWriter, r *http.Request) {
@@ -728,7 +751,7 @@ func handleServiceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrNotReady), errors.Is(err, workspace.ErrNotRunning),
 		errors.Is(err, ErrSandboxLimit), errors.Is(err, ErrBranchInUse), errors.Is(err, ErrBranchPublishing),
 		errors.Is(err, ErrDeleting), errors.Is(err, ErrBusy), errors.Is(err, ErrSetupRunning), errors.Is(err, ErrBranchHasMergeRequest),
-		errors.Is(err, ErrBranchHasTask):
+		errors.Is(err, ErrBranchHasTask), errors.Is(err, ErrNoLocalMerges), errors.Is(err, ErrUpstreamChanged):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		var agentErr *agent.AgentError
@@ -785,15 +808,19 @@ func Response(p *Project) map[string]any {
 		"upstreamUrl":    p.UpstreamURL,
 		// The path of the user's fork of the upstream, on its forge host,
 		// which pull requests push their branches to; empty for none.
-		"forkPath":     p.ForkPath,
-		"setupScript":  p.SetupScript,
-		"environment":  p.Environment,
-		"maxSandboxes": p.MaxSandboxes,
-		"autoReview":   p.AutoReview,
-		"status":       p.Status,
-		"error":        p.Error,
-		"createdAt":    p.CreatedAt,
-		"updatedAt":    p.UpdatedAt,
+		"forkPath": p.ForkPath,
+		// Whether changes land on the upstream only through pull requests,
+		// so nothing merges into the protected branches in devpad and
+		// devpad never pushes them upstream.
+		"landsThroughPullRequests": p.LandsThroughPullRequests,
+		"setupScript":              p.SetupScript,
+		"environment":              p.Environment,
+		"maxSandboxes":             p.MaxSandboxes,
+		"autoReview":               p.AutoReview,
+		"status":                   p.Status,
+		"error":                    p.Error,
+		"createdAt":                p.CreatedAt,
+		"updatedAt":                p.UpdatedAt,
 	}
 }
 

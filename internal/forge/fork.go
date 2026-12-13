@@ -151,6 +151,43 @@ func (s *service) CreateProjectFork(ctx context.Context, userID, projectID int64
 	return s.keepFork(ctx, userID, projectID, remotes, t, reach, upstream, fork)
 }
 
+func (s *service) UseParentAsUpstream(ctx context.Context, userID, projectID int64) (ProjectRepo, error) {
+	remotes, t, reach, err := s.projectTarget(ctx, userID, projectID)
+	if err != nil {
+		return ProjectRepo{}, err
+	}
+	if t == nil {
+		return ProjectRepo{}, forkError("Devpad can't read the upstream: %s.", reach.Problem())
+	}
+	fork, err := call(s, userID, t.host.Name, func() (Repo, error) { return t.forge.Repo(ctx, t.token, t.path) })
+	if err != nil {
+		return ProjectRepo{}, err
+	}
+	if !fork.Fork || fork.Parent == "" {
+		return ProjectRepo{}, forkError("%s isn't a fork of a repository your %s account can see, so there's nothing for it to contribute to.", fork.Path, t.host.Label)
+	}
+	parent, err := call(s, userID, t.host.Name, func() (Repo, error) { return t.forge.Repo(ctx, t.token, fork.Parent) })
+	if errors.Is(err, ErrRepoNotFound) {
+		return ProjectRepo{}, forkError("Your %s account can't see %s, the repository %s is a fork of.", t.host.Label, fork.Parent, fork.Path)
+	}
+	if err != nil {
+		return ProjectRepo{}, err
+	}
+	// The old upstream is to be the project's fork, so it must be one the
+	// project could have chosen: a fork of the parent the user can push to.
+	if problem := forkProblem(t, parent, fork); problem != "" {
+		return ProjectRepo{}, forkError("Devpad can't make %s the project's fork: %s.", fork.Path, problem)
+	}
+	upstreamURL, err := WithPath(remotes.Upstream, parent.Path)
+	if err != nil {
+		return ProjectRepo{}, forkError("Devpad can't write a URL for %s the way the upstream's is written.", parent.Path)
+	}
+	if err := s.projects.MoveUpstream(ctx, userID, projectID, remotes.Upstream, upstreamURL, fork.Path); err != nil {
+		return ProjectRepo{}, err
+	}
+	return s.ProjectRepo(ctx, userID, projectID)
+}
+
 // keepFork makes fork, which devpad has checked, the project's fork, and
 // says how the project's forge repository then stands.
 func (s *service) keepFork(ctx context.Context, userID, projectID int64, remotes Remotes, t *target, reach Reach, upstream, fork Repo) (ProjectRepo, error) {

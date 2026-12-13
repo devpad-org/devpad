@@ -74,6 +74,8 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		// IssueNumber is an issue of the project's upstream to link the
 		// task to; devpad reads the rest from the forge.
 		IssueNumber int64 `json:"issueNumber"`
+		// WithoutSync starts it without syncing from the upstream first.
+		WithoutSync bool `json:"withoutSync"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -82,6 +84,7 @@ func (h *Handler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	t, err := h.service.Create(r.Context(), user.ID, projectID, CreateInput{
 		Title: req.Title, Body: req.Body, AgentSettings: req.settings(), Start: req.Start, BaseBranch: req.BaseBranch,
 		BudgetUSD: req.BudgetUSD, BlockedBy: req.BlockedBy, Related: req.Related, IssueNumber: req.IssueNumber,
+		WithoutSync: req.WithoutSync,
 	})
 	if err != nil {
 		handleServiceError(w, err)
@@ -104,6 +107,7 @@ func (h *Handler) HandleHandoff(w http.ResponseWriter, r *http.Request) {
 		Title          string `json:"title"`
 		Instructions   string `json:"instructions"`
 		BaseBranch     string `json:"baseBranch"`
+		WithoutSync    bool   `json:"withoutSync"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -115,6 +119,7 @@ func (h *Handler) HandleHandoff(w http.ResponseWriter, r *http.Request) {
 		Instructions:   req.Instructions,
 		BaseBranch:     req.BaseBranch,
 		AgentSettings:  req.settings(),
+		WithoutSync:    req.WithoutSync,
 	})
 	if err != nil {
 		handleServiceError(w, err)
@@ -165,7 +170,8 @@ func (h *Handler) HandleSetBudget(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) HandleStart(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		agentSettingsRequest
-		Message string `json:"message"`
+		Message     string `json:"message"`
+		WithoutSync bool   `json:"withoutSync"`
 	}
 	// The body is optional: an empty one keeps the task's agent settings.
 	if r.ContentLength != 0 {
@@ -176,7 +182,7 @@ func (h *Handler) HandleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	h.withTask(w, r, func(userID, projectID, taskID int64) (*Task, error) {
 		return h.service.Start(r.Context(), userID, projectID, taskID, StartInput{
-			AgentSettings: req.settings(), Message: req.Message,
+			AgentSettings: req.settings(), Message: req.Message, WithoutSync: req.WithoutSync,
 		})
 	})
 }
@@ -392,7 +398,15 @@ func pathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
 }
 
 func handleServiceError(w http.ResponseWriter, err error) {
+	var syncErr *project.UpstreamSyncError
 	switch {
+	case errors.As(err, &syncErr):
+		// The start waited for a sync that failed or is still running, for
+		// the user to try again or start without it (withoutSync).
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "upstreamSync": map[string]any{
+			"running": syncErr.Running,
+			"reason":  syncErr.Reason,
+		}})
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrCommentNotFound), errors.Is(err, project.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, project.ErrForbidden):
