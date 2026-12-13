@@ -196,6 +196,7 @@ func TestUpdatePullRequestRefusesDivergedBranches(t *testing.T) {
 	e := setup(t)
 	mr, _ := e.openPullRequest(t)
 	e.nextRound(t, "head2")
+	e.compares("head1", "head2", 1, 0)
 	e.forkAt("theirs")
 	e.compares("theirs", "head2", 1, 2)
 
@@ -208,6 +209,116 @@ func TestUpdatePullRequestRefusesDivergedBranches(t *testing.T) {
 	e.tasks.mu.Unlock()
 	if len(e.branchPushes()) != 1 || moved != 0 || e.mergeRequest(t, mr.ID).HeadSHA != "head2" {
 		t.Fatal("pushed or moved a branch")
+	}
+}
+
+func TestUpdatePullRequestReplacesARebasedBranch(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	mr, _ := e.openPullRequest(t)
+	// The task's agent rebased the branch: it no longer has the commit
+	// devpad pushed.
+	e.nextRound(t, "rebased")
+	e.compares("head1", "rebased", 2, 1)
+	d, _ := e.svc.Get(ctx, e.owner, e.pid(), mr.ID)
+	if b := d.PullRequestBranch; b == nil || b.Ahead != 2 || b.Behind != 1 || b.Uncounted || b.ForgeMoved {
+		t.Fatalf("before: %+v", d.PullRequestBranch)
+	}
+	// It lists what replacing the pull request's branch drops: the commits
+	// it has that the merge request lacks.
+	if l := d.PullRequestBranch.Dropped; l == nil || len(l.Commits) != 1 || l.Commits[0].SHA != "head1" {
+		t.Fatalf("dropped %+v", d.PullRequestBranch.Dropped)
+	}
+	e.forkAt("head1")
+
+	// Not without the user's word for the commit it replaces.
+	if _, err := e.update(mr.ID, UpdatePullRequestInput{HeadSHA: "rebased"}); !errors.Is(err, ErrInvalidState) || !strings.Contains(err.Error(), "no longer has 1 commit of pull request #") {
+		t.Fatalf("without agreeing: %v", err)
+	}
+	if _, err := e.update(mr.ID, UpdatePullRequestInput{HeadSHA: "rebased", Replace: "head0"}); !errors.Is(err, ErrInvalidState) || !strings.Contains(err.Error(), "has moved since you looked") {
+		t.Fatalf("agreeing for another commit: %v", err)
+	}
+	if len(e.branchPushes()) != 1 {
+		t.Fatal("pushed without the user's word")
+	}
+
+	got, err := e.update(mr.ID, UpdatePullRequestInput{HeadSHA: "rebased", Replace: "head1"})
+	if err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	if got.Replaced != 1 || got.Pushed != 2 || got.BroughtIn != 0 || got.PullRequest.HeadSHA != "rebased" {
+		t.Fatalf("got %+v, %+v", got, got.PullRequest)
+	}
+	// Over the commit devpad pushed, as the lease.
+	if pushes := e.branchPushes(); len(pushes) != 2 || pushes[1] != (project.PushBranchInput{Branch: "task/1", SHA: "rebased", Fork: "me/shop", Lease: "head1"}) {
+		t.Fatalf("pushed %+v", pushes)
+	}
+	if d, _ := e.svc.Get(ctx, e.owner, e.pid(), mr.ID); *d.PullRequestBranch != (PullRequestBranch{}) {
+		t.Fatalf("after: %+v", d.PullRequestBranch)
+	}
+}
+
+func TestUpdatePullRequestReplacesABranchThatDroppedCommits(t *testing.T) {
+	e := setup(t)
+	mr, _ := e.openPullRequest(t)
+	// The branch went back to an older commit: nobody pushed the commit it
+	// dropped on the forge, so devpad replaces rather than bring it back.
+	e.nextRound(t, "head0")
+	e.compares("head1", "head0", 0, 1)
+	e.forkAt("head1")
+	got, err := e.update(mr.ID, UpdatePullRequestInput{HeadSHA: "head0", Replace: "head1"})
+	if err != nil || got.Replaced != 1 || got.BroughtIn != 0 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	e.tasks.mu.Lock()
+	moved := len(e.tasks.fastForwards)
+	e.tasks.mu.Unlock()
+	if moved != 0 || e.mergeRequest(t, mr.ID).HeadSHA != "head0" {
+		t.Fatal("brought the dropped commit back")
+	}
+	if pushes := e.branchPushes(); len(pushes) != 2 || pushes[1].Lease != "head1" {
+		t.Fatalf("pushed %+v", pushes)
+	}
+}
+
+func TestUpdatePullRequestSaysTheBranchWasReplacedWhereTheTextWasRefused(t *testing.T) {
+	e := setup(t)
+	mr, forge := e.openPullRequest(t)
+	// Going back to an older commit pushes no commit, but replaces the
+	// branch all the same.
+	e.nextRound(t, "head0")
+	e.compares("head1", "head0", 0, 1)
+	e.forkAt("head1")
+	forge.mu.Lock()
+	forge.editErr = fmt.Errorf("%w: GitHub refused: Validation Failed", ErrPullRequestRefused)
+	forge.mu.Unlock()
+	title, body := "Add a cart", "Handles carts."
+	_, err := e.update(mr.ID, UpdatePullRequestInput{HeadSHA: "head0", Replace: "head1", Title: &title, Body: &body})
+	if !errors.Is(err, ErrPullRequestRefused) || !strings.Contains(err.Error(), "the pull request's branch was replaced, but not its title and description") {
+		t.Fatalf("got %v", err)
+	}
+	if got := e.pullRequest(t, mr.ID).HeadSHA; got != "head0" {
+		t.Fatalf("recorded the pull request's branch at %s", got)
+	}
+}
+
+func TestUpdatePullRequestNeverReplacesCommitsPushedSince(t *testing.T) {
+	e := setup(t)
+	mr, _ := e.openPullRequest(t)
+	e.nextRound(t, "rebased")
+	e.compares("head1", "rebased", 2, 1)
+	// A maintainer pushed a commit since devpad pushed head1.
+	e.forkAt("theirs")
+	e.compares("theirs", "rebased", 2, 2)
+	e.compares("head1", "theirs", 1, 0)
+
+	_, err := e.update(mr.ID, UpdatePullRequestInput{HeadSHA: "rebased", Replace: "head1"})
+	want := fmt.Sprintf("someone pushed 1 commit to pull request #%d's branch on me/shop", e.pullRequest(t, mr.ID).Number)
+	if !errors.Is(err, ErrPullRequestRefused) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v", err)
+	}
+	if len(e.branchPushes()) != 1 || e.pullRequest(t, mr.ID).HeadSHA != "head1" {
+		t.Fatal("replaced their commit")
 	}
 }
 

@@ -18,6 +18,7 @@ import {
   type PullRequestComment,
   type PullRequestDraft,
   type PullRequestText,
+  type PullRequestUpdate,
   type Push,
   type Review,
   type ReviewComment,
@@ -25,7 +26,7 @@ import {
 } from '@/api/mergeRequests'
 import type { MrIconName } from '@/components/project/MrIcon.vue'
 import type { SpentBudget } from '@/components/project/BudgetReached.vue'
-import { taskApi } from '@/api/tasks'
+import { taskApi, upstreamSyncRefusal, type UpstreamSyncRefusal } from '@/api/tasks'
 import { branchActionError } from '@/components/project/branchErrors'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useAiModelStore } from '@/stores/aiModels'
@@ -167,6 +168,11 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   const sendBackOpen = ref(false)
   const sendBackNote = ref('')
   const sendBackError = ref('')
+  // Asks the agent to rebase onto the latest of the target, and, where the
+  // sync from the upstream that waits for failed, why, for you to try again
+  // or send it anyway.
+  const sendBackRebase = ref(false)
+  const sendBackSync = ref<UpstreamSyncRefusal | null>(null)
   // The pull request's reviews and threads picked to go back with the
   // note, by the id of the review or of the thread's first comment: none
   // until you pick them.
@@ -395,11 +401,22 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     const b = pullRequestBranch.value
     return !!b && b.ahead > 0 && b.behind === 0
   })
-  // The merge request and its pull request no longer share what devpad
-  // pushed, as after a rebase, which an update can't push over.
+  // The merge request no longer has commits of its pull request's branch,
+  // as after a rebase, or devpad couldn't compare the two: the card and the
+  // form warn of it, and an update replaces the pull request's branch once
+  // devpad lists what that drops (updateReplaces).
   const pullRequestRewritten = computed(() => {
     const b = pullRequestBranch.value
     return !!b && (b.behind > 0 || b.uncounted)
+  })
+  // An update replaces the pull request's branch only once devpad has
+  // counted and listed the commits that drops, for you to see as you agree.
+  // Where it couldn't compare the two, a plain update reads the pull
+  // request's branch first and replaces nothing, which lets it compare them
+  // next time.
+  const updateReplaces = computed(() => {
+    const b = pullRequestBranch.value
+    return !!b && b.behind > 0 && (b.dropped?.commits.length ?? 0) > 0
   })
   // An open merge request of a project with an upstream can become a pull
   // request there, once.
@@ -954,6 +971,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     sendBackOpen.value = false
     sendBackNote.value = ''
     sendBackPicks.value = []
+    sendBackRebase.value = false
+    sendBackSync.value = null
     pullRequestOpen.value = false
     pullRequestDraft.value = null
     pullRequestRead.value = false
@@ -1184,18 +1203,36 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     })
   }
 
-  function sendBack() {
+  // Sends the merge request back with your note, the feedback on this
+  // commit and what you picked. Asking for a rebase in a contribution
+  // project waits for a sync from the upstream first: where that fails,
+  // sendBackSync says why, and withoutSync sends it anyway, for a rebase
+  // onto the target as devpad last synced it.
+  function sendBack(withoutSync = false) {
     const picked = sendBackPicked.value
-    if (!sendBackNote.value.trim() && sendBackReviews.value.length === 0 && openThreads.value.length === 0 && picked.length === 0) {
+    const rebase = sendBackRebase.value
+    if (!rebase && !sendBackNote.value.trim() && sendBackReviews.value.length === 0 && openThreads.value.length === 0 && picked.length === 0) {
       sendBackError.value = 'There is no feedback on this commit yet: tell the agent what to change'
       return
     }
+    sendBackSync.value = null
     void act(async () => {
-      await mergeRequestApi.sendBack(projectId.value, mrId.value, { message: sendBackNote.value.trim(), pullRequestComments: picked })
+      try {
+        await mergeRequestApi.sendBack(projectId.value, mrId.value, {
+          message: sendBackNote.value.trim(),
+          pullRequestComments: picked,
+          ...(rebase ? { rebase, withoutSync } : {}),
+        })
+      } catch (e) {
+        sendBackSync.value = upstreamSyncRefusal(e)
+        if (sendBackSync.value) return
+        throw e
+      }
       sendBackNote.value = ''
       sendBackPicks.value = []
+      sendBackRebase.value = false
       sendBackOpen.value = false
-      showNotice("Sent back to the task's agent.")
+      showNotice(rebase ? "Sent back to the task's agent to rebase." : "Sent back to the task's agent.")
       await refreshAll()
     }, sendBackError)
   }
@@ -1327,22 +1364,44 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
       }
       if (updateTitleProblem.value || updateBodyProblem.value) return
     }
+    // Where the merge request no longer has commits devpad pushed, as after
+    // a rebase, the update replaces the pull request's branch, from the
+    // commit the popover showed it at, with what that drops listed.
+    const replace = updateReplaces.value ? pr.headSha : undefined
     void act(async () => {
-      const res = await mergeRequestApi.updatePullRequest(projectId.value, mrId.value, {
-        headSha: updateHead.value,
-        ...(sendText ? { title: updateTitle.value.trim(), body: updateBody.value } : {}),
-      })
+      let res: PullRequestUpdate
+      try {
+        res = await mergeRequestApi.updatePullRequest(projectId.value, mrId.value, {
+          headSha: updateHead.value,
+          ...(sendText ? { title: updateTitle.value.trim(), body: updateBody.value } : {}),
+          ...(replace ? { replace } : {}),
+        })
+      } catch (e) {
+        // The update read the pull request's branch before it refused, so
+        // devpad may now compare the two, and list what replacing drops.
+        void refresh()
+        throw e
+      }
       updateOpen.value = false
       updateText.value = null
-      showNotice(updateSummary(res.pushed, res.broughtIn, res.textUpdated, pr.number))
+      showNotice(updateSummary(res, pr.number))
       await refreshAll()
     }, updateError)
   }
 
   // What updating pull request number did, as a toast says it.
-  function updateSummary(pushed: number, broughtIn: number, textUpdated: boolean, number: number): string {
+  function updateSummary(res: PullRequestUpdate, number: number): string {
+    const { pushed, broughtIn, replaced, textUpdated } = res
     const said: string[] = []
-    if (pushed) said.push(`Pushed ${plural(pushed, 'commit')} to pull request #${number}.`)
+    if (replaced) {
+      const branch = mr.value?.sourceBranch ?? 'the merge request'
+      // A branch that went back to an older commit pushes none of its own.
+      said.push(
+        pushed
+          ? `Replaced the branch of pull request #${number} with ${branch}'s: ${plural(pushed, 'commit')} in place of ${replaced}.`
+          : `Replaced the branch of pull request #${number} with ${branch}'s, dropping ${plural(replaced, 'commit')}.`,
+      )
+    } else if (pushed) said.push(`Pushed ${plural(pushed, 'commit')} to pull request #${number}.`)
     if (broughtIn) {
       const branch = mr.value?.sourceBranch ?? 'the branch'
       said.push(
@@ -1464,6 +1523,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     sendBackOpen,
     sendBackNote,
     sendBackError,
+    sendBackRebase,
+    sendBackSync,
     sendBackPicks,
     sendBackPicked,
     sendBackTaking,
@@ -1500,6 +1561,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     pullRequestBranch,
     updateWaiting,
     pullRequestRewritten,
+    updateReplaces,
     fillMergeRequestText,
     updatePullRequest,
     syncing,

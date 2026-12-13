@@ -103,11 +103,18 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	// are open.
 	body["pullRequestBranch"] = nil
 	if b := d.PullRequestBranch; b != nil {
+		// The commits replacing the pull request's branch would drop, as
+		// the commits route lists them.
+		var dropped any
+		if b.Dropped != nil {
+			dropped = b.Dropped
+		}
 		body["pullRequestBranch"] = map[string]any{
 			"ahead":      b.Ahead,
 			"behind":     b.Behind,
 			"uncounted":  b.Uncounted,
 			"forgeMoved": b.ForgeMoved,
+			"dropped":    dropped,
 		}
 	}
 	body["task"] = nil
@@ -262,9 +269,10 @@ func (h *Handler) HandlePullRequestText(w http.ResponseWriter, r *http.Request) 
 
 // HandleUpdatePullRequest brings a merge request's open pull request up to
 // date: it pushes the merge request's new commits to the pull request's
-// branch, or brings in commits pushed there that only add to the merge
-// request's, and replaces the pull request's title and description where
-// the request names them.
+// branch, brings in commits pushed there that only add to the merge
+// request's, or, where the request names the commit it replaces, replaces
+// the branch with the merge request's rewritten one, and replaces the pull
+// request's title and description where the request names them.
 func (h *Handler) HandleUpdatePullRequest(w http.ResponseWriter, r *http.Request) {
 	user, projectID, mrID, ok := params(w, r)
 	if !ok {
@@ -274,6 +282,7 @@ func (h *Handler) HandleUpdatePullRequest(w http.ResponseWriter, r *http.Request
 		HeadSHA string  `json:"headSha"`
 		Title   *string `json:"title"`
 		Body    *string `json:"body"`
+		Replace string  `json:"replace"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -287,6 +296,7 @@ func (h *Handler) HandleUpdatePullRequest(w http.ResponseWriter, r *http.Request
 		"pullRequest": pullRequestResponse(u.PullRequest),
 		"pushed":      u.Pushed,
 		"broughtIn":   u.BroughtIn,
+		"replaced":    u.Replaced,
 		"textUpdated": u.TextUpdated,
 	})
 }
@@ -533,6 +543,10 @@ func (h *Handler) HandleSendBack(w http.ResponseWriter, r *http.Request) {
 		// PullRequestComments are the comments of the merge request's pull
 		// request the user picked for the agent.
 		PullRequestComments []int64 `json:"pullRequestComments"`
+		// Rebase asks the agent to rebase onto the latest of the target,
+		// after a sync from the upstream unless WithoutSync.
+		Rebase      bool `json:"rebase"`
+		WithoutSync bool `json:"withoutSync"`
 	}
 	if r.ContentLength != 0 && !decode(w, r, &req) {
 		return
@@ -577,7 +591,16 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 func handleServiceError(w http.ResponseWriter, err error) {
 	var agentErr *agent.AgentError
 	var gateErr *GateError
+	var syncErr *project.UpstreamSyncError
 	switch {
+	case errors.As(err, &syncErr):
+		// Sending back for a rebase waited for a sync that failed or is
+		// still running, for the user to try again or send it without one
+		// (withoutSync), as starting a task does.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "upstreamSync": map[string]any{
+			"running": syncErr.Running,
+			"reason":  syncErr.Reason,
+		}})
 	case errors.As(err, &gateErr):
 		// How the gate stands, for the merge card to ask the user again.
 		g := gateErr.Gate

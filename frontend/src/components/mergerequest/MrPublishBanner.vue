@@ -18,7 +18,8 @@ const canRereview = computed(() => Boolean(latestAgentReview.value) && !pendingA
     <p v-if="workspaceDiverged" class="banner-text">
       Your workspace's <span class="mono">{{ mr.sourceBranch }}</span> has {{ plural(unpublishedCommits, 'commit') }} this merge request
       doesn't, but is missing {{ plural(workspaceBranch?.behind ?? 0, 'commit') }} it does. Publishing only fast-forwards: merge
-      <span class="mono">devpad/{{ mr.sourceBranch }}</span> into your branch first.
+      <span class="mono">devpad/{{ mr.sourceBranch }}</span> into your branch first, or, if you rebased it, replace the project's copy
+      from Source Control.
     </p>
     <template v-else>
       <p class="banner-text">

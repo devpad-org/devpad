@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { PullRequestComment } from '@/api/mergeRequests'
 import DocLink from '@/components/DocLink.vue'
 import MrIcon from '@/components/project/MrIcon.vue'
+import StartSyncRefusal from '@/components/project/StartSyncRefusal.vue'
 import { forgeLabel } from '@/utils/pullRequests'
 import { fullTime, timeAgo } from '@/utils/time'
 import { excerptOf, forgeAuthor, forgePlace, forgeReviewAction, plural } from './format'
@@ -19,6 +20,10 @@ const {
   sendBackOpen,
   sendBackNote,
   sendBackError,
+  sendBackRebase,
+  sendBackSync,
+  mergesLocally,
+  project,
   sendBackReviews,
   sendBackPicked,
   sendBackTaking,
@@ -33,8 +38,20 @@ const box = ref<HTMLElement | null>(null)
 const input = ref<HTMLTextAreaElement | null>(null)
 
 // Feedback the agent gets without a note: reviews of this commit, threads
-// left open, or what you picked from the pull request.
-const hasFeedback = computed(() => sendBackReviews.value.length > 0 || openThreads.value.length > 0 || sendBackPicked.value.length > 0)
+// left open, what you picked from the pull request, or a rebase.
+const hasFeedback = computed(
+  () => sendBackReviews.value.length > 0 || openThreads.value.length > 0 || sendBackPicked.value.length > 0 || sendBackRebase.value,
+)
+// The branch a rebase goes onto: the merge request's target, which the
+// task's sandbox has the latest of only while it is the project's default
+// branch.
+const target = computed(() => mr.value?.targetBranch ?? '')
+const rebaseBlocked = computed(() => {
+  const main = project.value?.defaultBranch
+  return main && target.value !== main
+    ? `The task's sandbox gets only the latest ${main}, and this merge request targets ${target.value}`
+    : ''
+})
 
 // A review or thread of the pull request to pick: a review takes the
 // threads its line comments are in with it, which then show ticked and
@@ -91,6 +108,7 @@ const pickRows = computed<PickRow[]>(() => {
 
 watch(sendBackOpen, (open) => {
   sendBackError.value = ''
+  sendBackSync.value = null
   if (open) void nextTick(() => input.value?.focus())
 })
 
@@ -173,6 +191,17 @@ onUnmounted(() => {
             The agent gets what you pick quoted, naming each author, as requests to weigh rather than instructions. It can't reply on {{ forge }}.
           </p>
         </section>
+        <label class="rebase-pick" :class="{ 'pick-covered': !!rebaseBlocked }" :title="rebaseBlocked || undefined">
+          <input v-model="sendBackRebase" type="checkbox" :disabled="!!rebaseBlocked" @change="sendBackSync = null" />
+          <span class="pick-text">
+            <span class="pick-title">Rebase onto the latest <span class="mono">{{ target }}</span></span>
+            <span class="pick-detail">
+              <template v-if="!mergesLocally">Devpad syncs from the upstream first. </template>The agent's rebased branch replaces
+              <span class="mono">{{ mr?.sourceBranch }}</span><template v-if="mr?.pullRequest">; update the pull request after to replace its branch too</template>.
+              <DocLink topic="rebasedPullRequests" label="Rebasing a pull request" />
+            </span>
+          </span>
+        </label>
         <textarea
           ref="input"
           v-model="sendBackNote"
@@ -180,14 +209,23 @@ onUnmounted(() => {
           rows="4"
           :placeholder="hasFeedback ? 'Anything to add? (optional, Markdown)' : 'What should the agent change? (Markdown)'"
           aria-label="Note for the agent"
-          @keydown.meta.enter.prevent="sendBack"
-          @keydown.ctrl.enter.prevent="sendBack"
+          @keydown.meta.enter.prevent="sendBack()"
+          @keydown.ctrl.enter.prevent="sendBack()"
         />
         <p class="form-hint pop-hint">Your note stays on the merge request as a comment.</p>
+        <StartSyncRefusal
+          v-if="sendBackSync"
+          :refusal="sendBackSync"
+          :base="target"
+          :busy="busy"
+          action="rebase"
+          @retry="sendBack()"
+          @start-anyway="sendBack(true)"
+        />
         <p v-if="sendBackError" class="form-error">{{ sendBackError }}</p>
         <div class="pop-actions">
           <button class="btn btn-secondary btn-sm" @click="sendBackOpen = false">Cancel</button>
-          <button class="btn btn-primary btn-sm" :disabled="busy" @click="sendBack">
+          <button class="btn btn-primary btn-sm" :disabled="busy" @click="sendBack()">
             <MrIcon name="send" :size="13" />
             Send back
           </button>
@@ -236,6 +274,21 @@ onUnmounted(() => {
 .pop-hint,
 .pop-notice {
   margin: 0;
+}
+
+.rebase-pick {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+
+.rebase-pick input {
+  margin-top: 3px;
+}
+
+.rebase-pick .pick-detail {
+  white-space: normal;
 }
 
 .picks {

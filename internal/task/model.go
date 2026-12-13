@@ -77,8 +77,18 @@ type Task struct {
 	// under test wrote. Anything but the task's own agent and its user is
 	// shown this rather than the message.
 	PendingPipeline string
-	HeadSHA         string
-	Error           string
+	// HeadSHA is the commit the agent's last round left the branch at,
+	// where devpad published it.
+	HeadSHA string
+	// CaughtUpSHA is the commit of the branch, in the canonical repo, that
+	// the sandbox's checkout had every commit of as the agent's current
+	// round started, where commits had come to the branch since HeadSHA:
+	// the round may rewrite the branch over it, as a rebase does. Empty
+	// where none came, or the checkout couldn't catch up with them, whose
+	// round only moves the branch forward (collect). The sandbox says
+	// whether its checkout caught up, which its agent could steer anyway.
+	CaughtUpSHA string
+	Error       string
 	// BaseBranch is the canonical branch the task's branch starts from when
 	// it is not the project's default branch.
 	BaseBranch string

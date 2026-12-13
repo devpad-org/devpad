@@ -316,7 +316,7 @@ func (b *gitBridge) handleHelperRequest(w http.ResponseWriter, r *http.Request) 
 	if req.Force {
 		// The helper refuses force pushes itself; anything else on this
 		// socket asking for one is refused here too, and by devpad.
-		writeJSON(w, http.StatusBadRequest, gitBridgeResult{Error: "devpad refuses force pushes; it only fast-forwards"})
+		writeJSON(w, http.StatusBadRequest, gitBridgeResult{Error: "devpad refuses force pushes; replace the project's copy of a branch you rewrote from Source Control"})
 		return
 	}
 	switch req.Remote {

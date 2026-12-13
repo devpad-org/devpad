@@ -178,6 +178,51 @@ func TestPublishWorkspaceBranch(t *testing.T) {
 	}
 }
 
+func TestReplaceWorkspaceBranch(t *testing.T) {
+	e := setupTest(t)
+	ctx := context.Background()
+	p := e.createProject(t, CreateInput{Name: "proj"})
+	if _, _, err := e.svc.OpenWorkspace(ctx, e.userID, p.ID); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	rebased, old := strings.Repeat("b", 40), strings.Repeat("a", 40)
+
+	got, err := e.svc.ReplaceWorkspaceBranch(ctx, e.userID, p.ID, ReplaceBranchInput{Branch: "feature/login", SHA: rebased, Lease: old})
+	if err != nil || got.Branch != "feature/login" {
+		t.Fatalf("replace: %+v %v", got, err)
+	}
+	if string(e.repoAgent.imported["feature/login"]) != "workspace-bundle-of-feature/login" {
+		t.Fatalf("expected the workspace's bundle imported, got %q", e.repoAgent.imported["feature/login"])
+	}
+	if len(e.repoAgent.importedLeases) != 1 || e.repoAgent.importedLeases[0] != "feature/login@"+old+"->"+rebased || len(e.repoAgent.importedFF) != 0 {
+		t.Fatalf("expected an import over the lease, got %v (fast-forward %v)", e.repoAgent.importedLeases, e.repoAgent.importedFF)
+	}
+
+	// The same refusals as a publish, and both commits by their full hashes.
+	if _, err := e.svc.CreateSandbox(ctx, e.userID, p.ID, SandboxInput{Branch: "task/1"}); err != nil {
+		t.Fatalf("create sandbox: %v", err)
+	}
+	for _, tt := range []struct {
+		name string
+		in   ReplaceBranchInput
+		want error
+	}{
+		{"default branch", ReplaceBranchInput{Branch: "main", SHA: rebased, Lease: old}, ErrPublishProtected},
+		{"sandbox branch", ReplaceBranchInput{Branch: "task/1", SHA: rebased, Lease: old}, ErrBranchInUse},
+		{"no lease", ReplaceBranchInput{Branch: "feature/x", SHA: rebased}, ErrInvalidInput},
+		{"an abbreviated commit", ReplaceBranchInput{Branch: "feature/x", SHA: rebased[:12], Lease: old}, ErrInvalidInput},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := e.svc.ReplaceWorkspaceBranch(ctx, e.userID, p.ID, tt.in); !errors.Is(err, tt.want) {
+				t.Fatalf("expected %v, got %v", tt.want, err)
+			}
+		})
+	}
+	if len(e.repoAgent.imported) != 1 {
+		t.Fatalf("refused replacements reached the repo: %v", e.repoAgent.imported)
+	}
+}
+
 func TestPublishWorkspaceBranchWithoutWorkspace(t *testing.T) {
 	e := setupTest(t)
 	p := e.createProject(t, CreateInput{Name: "proj"})

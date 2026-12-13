@@ -189,9 +189,9 @@ export interface PullRequestTarget {
 // request's, as devpad last pushed it and read it.
 export interface PullRequestBranch {
   // The merge request's commits devpad hasn't pushed to the pull request,
-  // and those devpad pushed that the merge request no longer has, as after
-  // a rebase: an update is waiting where ahead is more than 0 and behind is
-  // 0.
+  // and those of the pull request's branch, as devpad last pushed or read
+  // it, that the merge request no longer has, as after a rebase: an update
+  // is waiting where ahead is more than 0 and behind is 0.
   ahead: number
   behind: number
   // The merge request has moved from where devpad pushed it, but devpad
@@ -200,6 +200,10 @@ export interface PullRequestBranch {
   // Someone pushed to the pull request's branch on the forge, as the
   // upstream's maintainers can, as devpad last read it.
   forgeMoved: boolean
+  // Where behind is more than 0, the commits of the pull request's branch
+  // the merge request no longer has, which replacing the branch drops,
+  // whoever made them; null otherwise or where devpad couldn't list them.
+  dropped: CommitLog | null
 }
 
 // A pull request's title and description as its forge has them now, for
@@ -226,9 +230,11 @@ export interface PullRequestUpdate {
   pullRequest: PullRequest
   // The merge request's commits devpad pushed to the pull request's branch,
   // and those of the pull request's branch it brought into the merge
-  // request's.
+  // request's. Replaced counts the pull request's commits a rewritten
+  // branch, as after a rebase, replaced.
   pushed: number
   broughtIn: number
+  replaced: number
   textUpdated: boolean
 }
 
@@ -539,12 +545,14 @@ export const mergeRequestApi = {
   // Brings the merge request's open pull request up to date: pushes the
   // merge request's new commits, at headSha, which must still be its head,
   // or brings in commits pushed to the pull request's branch that only add
-  // to the merge request's; and replaces the pull request's title and
-  // description where both are given.
+  // to the merge request's; with replace, the commit the pull request's
+  // branch is at that you agreed to replace, replaces it with the merge
+  // request's rewritten branch, as after a rebase; and replaces the pull
+  // request's title and description where both are given.
   updatePullRequest(
     projectId: number,
     id: number,
-    input: { headSha: string; title?: string; body?: string },
+    input: { headSha: string; title?: string; body?: string; replace?: string },
   ): Promise<PullRequestUpdate> {
     return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/pull-request/update`, input)
   },
@@ -560,13 +568,16 @@ export const mergeRequestApi = {
     return apiClient.get('/api/pull-requests/attention')
   },
 
-  // Starts the task's agent again on the feedback, with an optional note.
   // Starts the task's agent on the feedback for the current commit, with
-  // your note and the pull request's comments you picked, by id.
+  // your note and the pull request's comments you picked, by id. With
+  // rebase, it asks the agent to rebase onto the latest of the target, which
+  // in a contribution project devpad syncs from the upstream first: a sync
+  // that fails or is still running refuses it (upstreamSyncRefusal),
+  // unless withoutSync.
   sendBack(
     projectId: number,
     id: number,
-    input: { message: string; pullRequestComments?: number[] },
+    input: { message: string; pullRequestComments?: number[]; rebase?: boolean; withoutSync?: boolean },
   ): Promise<{ task: MergeRequestTask }> {
     return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/send-back`, input)
   },

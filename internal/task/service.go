@@ -121,6 +121,7 @@ type Projects interface {
 	StartSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*workspace.Workspace, error)
 	PublishSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
 	PublishSandboxFastForward(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
+	PublishSandboxOver(ctx context.Context, userID, projectID, workspaceID int64, lease string) (*agent.RepoBranch, error)
 	SyncSandboxBase(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
 	AwaitSetup(ctx context.Context, userID, projectID, workspaceID int64) (*project.Setup, error)
 	AwaitEnvironment(ctx context.Context, userID, projectID int64) (*project.Environment, error)
@@ -1513,23 +1514,39 @@ func (s *service) requeueInterrupted(ctx context.Context, t *Task) {
 }
 
 // collect publishes the task branch from the sandbox into the canonical repo
-// and puts the task up for review. Where commits came to the branch since
-// the agent's last round, as ones devpad brought in from its pull request,
-// the branch only moves forward, so a round that left them out fails rather
-// than publish over them.
+// and puts the task up for review. The sandbox owns the branch, so its round
+// may rewrite it, as a rebase does, but only over the commit devpad knows
+// its checkout started from: where the branch is still where the agent
+// last left it, or where commits came to it since, as ones devpad brought
+// in from its pull request, and the round's checkout caught up with them
+// as it started (CaughtUpSHA). Where it couldn't, the branch only moves
+// forward, so a round that left them out fails rather than publish over
+// them.
 func (s *service) collect(ctx context.Context, t *Task) error {
-	head, err := s.commitsCame(ctx, t)
-	if err != nil {
-		return fmt.Errorf("collecting %s from the sandbox: %w", t.Branch, err)
+	canonical := ""
+	if t.HeadSHA != "" {
+		var err error
+		if canonical, err = s.canonicalBranchSHA(ctx, t, t.Branch); err != nil {
+			return fmt.Errorf("collecting %s from the sandbox: %w", t.Branch, err)
+		}
 	}
-	publish := s.projects.PublishSandbox
-	if head != "" {
-		publish = s.projects.PublishSandboxFastForward
+	forwardOnly := false
+	var result *agent.RepoBranch
+	var err error
+	switch {
+	case canonical == "":
+		// The first round, or a branch the canonical repo doesn't have:
+		// nothing there to keep.
+		result, err = s.projects.PublishSandbox(ctx, t.UserID, t.ProjectID, t.WorkspaceID)
+	case canonical == t.HeadSHA, canonical == t.CaughtUpSHA:
+		result, err = s.projects.PublishSandboxOver(ctx, t.UserID, t.ProjectID, t.WorkspaceID, canonical)
+	default:
+		forwardOnly = true
+		result, err = s.projects.PublishSandboxFastForward(ctx, t.UserID, t.ProjectID, t.WorkspaceID)
 	}
-	result, err := publish(ctx, t.UserID, t.ProjectID, t.WorkspaceID)
 	var agentErr *agent.AgentError
 	switch {
-	case head != "" && errors.As(err, &agentErr) && agentErr.StatusCode == http.StatusConflict:
+	case forwardOnly && errors.As(err, &agentErr) && agentErr.StatusCode == http.StatusConflict:
 		// Its next round catches its sandbox up again, and is told this.
 		return fmt.Errorf("the agent's commits leave out commits that came to %s since its last round, such as ones the upstream's maintainers pushed to its pull request, so devpad didn't publish them: merge `devpad/%s` into `%s`, keeping those commits", t.Branch, t.Branch, t.Branch)
 	case err != nil:
@@ -1545,7 +1562,7 @@ func (s *service) collect(ctx context.Context, t *Task) error {
 	if cmp.Ahead == 0 {
 		return fmt.Errorf("the agent finished without committing any changes to %s", t.Branch)
 	}
-	t.HeadSHA = result.SHA
+	t.HeadSHA, t.CaughtUpSHA = result.SHA, ""
 	s.endRound(ctx, t, StatusInReview, "")
 	s.announceReview(t, s.agentSummary(ctx, t))
 	return nil

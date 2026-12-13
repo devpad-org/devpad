@@ -9,13 +9,18 @@ import MrIcon from './MrIcon.vue'
 // pull requests, the sync from the upstream it waits for failed or was still
 // running. It stays beside the start button, as a form's error does, with
 // the two ways on: try the sync again, or start from the branch as it was
-// last synced.
-const props = defineProps<{
-  refusal: UpstreamSyncRefusal
-  // The branch the task's branch is made from.
-  base: string
-  busy: boolean
-}>()
+// last synced. Sending a merge request back for a rebase waits for the same
+// sync, and is refused the same way (action 'rebase').
+const props = withDefaults(
+  defineProps<{
+    refusal: UpstreamSyncRefusal
+    // The branch the task's branch is made from, or the one it rebases onto.
+    base: string
+    busy: boolean
+    action?: 'start' | 'rebase'
+  }>(),
+  { action: 'start' },
+)
 
 const emit = defineEmits<{
   retry: []
@@ -34,7 +39,9 @@ const why = computed(() =>
     <p class="sync-text">
       <MrIcon name="warning" :size="14" />
       <span>
-        {{ why }} Devpad didn't start the agent, so that its branch starts from the upstream's latest
+        {{ why }}
+        <template v-if="action === 'rebase'">Devpad didn't send it back, so that the agent rebases onto the upstream's latest</template>
+        <template v-else>Devpad didn't start the agent, so that its branch starts from the upstream's latest</template>
         <span class="mono">{{ base }}</span>.
         <DocLink topic="contributionProjects" label="Contribution projects" />
       </span>
@@ -48,11 +55,11 @@ const why = computed(() =>
         type="button"
         class="btn btn-secondary btn-sm"
         :disabled="busy"
-        :title="`Start from ${base} as devpad last synced it`"
+        :title="action === 'rebase' ? `Rebase onto ${base} as devpad last synced it` : `Start from ${base} as devpad last synced it`"
         @click="emit('startAnyway')"
       >
-        <MrIcon name="play" :size="13" />
-        Start anyway
+        <MrIcon :name="action === 'rebase' ? 'send' : 'play'" :size="13" />
+        {{ action === 'rebase' ? 'Send anyway' : 'Start anyway' }}
       </button>
     </div>
   </div>

@@ -30,7 +30,7 @@ Devpad refuses to publish:
 
 - **a protected branch**: merge into it through a merge request;
 - **a branch an agent's sandbox owns**: you can pull and follow an agent's branch, but not publish to it; check it out under a new name to take it over;
-- **anything but a fast-forward**: if the project's copy has commits yours lacks, merge `devpad/<branch>` first. Force-pushes are refused;
+- **anything but a fast-forward**: if the project's copy has commits yours lacks, merge `devpad/<branch>` first. Force-pushes are refused; after a rebase, replace the project's copy from Source Control instead (see [Rebasing a published branch](#rebasing-a-published-branch));
 - **a branch already being published**: try again in a moment.
 
 When a branch with an open merge request is published, the merge request moves to the new commit. Source Control's card also says when the project has commits you don't (**Pull**), and under it **Update from &lt;base&gt;** brings in the latest of the branch you're merging into: see [Updating a branch](#updating-a-branch).
@@ -56,9 +56,14 @@ Either can stop on a conflict: see [Conflicts](#conflicts).
 
 ### Rebasing a published branch {#rebasing-a-published-branch}
 
-A branch you haven't published publishes as usual once rebased. One you have usually can't be published again as it is: publishing only fast-forwards, so once a rebase has rewritten commits the project's copy has, devpad refuses it, and **Pull** would merge the old commits back in. So once it has fetched, **Rebase** asks before it starts if it would rewrite commits the project's copy has, and names what would keep you from publishing the branch again. **Rebase anyway** rebases at once, onto what it fetched, without asking about unsaved files again. Your yes is for your branch as it was asked about: if it has changed meanwhile, such as by a commit in a terminal, devpad doesn't rebase and says the branch has changed, so look it over and rebase again. It doesn't ask where none would be, since the rebase then leaves the branch no harder to publish: when the base already has everything the project's copy has, as after a merge request merged it, so that at most commits you haven't published are replayed, or when your branch is already on top of the base.
+A branch you haven't published publishes as usual once rebased. One you have can't simply be published again: publishing only adds to the project's copy, so once a rebase has rewritten commits the project's copy has, the branch has diverged from it, and **Pull** would merge the old commits back in. So once it has fetched, **Rebase** asks before it starts if it would rewrite commits the project's copy has, and says what replacing the project's copy would then do. **Rebase anyway** rebases at once, onto what it fetched, without asking about unsaved files again. Your yes is for your branch as it was asked about: if it has changed meanwhile, such as by a commit in a terminal, devpad doesn't rebase and says the branch has changed, so look it over and rebase again. It doesn't ask where none would be, since the rebase then leaves the branch no harder to publish: when the base already has everything the project's copy has, as after a merge request merged it, so that at most commits you haven't published are replayed, or when your branch is already on top of the base.
 
-To publish it, delete the project's copy in the **Branches** dialog, then publish your branch again. Devpad won't delete a branch while it's the source of an open merge request, or while a task that isn't merged or cancelled works on it or starts from it (see [Deleting branches](#deleting-branches)). A closed merge request can't be reopened, so rebase a branch with an open merge request only if you mean to open a new one.
+To publish it, press **Replace project's copy**, which the branch's card offers once your branch and the project's copy have diverged. Devpad asks first, saying how many commits only the project's copy has, which replacing drops from the project, and what follows the branch:
+
+- its open merge request moves to your rebased branch, as after any publish;
+- its [pull request](/docs/forges#rebasing-pull-requests) keeps the old commits until you update it, which then replaces its branch on the forge too.
+
+Devpad replaces the project's copy only with the commit you saw, and only while the project's copy is still at the commit it was when you agreed: if either has moved since, as when someone published to it meanwhile, it refuses, and you look again. It never replaces a protected branch, or a branch a task's agent owns: the agent rebases those itself, when you [send it back](/docs/forges#rebasing-pull-requests) asking for a rebase. A rebase you pushed from a terminal with `git push --force devpad` is refused; replace the project's copy from Source Control instead, so only you decide what it drops.
 
 ## Conflicts {#conflicts}
 

@@ -100,7 +100,8 @@ type RepoCatchUp struct {
 // RepoCatchUp brings a canonical branch's commits into a sandbox from a
 // bundle of it, as devpad/<branch>, and fast-forwards the sandbox's
 // checkout of the branch to them where it can. The answer comes from the
-// sandbox, so it is only fit for telling its agent.
+// sandbox, so it is only fit for telling its agent, and for deciding what
+// the agent's own round may do to its branch.
 func (c *Client) RepoCatchUp(ctx context.Context, branch string, bundle io.Reader) (*RepoCatchUp, error) {
 	u := fmt.Sprintf("%s/api/repo/catch-up?branch=%s", c.baseURL, url.QueryEscape(branch))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bundle)

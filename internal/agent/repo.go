@@ -145,6 +145,18 @@ func (c *Client) RepoImportFastForward(ctx context.Context, branch string, bundl
 	return c.repoImport(ctx, url.Values{"branch": {branch}, "ffOnly": {"true"}}, bundle)
 }
 
+// RepoImportLease is RepoImport, except that the branch must be at lease,
+// the commit devpad looked at, as it moves, and the bundle's branch at sha
+// where sha isn't empty: it replaces the branch, rewritten or not, only
+// where nothing has moved it since. Either refused is a 409 *AgentError.
+func (c *Client) RepoImportLease(ctx context.Context, branch, lease, sha string, bundle io.Reader) (*RepoBranch, error) {
+	q := url.Values{"branch": {branch}, "lease": {lease}}
+	if sha != "" {
+		q.Set("sha", sha)
+	}
+	return c.repoImport(ctx, q, bundle)
+}
+
 func (c *Client) repoImport(ctx context.Context, q url.Values, bundle io.Reader) (*RepoBranch, error) {
 	u := c.baseURL + "/api/repo/import?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bundle)
@@ -405,17 +417,21 @@ func (c *Client) RepoPush(ctx context.Context, upstreamURL, branch string) (*Rep
 }
 
 // RepoPushBranchRequest pushes Branch, which must be at SHA, to URL, or to
-// the canonical repo's origin where URL is empty.
+// the canonical repo's origin where URL is empty. Lease, where set, is the
+// commit the branch must be at there, which the push then replaces.
 type RepoPushBranchRequest struct {
 	Branch string `json:"branch"`
 	SHA    string `json:"sha"`
 	URL    string `json:"url,omitempty"`
+	Lease  string `json:"lease,omitempty"`
 }
 
 // RepoPushBranch pushes a branch of the canonical repo, at the commit it
 // must be at, to a URL, such as the project's fork, or to upstreamURL, the
-// repo's origin, where in.URL is empty. It never forces: a branch that
-// moved, or that has commits there it lacks, is refused with 409.
+// repo's origin, where in.URL is empty. Without a lease it never forces: a
+// branch that moved, or that has commits there it lacks, is refused with
+// 409. With one it replaces the branch there, as after a rebase, only while
+// it is still at the lease, and is refused with 409 otherwise.
 func (c *Client) RepoPushBranch(ctx context.Context, upstreamURL string, in RepoPushBranchRequest) (*RepoBranch, error) {
 	payload, err := json.Marshal(in)
 	if err != nil {

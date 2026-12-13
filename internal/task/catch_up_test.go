@@ -107,27 +107,61 @@ func TestNextRoundCatchesTheSandboxUpWithCommitsThatCame(t *testing.T) {
 func TestNextRoundSaysToMergeCommitsItCouldntFastForwardTo(t *testing.T) {
 	text, _, first := roundAfterCommitsCame(t, agent.RepoCatchUp{Reason: agent.CatchUpDiverged})
 	want := "merge `devpad/" + first.Branch + "` into `" + first.Branch + "`"
-	if !strings.Contains(text, "your branch has commits they lack") || !strings.Contains(text, want) {
+	if !strings.Contains(text, "your branch has commits they lack") || !strings.Contains(text, want) || !strings.Contains(text, "don't rewrite it, even if asked to rebase") {
 		t.Fatalf("round's message:\n%s", text)
 	}
 }
 
-func TestARoundPublishesOnlyOnTopOfCommitsThatCame(t *testing.T) {
-	_, e, first := roundAfterCommitsCame(t, agent.RepoCatchUp{Moved: true})
+func TestARoundThatCaughtUpMayRewriteTheBranchOverThem(t *testing.T) {
+	theirs := strings.Repeat("c", 40)
+	_, e, first := roundAfterCommitsCame(t, agent.RepoCatchUp{Moved: true, Target: theirs, SHA: theirs})
 	second := e.waitTask(t, first.ID, func(t *Task) bool { return t.RunID != first.RunID && t.RunID != 0 })
+	// The round knows its checkout started from them.
+	if second.CaughtUpSHA != theirs {
+		t.Fatalf("caught up to %q", second.CaughtUpSHA)
+	}
 	e.runs.finish(second.RunID, domain.AgentRunCompleted, "")
 	done := e.waitTask(t, first.ID, status(StatusInReview))
-	if done.HeadSHA != "beef" {
-		t.Fatalf("head = %q", done.HeadSHA)
+	if done.HeadSHA != "f00d" || done.CaughtUpSHA != "" {
+		t.Fatalf("head %q, caught up to %q", done.HeadSHA, done.CaughtUpSHA)
 	}
 	calls := e.sandboxes.snapshot()
 	e.sandboxes.mu.Lock()
 	ff := append([]int64(nil), e.sandboxes.publishedFF...)
+	over := append([]string(nil), e.sandboxes.publishedOver...)
 	e.sandboxes.mu.Unlock()
-	// The first round published as it does; the second only on top of the
-	// commits that came.
-	if len(calls.published) != 1 || len(ff) != 1 || ff[0] != first.WorkspaceID {
-		t.Fatalf("published %v, fast-forward only %v", calls.published, ff)
+	// The first round published as it does; the second replaces the branch,
+	// as a rebase of it would, only over the commit it caught up to.
+	if len(calls.published) != 2 || len(ff) != 0 || len(over) != 1 || over[0] != theirs {
+		t.Fatalf("published %v, fast-forward only %v, over %v", calls.published, ff, over)
+	}
+}
+
+func TestARoundThatCouldntCatchUpPublishesOnlyOnTopOfThem(t *testing.T) {
+	theirs := strings.Repeat("c", 40)
+	for name, catchUp := range map[string]agent.RepoCatchUp{
+		"diverged": {Reason: agent.CatchUpDiverged, Target: theirs},
+		// What the sandbox caught up to isn't what devpad has now.
+		"another commit": {Moved: true, Target: strings.Repeat("d", 40)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, e, first := roundAfterCommitsCame(t, catchUp)
+			second := e.waitTask(t, first.ID, func(t *Task) bool { return t.RunID != first.RunID && t.RunID != 0 })
+			if second.CaughtUpSHA != "" {
+				t.Fatalf("caught up to %q", second.CaughtUpSHA)
+			}
+			e.runs.finish(second.RunID, domain.AgentRunCompleted, "")
+			if done := e.waitTask(t, first.ID, status(StatusInReview)); done.HeadSHA != "beef" {
+				t.Fatalf("head = %q", done.HeadSHA)
+			}
+			calls := e.sandboxes.snapshot()
+			e.sandboxes.mu.Lock()
+			ff := append([]int64(nil), e.sandboxes.publishedFF...)
+			e.sandboxes.mu.Unlock()
+			if len(calls.published) != 1 || len(ff) != 1 || ff[0] != first.WorkspaceID {
+				t.Fatalf("published %v, fast-forward only %v", calls.published, ff)
+			}
+		})
 	}
 }
 
@@ -182,6 +216,18 @@ func TestNextRoundSaysNothingWhereNoCommitsCame(t *testing.T) {
 	}
 	if got := e.caughtUp(); len(got) != 0 {
 		t.Fatalf("caught up %v", got)
+	}
+
+	// Its end replaces the branch, rewritten or not, only from where the
+	// agent left it.
+	second := e.waitTask(t, task.ID, func(t *Task) bool { return t.RunID != first.RunID && t.RunID != 0 })
+	e.runs.finish(second.RunID, domain.AgentRunCompleted, "")
+	e.waitTask(t, task.ID, status(StatusInReview))
+	e.sandboxes.mu.Lock()
+	over := append([]string(nil), e.sandboxes.publishedOver...)
+	e.sandboxes.mu.Unlock()
+	if len(over) != 1 || over[0] != "f00d" {
+		t.Fatalf("published over %v", over)
 	}
 }
 

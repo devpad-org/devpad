@@ -686,14 +686,19 @@ func handleRepoPush(w http.ResponseWriter, r *http.Request) {
 // handleRepoPushBranch pushes one branch of the canonical repo, at the
 // commit devpad names, so a pull request can be opened from it: to the URL
 // devpad gives, the project's fork, or to origin, the upstream, where it
-// gives none. The branch must still be at that commit. It never forces, so
-// a branch that has commits there it lacks is refused with 409.
+// gives none. The branch must still be at that commit. Without a lease it
+// never forces, so a branch that has commits there it lacks is refused with
+// 409. With one, the commit devpad last pushed or read the branch at there,
+// it replaces the branch, as after a rebase, only while the branch is still
+// at that commit there (git push --force-with-lease), and is refused with
+// 409 where someone has pushed to it since.
 func handleRepoPushBranch(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxGitRequestBody)
 	var req struct {
 		Branch string `json:"branch"`
 		SHA    string `json:"sha"`
 		URL    string `json:"url"`
+		Lease  string `json:"lease"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
@@ -701,6 +706,10 @@ func handleRepoPushBranch(w http.ResponseWriter, r *http.Request) {
 	}
 	if !isFullHash(req.SHA) {
 		writeErr(w, http.StatusBadRequest, "sha must be the full commit hash the branch is pushed at")
+		return
+	}
+	if req.Lease != "" && !isFullHash(req.Lease) {
+		writeErr(w, http.StatusBadRequest, "lease must be the full commit hash the branch is at where it goes")
 		return
 	}
 	if req.URL != "" && !pushURLAllowed(req.URL) {
@@ -738,9 +747,15 @@ func handleRepoPushBranch(w http.ResponseWriter, r *http.Request) {
 		remote, where = "origin", "the upstream"
 	}
 	ref := "refs/heads/" + req.Branch
-	if out, err := gitOutput(ctx, "push", "--porcelain", remote, sha+":"+ref); err != nil {
+	args := []string{"push", "--porcelain"}
+	if req.Lease != "" {
+		args = append(args, "--force-with-lease="+ref+":"+req.Lease)
+	}
+	if out, err := gitOutput(ctx, append(args, remote, sha+":"+ref)...); err != nil {
 		msg := strings.TrimSpace(out)
 		switch {
+		case req.Lease != "" && pushRejected(out, ref):
+			writeErr(w, http.StatusConflict, fmt.Sprintf("%s on %s has moved since devpad last pushed or read it there, so devpad won't replace it", req.Branch, where))
 		case pushRejected(out, ref):
 			writeErr(w, http.StatusConflict, fmt.Sprintf("%s on %s has commits devpad's %s lacks, so devpad won't push over them", req.Branch, where, req.Branch))
 		case isSSHHostKeyVerificationFailure(msg):
@@ -756,6 +771,12 @@ func handleRepoPushBranch(w http.ResponseWriter, r *http.Request) {
 		if out, err := gitOutput(ctx, "update-ref", upstreamRefPrefix+req.Branch, sha); err != nil {
 			log.Printf("recording the upstream's %s after pushing: %s", req.Branch, strings.TrimSpace(out))
 		}
+	}
+	// The pull request's branch is at sha there now, as reading it would
+	// say: keeping it keeps the commits devpad pushed after a rebase
+	// rewrites the branch here, so devpad can still count them.
+	if out, err := gitOutput(ctx, "update-ref", pullHeadRefPrefix+req.Branch, sha); err != nil {
+		log.Printf("keeping %s as pushed: %s", req.Branch, strings.TrimSpace(out))
 	}
 	writeJSON(w, http.StatusOK, repoBranchResult{Branch: req.Branch, SHA: sha})
 }

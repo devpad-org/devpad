@@ -18,7 +18,9 @@ const DEVPAD_REMOTE = 'devpad'
 const UNCOMPARED = "Couldn't compare with the project, so devpad can't tell whether the branch is published."
 
 // How the project workspace's branch stands against the project's copy, and
-// the one thing to do about it: publish, pull, or start a branch. Below it,
+// the one thing to do about it: publish, pull, or start a branch. A branch
+// that has diverged from the project's copy, as after a rebase, can replace
+// it instead, once you agree to drop what the project's copy has. Below it,
 // the branch's merge request and ways to bring in the latest of the branch
 // it merges into: merging it in, or rebasing onto it. It compares again whenever the workspace git store says
 // HEAD may have moved, and its notices are the store's.
@@ -40,7 +42,13 @@ const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 
 const status = ref<WorkspaceBranchStatus | null>(null)
 const statusError = ref('')
-const busy = ref<'' | 'publish' | 'pull' | 'update' | 'rebase' | 'mr'>('')
+const busy = ref<'' | 'publish' | 'pull' | 'update' | 'rebase' | 'mr' | 'replace'>('')
+// Replacing the project's copy waits for the user to confirm it, with what
+// it drops and what else follows the branch. What confirming it replaces:
+// where it was asked, the commit to publish, and the project's commit it
+// replaces, both as the comparison the user saw had them.
+const replaceWarning = ref('')
+let pendingReplace: { start: Start; sha: string; lease: string } | null = null
 // Rebasing a published branch waits for the user to confirm it, with what
 // the project says about the branch's other uses.
 const rebaseWarning = ref('')
@@ -126,7 +134,7 @@ const view = computed<{ tone: Tone; title: string; detail: string; primary: Prim
     return { tone: 'pending', title: 'Only in this workspace', detail: 'Publish it so the project and its agents can see it.', primary: 'publish' }
   }
   if (s.ahead > 0 && s.behind > 0) {
-    return { tone: 'attention', title: 'Diverged from the project', detail: `${plural(s.ahead, 'commit')} to publish and ${s.behind} to pull. Pull first, unless you rebased it: pulling brings back the commits the rebase replaced.`, primary: 'pull' }
+    return { tone: 'attention', title: 'Diverged from the project', detail: `${plural(s.ahead, 'commit')} to publish and ${s.behind} to pull. Pull first, unless you rebased it: then replace the project's copy, since pulling brings back the commits the rebase replaced.`, primary: 'pull' }
   }
   if (s.ahead > 0) {
     return { tone: 'pending', title: `${plural(s.ahead, 'commit')} to publish`, detail: "The project's copy doesn't have them yet.", primary: 'publish' }
@@ -143,6 +151,13 @@ const canStartMr = computed(() => !detached.value && mrTargets.value.length > 0 
 const publishForMr = computed(() => !onProtected.value && (!status.value?.published || ahead.value > 0))
 const mrBlocked = computed(() => (publishForMr.value ? publishBlocked.value : ''))
 const showUpdate = computed(() => !detached.value && !onProtected.value && !status.value?.sandboxOwned)
+// A branch that has diverged from the project's copy, as after a rebase,
+// can replace it, which a branch an agent owns or a protected one never
+// does.
+const canReplace = computed(() => {
+  const s = status.value
+  return !detached.value && !onProtected.value && !!s && s.published && !s.sandboxOwned && s.ahead > 0 && s.behind > 0 && !!s.canonicalSha
+})
 
 // Compares the branch with the project. The card keeps only the latest
 // comparison, but each resolves to its own answer, or null when it has none.
@@ -309,11 +324,11 @@ async function rebaseFromProject(start: Start, base: string, opts: Pick<GitActio
   }
 }
 
-// Rebases onto the base. Devpad publishes only fast-forwards, so once a
-// rebase has rewritten commits the project has, the branch can't be published
-// over the project's copy: that has to be deleted first, which an open merge
-// request from the branch and the tasks that use it prevent. So on a
-// published branch updateFromBase asks first where the rebase would.
+// Rebases onto the base. Publishing only fast-forwards, so once a rebase has
+// rewritten commits the project has, the branch publishes only by replacing
+// the project's copy, which drops those commits from the project and moves
+// its merge request. So on a published branch updateFromBase asks first
+// where the rebase would, saying what replacing it then does.
 async function rebaseOntoBase() {
   const start = startHere()
   busy.value = 'rebase'
@@ -347,16 +362,78 @@ async function askToRewrite(start: Start, base: string, head: string | undefined
 }
 
 function rebasePublishedText(branch: string, unsure: boolean): string {
-  const steps = store.branchHolders(branch).map((h) => {
-    switch (h.kind) {
-      case 'mergeRequest': return `close merge request !${h.id} (a closed one can't be reopened)`
-      case 'task': return `cancel or delete task #${h.id}`
-      case 'sandbox': return 'wait for its sandbox to go'
-    }
-  })
-  const first = steps.length > 0 ? ` Devpad won't delete that copy until you ${joined(steps)}.` : ''
+  const holders = store.branchHolders(branch)
+  const owned = holders.some((h) => h.kind === 'sandbox')
+    ? ` An agent's sandbox owns ${branch}, so you can't publish it while the sandbox is there.`
+    : ''
   const unknown = unsure ? " Devpad couldn't check what else uses the branch." : ''
-  return `Rebasing rewrites the commits the project already has of ${branch}, and devpad publishes a branch only when it adds to the project's copy. Once rebased, ${branch} can be published again only after you delete the project's copy in the Branches dialog.${first}${unknown} Pulling instead brings back the commits the rebase replaced.`
+  return `Rebasing rewrites the commits the project already has of ${branch}. Once rebased, publishing it replaces the project's copy, which devpad asks you about first.${followers(branch, holders)}${owned}${unknown} Pulling instead brings back the commits the rebase replaced.`
+}
+
+// What follows the branch from the project, which replacing its copy
+// moves or leaves behind.
+function followers(branch: string, holders = store.branchHolders(branch)): string {
+  const said: string[] = []
+  for (const h of holders) {
+    if (h.kind === 'mergeRequest') {
+      const mr = store.openMergeRequestFor(branch)
+      said.push(` Merge request !${h.id} then shows the rebased branch.`)
+      if (mr?.pullRequest) said.push(` Its pull request #${mr.pullRequest.number} keeps the old commits until you update it.`)
+    }
+  }
+  const tasks = holders.filter((h) => h.kind === 'task').map((h) => `#${h.id}`)
+  if (tasks.length) said.push(` ${tasks.length === 1 ? 'Task' : 'Tasks'} ${joined(tasks)} ${tasks.length === 1 ? 'uses' : 'use'} it.`)
+  return said.join('')
+}
+
+// Asks before replacing the project's copy of the branch with this one,
+// as after a rebase, naming what it drops, for the commits the comparison
+// showed: the server replaces nothing once either has moved.
+async function askToReplace() {
+  const start = startHere()
+  const s = status.value
+  if (!s || !s.canonicalSha) return
+  busy.value = 'replace'
+  try {
+    await store.refresh()
+  } finally {
+    busy.value = ''
+  }
+  if (git.workspaceId !== start.workspaceId || git.status?.branch !== start.branch) return
+  pendingReplace = { start, sha: s.sha, lease: s.canonicalSha }
+  const unknown = store.loadError !== '' ? " Devpad couldn't check what else uses the branch." : ''
+  // The commit replaced is the project's own; the count is the
+  // workspace's, as the card's.
+  replaceWarning.value =
+    `The project's copy of ${start.branch}, at ${s.canonicalSha.slice(0, 7)}, has ${plural(s.behind, 'commit')} your ${start.branch} lacks, such as those a rebase replaced. ` +
+    `Replacing it with yours, at ${s.sha.slice(0, 7)}, drops them from the project.${followers(start.branch)}${unknown}`
+}
+
+// Replaces the project's copy as the user agreed: with the commit they saw,
+// over the one they saw the project's copy at.
+async function confirmReplace() {
+  const confirmed = pendingReplace
+  cancelReplace()
+  if (!confirmed || store.projectId === null) return
+  const { start, sha, lease } = confirmed
+  if (git.workspaceId !== start.workspaceId || git.status?.branch !== start.branch) return
+  begin('replace')
+  try {
+    if (publishBlocked.value) throw new Error(publishBlocked.value)
+    const res = await projectApi.publishBranch(store.projectId, start.branch, { sha, lease })
+    git.notify({ tone: 'success', text: `Replaced the project's ${res.branch} with yours (${res.sha.slice(0, 7)})` })
+    void store.refresh()
+  } catch (e) {
+    git.notify({ tone: 'error', text: branchActionError(e, "Failed to replace the project's copy") })
+  } finally {
+    busy.value = ''
+    void load()
+  }
+}
+
+function cancelReplace() {
+  pendingReplace = null
+  replaceWarning.value = ''
 }
 
 // "a", "a and b", "a, b and c".
@@ -467,6 +544,7 @@ function stopTimer() {
 
 watch(() => props.branch, () => {
   rebaseWarning.value = ''
+  cancelReplace()
   status.value = null
   statusError.value = ''
   showMrForm.value = false
@@ -579,6 +657,22 @@ onUnmounted(stopTimer)
           Merge request
         </button>
       </div>
+      <div v-if="canReplace" class="project-update">
+        <span class="project-update-label">
+          Rebased it?
+          <DocLink topic="rebasingPublished" label="Rebasing a published branch" />
+        </span>
+        <button
+          type="button"
+          class="project-update-btn"
+          :disabled="!!busy || !!publishBlocked"
+          :title="publishBlocked || `Replace the project's ${branch} with yours, dropping the commits only it has`"
+          @click="askToReplace"
+        >
+          <span v-if="busy === 'replace'" class="spinner" />
+          Replace project's copy
+        </button>
+      </div>
       <div v-if="showUpdate" class="project-update">
         <span class="project-update-label">
           Update from <code>{{ baseBranch }}</code>
@@ -607,6 +701,15 @@ onUnmounted(stopTimer)
       </div>
     </template>
 
+    <ConfirmModal
+      :show="replaceWarning !== ''"
+      title="Replace the project's copy"
+      :message="replaceWarning"
+      confirm-label="Replace"
+      variant="danger"
+      @confirm="confirmReplace"
+      @cancel="cancelReplace"
+    />
     <ConfirmModal
       :show="rebaseWarning !== ''"
       title="Rebase a published branch"

@@ -156,3 +156,80 @@ func TestValidPushURL(t *testing.T) {
 		}
 	}
 }
+
+func (r *pushBranchRig) replace(t *testing.T, branch, sha, url, lease string) (int, string) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"branch": branch, "sha": sha, "url": url, "lease": lease})
+	rec := upstreamRequest(t, r.canonical, handleRepoPushBranch, http.MethodPost, "/api/repo/push-branch", strings.NewReader(string(body)))
+	return rec.Code, rec.Body.String()
+}
+
+// rebase replaces the canonical repo's task/1 with a commit of its own on
+// main, as a rebase that rewrote it would, and returns it.
+func (r *pushBranchRig) rebase(t *testing.T, file string) string {
+	t.Helper()
+	clone := t.TempDir()
+	runGit(t, clone, "clone", "--quiet", "--branch", "main", r.canonical, ".")
+	sha := commitFile(t, clone, file, "rebased")
+	runGit(t, clone, "push", "--quiet", "--force", "origin", "HEAD:task/1")
+	return sha
+}
+
+func TestRepoPushBranchReplacesWithALease(t *testing.T) {
+	for _, where := range []string{"the fork", "the upstream"} {
+		t.Run(where, func(t *testing.T) {
+			rig := newPushBranchRig(t)
+			allowLocalPushes(t)
+			url, remote := rig.fork, rig.fork
+			if where == "the upstream" {
+				url, remote = "", rig.upstream
+			}
+			if code, body := rig.push(t, "task/1", rig.task, url); code != http.StatusOK {
+				t.Fatalf("push: %d %s", code, body)
+			}
+			rebased := rig.rebase(t, "rebased.txt")
+
+			// Without a lease, devpad never pushes over the old commits.
+			if code, body := rig.push(t, "task/1", rebased, url); code != http.StatusConflict {
+				t.Fatalf("without a lease: %d %s", code, body)
+			}
+			// With the commit devpad pushed as the lease, it replaces them.
+			if code, body := rig.replace(t, "task/1", rebased, url, rig.task); code != http.StatusOK {
+				t.Fatalf("replace: %d %s", code, body)
+			}
+			if got := runGit(t, remote, "rev-parse", "task/1"); got != rebased {
+				t.Fatalf("%s's task/1 = %s, want %s", where, got, rebased)
+			}
+			// Devpad keeps what it pushed, so a later rebase leaves it
+			// something to count against.
+			if got := runGit(t, rig.canonical, "rev-parse", pullHeadRefPrefix+"task/1"); got != rebased {
+				t.Fatalf("kept %s as pushed", got)
+			}
+			if where == "the upstream" {
+				if got := runGit(t, rig.canonical, "rev-parse", upstreamRefPrefix+"task/1"); got != rebased {
+					t.Fatalf("recorded %s for the upstream's task/1", got)
+				}
+			}
+
+			// Someone pushes there since; a lease on the commit devpad pushed
+			// no longer holds, so devpad replaces nothing.
+			other := t.TempDir()
+			runGit(t, other, "clone", "--quiet", "--branch", "task/1", remote, ".")
+			commitFile(t, other, "theirs.txt", "theirs")
+			runGit(t, other, "push", "--quiet", "origin", "HEAD:task/1")
+			theirs := runGit(t, remote, "rev-parse", "task/1")
+			again := rig.rebase(t, "again.txt")
+			code, body := rig.replace(t, "task/1", again, url, rebased)
+			if code != http.StatusConflict || !strings.Contains(body, "has moved since devpad last pushed or read it there") {
+				t.Fatalf("a stale lease: %d %s", code, body)
+			}
+			if got := runGit(t, remote, "rev-parse", "task/1"); got != theirs {
+				t.Fatal("replaced commits pushed since devpad's")
+			}
+		})
+	}
+	rig := newPushBranchRig(t)
+	if code, body := rig.replace(t, "task/1", rig.task, "", rig.task[:12]); code != http.StatusBadRequest {
+		t.Fatalf("an abbreviated lease: %d %s", code, body)
+	}
+}
