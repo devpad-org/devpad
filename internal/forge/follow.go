@@ -153,6 +153,20 @@ func (c *Conditional) keep(path, etag string, value any) {
 	c.answers[path] = &conditionalAnswer{etag: etag, value: value, used: true}
 }
 
+// update replaces what devpad keeps of the answer for path, keeping its
+// tag, where it keeps one: as when it learns more of a list than the page
+// it kept said.
+func (c *Conditional) update(path string, value any) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if a, ok := c.answers[path]; ok {
+		a.value = value
+	}
+}
+
 // getConditional is get asking only for an answer other than the one cond
 // kept for path, and using the kept one when the forge says it's current.
 // A nil cond asks plainly.
@@ -224,9 +238,6 @@ func cleanLogin(s string) string {
 	}
 	return ""
 }
-
-// maxReviewPages bounds the pages of a pull request's reviews devpad reads.
-const maxReviewPages = 3
 
 type gitHubPull struct {
 	Number         int64      `json:"number"`
@@ -312,7 +323,9 @@ func (g *gitHub) PullRequestStatus(ctx context.Context, token, path string, numb
 		st.State, st.EndedAt = PullRequestClosed, pull.ClosedAt
 	}
 
-	reviews, complete, err := g.reviews(ctx, token, api+"/pulls/"+n+"/reviews", cond)
+	// Its reviews, the first and the newest where it has more than devpad
+	// reads: each maintainer's latest word decides.
+	reviews, complete, err := readPages[gitHubReview](ctx, g.c, token, api+"/pulls/"+n+"/reviews", cond)
 	switch {
 	case err == nil:
 		st.Review = reviewDecision(reviews, pull.User.Login)
@@ -346,23 +359,6 @@ func maintainer(association string) bool {
 		return true
 	}
 	return false
-}
-
-// reviews reads a pull request's reviews, oldest first, up to
-// maxReviewPages pages of them, and reports whether that was all of them.
-func (g *gitHub) reviews(ctx context.Context, token, path string, cond *Conditional) ([]gitHubReview, bool, error) {
-	var all []gitHubReview
-	for page := 1; page <= maxReviewPages; page++ {
-		reviews, err := getConditional[[]gitHubReview](ctx, g.c, token, fmt.Sprintf("%s?per_page=100&page=%d", path, page), cond)
-		if err != nil {
-			return nil, false, err
-		}
-		all = append(all, reviews...)
-		if len(reviews) < 100 {
-			return all, true, nil
-		}
-	}
-	return all, false, nil
 }
 
 // reviewDecision keeps each maintainer's latest word of a pull request's

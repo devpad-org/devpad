@@ -2,6 +2,9 @@ package forge
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -223,6 +226,132 @@ func TestReadPagesReadsAllOfAShortList(t *testing.T) {
 	// Its last page is full, and still the last.
 	if err != nil || !complete || len(items) != 300 || strings.Join(read, ",") != "1,2,3" {
 		t.Fatalf("read pages %v: %d items, complete %v, %v", read, len(items), complete, err)
+	}
+}
+
+// TestReadPagesFollowsTheListAsItChanges reads a list again and again as
+// it grows and shrinks, as a forge serves one: each page tagged by its
+// body, so a first page that hasn't changed comes back unchanged however
+// many pages follow it, and a Link header naming the last page on every
+// page but the last, as GitHub does, or on every page, as GitLab does.
+func TestReadPagesFollowsTheListAsItChanges(t *testing.T) {
+	for _, style := range []string{"github", "gitlab"} {
+		t.Run(style, func(t *testing.T) {
+			ctx := context.Background()
+			srv := newFakeForge(t)
+			total := 0
+			// The pages asked for, each with "=" where it was unchanged.
+			var asked []string
+			srv.mux.HandleFunc("GET /list", func(w http.ResponseWriter, r *http.Request) {
+				n, _ := strconv.Atoi(r.URL.Query().Get("page"))
+				var items []string
+				for i := (n - 1) * 100; i < n*100 && i < total; i++ {
+					items = append(items, fmt.Sprintf(`{"id":%d}`, i+1))
+				}
+				body := "[" + strings.Join(items, ",") + "]"
+				sum := sha256.Sum256([]byte(body))
+				etag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
+				if r.Header.Get("If-None-Match") == etag {
+					asked = append(asked, strconv.Itoa(n)+"=")
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				asked = append(asked, strconv.Itoa(n))
+				if last := (total + 99) / 100; last > 1 && (style == "gitlab" || n < last) {
+					w.Header().Set("Link", fmt.Sprintf(`<%s/list?per_page=100&page=%d>; rel="last"`, srv.URL, last))
+				}
+				w.Header().Set("ETag", etag)
+				w.Write([]byte(body))
+			})
+			f := newForge(t, srv.host(KindGitHub)).(*gitHub)
+			cond := NewConditional()
+
+			for _, step := range []struct {
+				what     string
+				total    int
+				items    int
+				complete bool
+				// asked is the pages asked for, where it says; gitLabAsked
+				// where GitLab's way differs.
+				asked, gitLabAsked string
+			}{
+				{what: "two pages", total: 150, items: 150, complete: true, asked: "1,2"},
+				// The first page is unchanged and names the second as the
+				// last: devpad reads on to the third.
+				{what: "grown to three", total: 250, items: 250, complete: true, asked: "1=,2,3"},
+				{what: "as it was", total: 250, items: 250, complete: true, asked: "1=,3=,2="},
+				// Past five pages, the first and the newest four.
+				{what: "grown to eight", total: 750, items: 450, asked: "1=,3,5,6,7,8"},
+				{what: "as it was", total: 750, items: 450, asked: "1=,8=,5=,6=,7="},
+				// Shrunk before the last page it knew: it asks the first
+				// page again plainly for the last page as it is now.
+				{what: "shrunk to two", total: 150, items: 150, complete: true, asked: "1=,8,1,2"},
+				// Two full pages: GitHub names no last page on the last.
+				{what: "two full pages", total: 200, items: 200, complete: true, asked: "1=,2,3", gitLabAsked: "1=,2"},
+				{what: "as it was", total: 200, items: 200, complete: true},
+				{what: "one full page", total: 100, items: 100, complete: true},
+				{what: "one page", total: 40, items: 40, complete: true, asked: "1"},
+			} {
+				total, asked = step.total, nil
+				items, complete, err := readPages[struct{ ID int64 }](ctx, f.c, "ghp_x", "/list", cond)
+				if err != nil {
+					t.Fatalf("%s: %v", step.what, err)
+				}
+				newest := int64(0)
+				for _, it := range items {
+					newest = max(newest, it.ID)
+				}
+				if len(items) != step.items || newest != int64(total) || complete != step.complete {
+					t.Fatalf("%s: read %d items, the newest %d, complete %v", step.what, len(items), newest, complete)
+				}
+				want := step.asked
+				if style == "gitlab" && step.gitLabAsked != "" {
+					want = step.gitLabAsked
+				}
+				if got := strings.Join(asked, ","); want != "" && got != want {
+					t.Fatalf("%s: asked for pages %s, want %s", step.what, got, want)
+				}
+			}
+		})
+	}
+}
+
+// A pull request with more reviews than fit on a few pages is decided, and
+// its discussion read, by its newest reviews too: each reply on a line of
+// the change is a review on GitHub, so a busy one has many.
+func TestGitHubPullRequestNewestReviews(t *testing.T) {
+	ctx := context.Background()
+	srv := newFakeForge(t)
+	srv.answer("GET /repos/acme/widget/pulls/12", 200, nil, `{"number":12,"state":"open","user":{"login":"me"},"head":{"sha":"x"}}`)
+	srv.answer("GET /repos/acme/widget/pulls/12/comments", 200, nil, `[]`)
+	srv.answer("GET /repos/acme/widget/issues/12/comments", 200, nil, `[]`)
+	var reviewPages []string
+	srv.mux.HandleFunc("GET /repos/acme/widget/pulls/12/reviews", func(w http.ResponseWriter, r *http.Request) {
+		n := r.URL.Query().Get("page")
+		reviewPages = append(reviewPages, n)
+		if n == "7" {
+			w.Write([]byte(`[{"id":7001,"user":{"login":"maint"},"body":"Ship it.","state":"APPROVED","author_association":"MEMBER",
+				"submitted_at":"2026-12-13T10:00:00Z"}]`))
+			return
+		}
+		w.Header().Set("Link", `<https://api.github.com/repositories/1/pulls/12/reviews?per_page=100&page=7>; rel="last"`)
+		var items []string
+		for i := range 100 {
+			items = append(items, `{"id":`+n+strconv.Itoa(100+i)+`,"user":{"login":"me"},"body":"","state":"COMMENTED","author_association":"CONTRIBUTOR",
+				"submitted_at":"2026-12-12T10:00:00Z"}`)
+		}
+		w.Write([]byte(`[` + strings.Join(items, ",") + `]`))
+	})
+	st, err := newForge(t, srv.host(KindGitHub)).PullRequestStatus(ctx, "ghp_x", "acme/widget", 12, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(reviewPages, ",") != "1,4,5,6,7" {
+		t.Fatalf("read the reviews' pages %v", reviewPages)
+	}
+	got := commentsByID(t, st.Discussion)
+	if st.Review != ReviewApproved || got["review 7001"].ReviewState != ReviewStateApproved || st.Discussion.Complete {
+		t.Fatalf("review %q, comments %+v, complete %v", st.Review, got, st.Discussion.Complete)
 	}
 }
 

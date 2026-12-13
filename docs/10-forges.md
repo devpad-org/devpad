@@ -142,7 +142,7 @@ Each time devpad reads a pull request, it also reads the reviews and comments on
 
 Each shows its author's login, marked **maintainer** for one of the upstream's own people, **you** for your own account, or **bot** for an app's account. On GitHub, a maintainer is the repository's owner, a member of its organization, or a collaborator. GitLab doesn't say, so devpad asks GitLab once an hour whether each commenter is a member of the project with Developer access or more. Comments from anyone else still show: you decide what matters.
 
-They're the forge's, so you can't edit, answer or resolve them in devpad: **View on GitHub** (or GitLab) opens each where you can. A comment edited on the forge shows as it is now, and one deleted there goes. Like an issue's, their text shows only as text: HTML shows as the HTML it is, and an image as a link. Of a pull request with more than 500 line comments, or more than 500 other comments (threads, on GitLab), devpad reads the first hundred and the newest, up to 500 in all.
+They're the forge's, so you can't edit, answer or resolve them in devpad: **View on GitHub** (or GitLab) opens each where you can. A comment edited on the forge shows as it is now, and one deleted there goes. Like an issue's, their text shows only as text: HTML shows as the HTML it is, and an image as a link. Of a pull request with more than 500 reviews, 500 line comments or 500 other comments (threads, on GitLab), devpad reads the first hundred and the newest, up to 500 of each.
 
 New comments from maintainers make the pull request [need you](#following-pull-requests). Your own comments, apps' and other people's don't, nor do the comments that were there when devpad first read the pull request.
 

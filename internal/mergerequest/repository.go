@@ -367,7 +367,8 @@ func (r *repository) RecordPullRequestRead(ctx context.Context, pr *PullRequest,
 }
 
 // writeDiscussion writes a pull request's reviews and comments as the forge
-// has them, and drops those it no longer has where devpad read all of it.
+// has them, only those that changed since devpad kept them, and drops those
+// it no longer has where devpad read all of it.
 func writeDiscussion(ctx context.Context, tx *sql.Tx, mrID int64, d *PullRequestDiscussion) error {
 	read := make(map[string]bool, len(d.Comments))
 	for i := range d.Comments {
@@ -382,7 +383,14 @@ func writeDiscussion(ctx context.Context, tx *sql.Tx, mrID int64, d *PullRequest
 			 maintainer = MAX(maintainer, excluded.maintainer), own = excluded.own, bot = excluded.bot, body = excluded.body, body_cut = excluded.body_cut,
 			 path = excluded.path, line = excluded.line, old_side = excluded.old_side, outdated = excluded.outdated,
 			 resolved = excluded.resolved, commit_sha = excluded.commit_sha, url = excluded.url,
-			 created_at = excluded.created_at, updated_at = excluded.updated_at`,
+			 created_at = excluded.created_at, updated_at = excluded.updated_at
+			 WHERE review_state IS NOT excluded.review_state OR review_forge_id IS NOT excluded.review_forge_id
+			 OR reply_to_forge_id IS NOT excluded.reply_to_forge_id OR author IS NOT excluded.author
+			 OR excluded.maintainer > maintainer OR own IS NOT excluded.own OR bot IS NOT excluded.bot
+			 OR body IS NOT excluded.body OR body_cut IS NOT excluded.body_cut OR path IS NOT excluded.path
+			 OR line IS NOT excluded.line OR old_side IS NOT excluded.old_side OR outdated IS NOT excluded.outdated
+			 OR resolved IS NOT excluded.resolved OR commit_sha IS NOT excluded.commit_sha OR url IS NOT excluded.url
+			 OR created_at IS NOT excluded.created_at OR updated_at IS NOT excluded.updated_at`,
 			mrID, c.ForgeID, c.Kind, c.ReviewState, c.ReviewForgeID, c.ReplyToForgeID,
 			c.Author, c.Maintainer, c.Own, c.Bot, c.Body, c.BodyCut, c.Path, c.Line, c.OldSide, c.Outdated, c.Resolved, c.CommitSHA, c.URL,
 			c.CreatedAt, c.UpdatedAt,

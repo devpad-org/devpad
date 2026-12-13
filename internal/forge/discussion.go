@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -117,7 +118,7 @@ const (
 	// maxCommentPathBytes bounds a line comment's path.
 	maxCommentPathBytes = 4096
 	// maxDiscussionPages bounds the pages of each list of a pull request's
-	// comments devpad reads, a hundred to a page.
+	// reviews and comments devpad reads, a hundred to a page.
 	maxDiscussionPages = 5
 	// memberFresh is how long devpad keeps whether a GitLab account is a
 	// member of a project, and memberRetry how long it waits to ask again
@@ -488,76 +489,173 @@ func (g *gitLab) member(ctx context.Context, token, path string, userID int64, c
 	return member, nil
 }
 
+// listPerPage is how many items devpad asks for on each page of a list.
+const listPerPage = 100
+
 // listPage is one page of a list as a Conditional keeps it: its items, and
-// the number of the list's last page as the forge's Link header said, 0
-// where it said none.
+// the number of the list's last page as devpad last learned it, 0 where it
+// doesn't know.
 type listPage[T any] struct {
 	items []T
 	last  int
 }
 
+// pageRead is one page of a list as devpad read it: its items, and the
+// number of the list's last page that came with them, 0 where none did.
+// Fresh says the forge sent them now; otherwise it said they are as devpad
+// kept them, and the last page kept with them is as devpad last learned
+// it, which the list may have grown or shrunk past since: new items go on
+// its last pages and leave the first as it was.
+type pageRead[T any] struct {
+	items []T
+	last  int
+	fresh bool
+}
+
 // getPage reads one page of a list as getConditional does, with the number
-// of the list's last page.
-func getPage[T any](ctx context.Context, c *apiClient, token, path string, cond *Conditional) ([]T, int, error) {
+// of the list's last page. Plain asks without the kept tag, for an answer
+// with the forge's Link header as it is now, and keeps that answer.
+func getPage[T any](ctx context.Context, c *apiClient, token, path string, cond *Conditional, plain bool) (pageRead[T], error) {
 	var out []T
 	if cond == nil {
 		h, err := c.get(ctx, token, path, &out)
 		if err != nil {
-			return nil, 0, err
+			return pageRead[T]{}, err
 		}
-		return out, lastPage(h), nil
+		return pageRead[T]{items: out, last: lastPage(h), fresh: true}, nil
 	}
 	etag := ""
 	kept, ok := cond.lookup(path)
-	if ok {
+	if ok && !plain {
 		etag = kept.etag
 	}
 	h, err := c.getIfChanged(ctx, token, path, etag, &out)
 	if errors.Is(err, errNotModified) {
 		if v, ok := kept.value.(listPage[T]); ok {
-			return v.items, v.last, nil
+			return pageRead[T]{items: v.items, last: v.last}, nil
 		}
 		cond.keep(path, "", nil)
 		h, err = c.get(ctx, token, path, &out)
 	}
 	if err != nil {
-		return nil, 0, err
+		return pageRead[T]{}, err
 	}
 	last := lastPage(h)
 	cond.keep(path, cleanETag(h.Get("ETag")), listPage[T]{items: out, last: last})
-	return out, last, nil
+	return pageRead[T]{items: out, last: last, fresh: true}, nil
 }
 
-// readPages reads a list of a pull request's comments, oldest first, a
-// hundred to a page: all of it where it has at most maxDiscussionPages
-// pages, else its first page and its last ones, so that the newest comments
-// are never the ones left out. It reports whether it read all of it.
+// readPages reads a list of a pull request's reviews or comments, oldest
+// first, a hundred to a page: all of it where it has at most
+// maxDiscussionPages pages, else its first page and its last ones, so that
+// the newest are never the ones left out. It reports whether it read all of
+// it.
+//
+// The number of the list's last page comes with each page the forge sends,
+// so a first page it says is unchanged names the last page as it was when
+// devpad last read it: findLastPage looks from there for where the list
+// ends now, and the first page's kept answer then remembers it.
 func readPages[T any](ctx context.Context, c *apiClient, token, list string, cond *Conditional) ([]T, bool, error) {
-	page := func(n int) string { return fmt.Sprintf("%s?per_page=100&page=%d", list, n) }
-	all, last, err := getPage[T](ctx, c, token, page(1), cond)
+	path := func(n int) string { return fmt.Sprintf("%s?per_page=%d&page=%d", list, listPerPage, n) }
+	// Each page is read once a call, as finding the last page reads some
+	// of those it then reads for their items.
+	pages := map[int]pageRead[T]{}
+	get := func(n int, plain bool) (pageRead[T], error) {
+		if p, ok := pages[n]; ok && !plain {
+			return p, nil
+		}
+		p, err := getPage[T](ctx, c, token, path(n), cond, plain)
+		if err != nil {
+			return pageRead[T]{}, err
+		}
+		pages[n] = p
+		return p, nil
+	}
+	first, err := get(1, false)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(all) < 100 {
-		return all, true, nil
+	last := first.last
+	if len(first.items) == listPerPage && (!first.fresh || last < 2) {
+		if last, err = findLastPage(get, first); err != nil {
+			return nil, false, err
+		}
+		if first = pages[1]; !first.fresh && last != first.last {
+			cond.update(path(1), listPage[T]{items: first.items, last: last})
+		}
 	}
+	if len(first.items) < listPerPage {
+		return first.items, true, nil
+	}
+
 	from, to := 2, maxDiscussionPages
-	if last > maxDiscussionPages {
+	switch {
+	case last > maxDiscussionPages:
 		from, to = last-maxDiscussionPages+2, last
+	case last > 0:
+		to = last
 	}
+	all := slices.Clone(first.items)
 	for n := from; n <= to; n++ {
-		items, _, err := getPage[T](ctx, c, token, page(n), cond)
+		p, err := get(n, false)
 		if err != nil {
 			return nil, false, err
 		}
-		all = append(all, items...)
-		if len(items) < 100 || n == last {
+		all = append(all, p.items...)
+		if len(p.items) < listPerPage {
 			// It read through to the end, and all of it where it left out
 			// no pages between.
 			return all, from == 2, nil
 		}
 	}
-	return all, false, nil
+	// It read through to the last page, where it knows which that is.
+	return all, from == 2 && last > 0, nil
+}
+
+// findLastPage finds the number of a list's last page now, given its first
+// page, which is full: 1 where the list ends there, 0 where the forge names
+// no last page and devpad didn't find it. It reads on from the last page
+// the first page names, or from the second, while the pages it reads are
+// full and don't name a last page as the forge has it now; where that
+// doesn't find the end within as many pages as it reads after the first,
+// or finds the list ends before where it started, it asks for the first
+// page again plainly (getPage), which comes with the last page as it is
+// now. get reads a page by its number, plainly or not.
+func findLastPage[T any](get func(n int, plain bool) (pageRead[T], error), first pageRead[T]) (int, error) {
+	start := max(first.last, 2)
+	for n := start; n < start+maxDiscussionPages-1; n++ {
+		p, err := get(n, false)
+		if err != nil {
+			return 0, err
+		}
+		switch {
+		case len(p.items) == 0 && (n == 2 || n > start):
+			// The page before is full, and the last.
+			return n - 1, nil
+		case len(p.items) == 0:
+			// The list shrank since devpad last learned where it ends.
+			return askAgain(get, first)
+		case len(p.items) < listPerPage:
+			return n, nil
+		case p.fresh && p.last >= n:
+			return p.last, nil
+		}
+	}
+	return askAgain(get, first)
+}
+
+// askAgain is the number of a list's last page as its first page, asked
+// for plainly, says it is now; 0 where it names none. A first page the
+// forge sent fresh already did.
+func askAgain[T any](get func(n int, plain bool) (pageRead[T], error), first pageRead[T]) (int, error) {
+	if first.fresh {
+		return first.last, nil
+	}
+	p, err := get(1, true)
+	if err != nil {
+		return 0, err
+	}
+	return p.last, nil
 }
 
 // lastPage reads from an answer's Link header the number of a list's last

@@ -48,6 +48,32 @@ func (e *env) pullRequestComments(t *testing.T, mrID int64) map[string]*PullRequ
 	return out
 }
 
+// commentWrites counts the pull request comments written again over ones
+// already kept, since the last time it was asked.
+func (e *env) commentWrites(t *testing.T) func() int {
+	t.Helper()
+	for _, q := range []string{
+		`CREATE TEMP TABLE comment_writes (id INTEGER)`,
+		`CREATE TEMP TRIGGER comment_written AFTER UPDATE ON main.merge_request_pull_request_comments
+		 BEGIN INSERT INTO comment_writes VALUES (NEW.id); END`,
+	} {
+		if _, err := e.db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	return func() int {
+		t.Helper()
+		var n int
+		if err := e.db.QueryRow(`SELECT COUNT(*) FROM comment_writes`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.db.Exec(`DELETE FROM comment_writes`); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+}
+
 func TestPullRequestDiscussionIsKeptAsTheForgeHasIt(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
@@ -117,6 +143,14 @@ func TestPullRequestDiscussionIsKeptAsTheForgeHasIt(t *testing.T) {
 		t.Fatalf("needs you for %q", pr.NeedsYou)
 	}
 
+	// A read that finds the discussion as devpad kept it writes none of
+	// it again, as the follower reads it every half minute while it shows.
+	writes := e.commentWrites(t)
+	e.readDiscussion(t, mr.ID, forge, PullRequestApproved, true, review, line, reply, bot, passerby, update, more, evenMore)
+	if n := writes(); n != 0 {
+		t.Fatalf("wrote %d unchanged comments again", n)
+	}
+
 	// A comment edited on the forge is written again as it is now, and
 	// when the user sent it is kept.
 	got = e.pullRequestComments(t, mr.ID)
@@ -124,6 +158,7 @@ func TestPullRequestDiscussionIsKeptAsTheForgeHasIt(t *testing.T) {
 	if err := e.svc.repo.MarkPullRequestCommentsSent(ctx, mr.ID, []int64{got["303"].ID}, sentAt); err != nil {
 		t.Fatal(err)
 	}
+	writes()
 	edited := update
 	edited.Body, edited.UpdatedAt = "Any update on the cart?", update.UpdatedAt.Add(time.Hour)
 	all := []PullRequestComment{review, line, reply, bot, passerby, edited, more, evenMore}
@@ -131,6 +166,9 @@ func TestPullRequestDiscussionIsKeptAsTheForgeHasIt(t *testing.T) {
 	got = e.pullRequestComments(t, mr.ID)
 	if c := got["303"]; c.Body != "Any update on the cart?" || !c.UpdatedAt.Equal(edited.UpdatedAt) || c.SentAt == nil || !c.SentAt.Equal(sentAt) {
 		t.Fatalf("edited comment %+v", c)
+	}
+	if n := writes(); n != 1 {
+		t.Fatalf("wrote %d comments again for one edited", n)
 	}
 
 	// A comment the forge no longer has stays while devpad hasn't read all
