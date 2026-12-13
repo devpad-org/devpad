@@ -594,7 +594,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                   :placeholder="task.pendingMessage
                     ? `${composer.label} (optional). Replaces the feedback above.`
                     : `${composer.label} (optional)`"
-                  @keydown.meta.enter.prevent="start"
+                  @keydown.meta.enter.prevent="start()"
                   @keydown.ctrl.enter.prevent="start()"
                 />
                 <div class="composer-footer">
