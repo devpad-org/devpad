@@ -268,6 +268,9 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
 
   const task = computed(() => mr.value?.task ?? null)
   const taskWorking = computed(() => task.value?.status === 'queued' || task.value?.status === 'in_progress')
+  // The task's agent has rounds still to come: the task isn't merged or
+  // cancelled.
+  const taskOpen = computed(() => !!task.value && task.value.status !== 'merged' && task.value.status !== 'cancelled')
   // The task's agent can be sent back while the change waits for review, or
   // after its last round failed.
   const canSendBack = computed(
@@ -1255,7 +1258,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
       const branch = mr.value?.sourceBranch ?? 'the branch'
       said.push(
         `Brought ${plural(broughtIn, 'commit')} pushed to pull request #${number} into ${branch}.` +
-          (task.value ? " The task's agent starts from them in its next round." : ''),
+          (taskOpen.value ? " The task's agent starts from them in its next round." : ''),
       )
     }
     if (textUpdated) said.push(`Updated the title and description of pull request #${number}.`)
@@ -1398,6 +1401,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     updateTitleProblem,
     updateBodyProblem,
     canUpdatePullRequest,
+    taskOpen,
     pullRequestBranch,
     updateWaiting,
     pullRequestRewritten,

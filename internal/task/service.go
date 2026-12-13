@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +49,8 @@ type Service interface {
 	// as commits the upstream's maintainers pushed to the pull request
 	// opened from it. It refuses while the task's agent is working, whose
 	// round would publish over them; the agent's next round starts from
-	// them.
+	// them, and a round that leaves them out isn't published. A closed
+	// task's branch moves too: nothing of the task's publishes it any more.
 	FastForwardBranch(ctx context.Context, userID, projectID, taskID int64, from, to string) (*Task, error)
 	// SetReviewHook registers who is told when a task is ready for review.
 	SetReviewHook(h ReviewHook)
@@ -118,6 +120,7 @@ type Projects interface {
 	CreateSandbox(ctx context.Context, userID, projectID int64, in project.SandboxInput) (*workspace.Workspace, error)
 	StartSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*workspace.Workspace, error)
 	PublishSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
+	PublishSandboxFastForward(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
 	SyncSandboxBase(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
 	AwaitSetup(ctx context.Context, userID, projectID, workspaceID int64) (*project.Setup, error)
 	AwaitEnvironment(ctx context.Context, userID, projectID int64) (*project.Environment, error)
@@ -1510,10 +1513,26 @@ func (s *service) requeueInterrupted(ctx context.Context, t *Task) {
 }
 
 // collect publishes the task branch from the sandbox into the canonical repo
-// and puts the task up for review.
+// and puts the task up for review. Where commits came to the branch since
+// the agent's last round, as ones devpad brought in from its pull request,
+// the branch only moves forward, so a round that left them out fails rather
+// than publish over them.
 func (s *service) collect(ctx context.Context, t *Task) error {
-	result, err := s.projects.PublishSandbox(ctx, t.UserID, t.ProjectID, t.WorkspaceID)
+	head, err := s.commitsCame(ctx, t)
 	if err != nil {
+		return fmt.Errorf("collecting %s from the sandbox: %w", t.Branch, err)
+	}
+	publish := s.projects.PublishSandbox
+	if head != "" {
+		publish = s.projects.PublishSandboxFastForward
+	}
+	result, err := publish(ctx, t.UserID, t.ProjectID, t.WorkspaceID)
+	var agentErr *agent.AgentError
+	switch {
+	case head != "" && errors.As(err, &agentErr) && agentErr.StatusCode == http.StatusConflict:
+		// Its next round catches its sandbox up again, and is told this.
+		return fmt.Errorf("the agent's commits leave out commits that came to %s since its last round, such as ones the upstream's maintainers pushed to its pull request, so devpad didn't publish them: merge `devpad/%s` into `%s`, keeping those commits", t.Branch, t.Branch, t.Branch)
+	case err != nil:
 		return fmt.Errorf("collecting %s from the sandbox: %w", t.Branch, err)
 	}
 	// The branch is compared with the commit it was made from: a task that

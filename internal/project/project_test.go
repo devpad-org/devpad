@@ -1260,6 +1260,18 @@ func TestPublishSandboxImportsOnlyItsOwnBranch(t *testing.T) {
 	if result.Branch != "feature" || string(e.repoAgent.imported["feature"]) != "sandbox-bundle" || len(e.repoAgent.imported) != 1 {
 		t.Fatalf("unexpected import: %+v %v", result, e.repoAgent.imported)
 	}
+	if len(e.repoAgent.importedFF) != 0 {
+		t.Fatalf("a publish moved the branch only forward: %v", e.repoAgent.importedFF)
+	}
+
+	// Where commits came to the branch without the sandbox, it only moves
+	// forward.
+	if _, err := e.svc.PublishSandboxFastForward(context.Background(), e.userID, p.ID, ws.ID); err != nil {
+		t.Fatalf("publish fast-forward: %v", err)
+	}
+	if len(e.repoAgent.importedFF) != 1 || e.repoAgent.importedFF[0] != "feature" {
+		t.Fatalf("expected a fast-forward-only import, got %v", e.repoAgent.importedFF)
+	}
 }
 
 func TestPublishSandboxRejections(t *testing.T) {

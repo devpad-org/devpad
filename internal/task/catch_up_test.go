@@ -46,11 +46,19 @@ func TestFastForwardBranchWaitsForTheAgentsRound(t *testing.T) {
 		t.Fatalf("head = %q", after.HeadSHA)
 	}
 
+	// A cancelled task's sandbox is gone, so nothing publishes over its
+	// branch, whose merge request can stay open.
 	if _, err := e.svc.Cancel(ctx, owner, task.ProjectID, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.FastForwardBranch(ctx, owner, task.ProjectID, task.ID, from, to); !errors.Is(err, ErrInvalidState) {
+	if _, err := e.svc.FastForwardBranch(ctx, owner, task.ProjectID, task.ID, from, to); err != nil {
 		t.Fatalf("a cancelled task: %v", err)
+	}
+	e.sandboxes.mu.Lock()
+	moves := len(e.sandboxes.fastForwards)
+	e.sandboxes.mu.Unlock()
+	if moves != 3 {
+		t.Fatalf("moved %d times", moves)
 	}
 }
 
@@ -101,6 +109,57 @@ func TestNextRoundSaysToMergeCommitsItCouldntFastForwardTo(t *testing.T) {
 	want := "merge `devpad/" + first.Branch + "` into `" + first.Branch + "`"
 	if !strings.Contains(text, "your branch has commits they lack") || !strings.Contains(text, want) {
 		t.Fatalf("round's message:\n%s", text)
+	}
+}
+
+func TestARoundPublishesOnlyOnTopOfCommitsThatCame(t *testing.T) {
+	_, e, first := roundAfterCommitsCame(t, agent.RepoCatchUp{Moved: true})
+	second := e.waitTask(t, first.ID, func(t *Task) bool { return t.RunID != first.RunID && t.RunID != 0 })
+	e.runs.finish(second.RunID, domain.AgentRunCompleted, "")
+	done := e.waitTask(t, first.ID, status(StatusInReview))
+	if done.HeadSHA != "beef" {
+		t.Fatalf("head = %q", done.HeadSHA)
+	}
+	calls := e.sandboxes.snapshot()
+	e.sandboxes.mu.Lock()
+	ff := append([]int64(nil), e.sandboxes.publishedFF...)
+	e.sandboxes.mu.Unlock()
+	// The first round published as it does; the second only on top of the
+	// commits that came.
+	if len(calls.published) != 1 || len(ff) != 1 || ff[0] != first.WorkspaceID {
+		t.Fatalf("published %v, fast-forward only %v", calls.published, ff)
+	}
+}
+
+func TestARoundThatLeftOutCommitsThatCameFails(t *testing.T) {
+	_, e, first := roundAfterCommitsCame(t, agent.RepoCatchUp{Reason: agent.CatchUpDiverged})
+	e.sandboxes.set(func(f *fakeSandboxes) {
+		f.publishFFErr = &agent.AgentError{StatusCode: 409, Message: first.Branch + " has commits the published branch lacks"}
+	})
+	second := e.waitTask(t, first.ID, func(t *Task) bool { return t.RunID != first.RunID && t.RunID != 0 })
+	e.convs.save(second.ConversationID,
+		domain.NewTextTurn(domain.RoleUser, "Handle an empty cart."),
+		domain.NewTextTurn(domain.RoleAssistant, "Handled it."),
+	)
+	e.runs.finish(second.RunID, domain.AgentRunCompleted, "")
+	failed := e.waitTask(t, first.ID, status(StatusFailed))
+	want := "merge `devpad/" + first.Branch + "` into `" + first.Branch + "`, keeping those commits"
+	// The task still says where its agent last left the branch.
+	if !strings.Contains(failed.Error, want) || failed.HeadSHA != "f00d" {
+		t.Fatalf("error %q, head %q", failed.Error, failed.HeadSHA)
+	}
+	if calls := e.sandboxes.snapshot(); len(calls.published) != 1 {
+		t.Fatalf("published over them: %v", calls.published)
+	}
+
+	// The next round goes on in the same conversation, told why the last
+	// stopped, and catches up again.
+	e.sandboxes.set(func(f *fakeSandboxes) { f.publishFFErr = nil })
+	e.start(t, first.ID, StartInput{})
+	e.waitTask(t, first.ID, func(t *Task) bool { return t.RunID != second.RunID && t.RunID != 0 })
+	text := e.runs.startedRequests()[2].Message.Text()
+	if !strings.Contains(text, want) || !strings.Contains(text, "## Commits that came to your branch") {
+		t.Fatalf("next round's message:\n%s", text)
 	}
 }
 

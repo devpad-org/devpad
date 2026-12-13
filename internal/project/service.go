@@ -48,6 +48,12 @@ type Service interface {
 	CreateSandbox(ctx context.Context, userID, projectID int64, in SandboxInput) (*workspace.Workspace, error)
 	StartSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*workspace.Workspace, error)
 	PublishSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
+	// PublishSandboxFastForward is PublishSandbox for a branch that got
+	// commits its sandbox's agent didn't make, as ones devpad brought in
+	// from a pull request's branch: the branch only moves forward, so a
+	// sandbox that left them out is refused, and told to merge
+	// devpad/<branch> first.
+	PublishSandboxFastForward(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
 	SyncSandboxBase(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
 	Compare(ctx context.Context, userID, projectID int64, base, head string) (*agent.RepoComparison, error)
 	Diff(ctx context.Context, userID, projectID int64, base, head string) (*agent.RepoDiff, error)
@@ -1274,6 +1280,16 @@ func (s *service) SyncSandboxBase(ctx context.Context, userID, projectID, worksp
 // pulls a bundle of the branch it recorded for the sandbox and imports only
 // that branch, so a sandbox cannot write any other ref.
 func (s *service) PublishSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error) {
+	return s.publishSandbox(ctx, userID, projectID, workspaceID, false)
+}
+
+func (s *service) PublishSandboxFastForward(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error) {
+	return s.publishSandbox(ctx, userID, projectID, workspaceID, true)
+}
+
+// publishSandbox copies the sandbox's branch into the canonical repo, only
+// forward where fastForward is set.
+func (s *service) publishSandbox(ctx context.Context, userID, projectID, workspaceID int64, fastForward bool) (*agent.RepoBranch, error) {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {
 		return nil, err
@@ -1300,6 +1316,9 @@ func (s *service) PublishSandbox(ctx context.Context, userID, projectID, workspa
 	defer bundle.Close()
 	if branch != ws.Branch {
 		return nil, fmt.Errorf("sandbox branch changed from %q to %q", ws.Branch, branch)
+	}
+	if fastForward {
+		return c.RepoImportFastForward(ctx, ws.Branch, bundle)
 	}
 	return c.RepoImport(ctx, ws.Branch, bundle)
 }

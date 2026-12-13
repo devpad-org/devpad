@@ -253,6 +253,10 @@ type fakeSandboxes struct {
 	log            agent.RepoLog
 	fastForwards   []project.FastForwardInput
 	fastForwardErr error
+	// publishedFF records each sandbox published fast-forward only, failing
+	// with publishFFErr when it is set.
+	publishedFF  []int64
+	publishFFErr error
 }
 
 func (f *fakeSandboxes) Log(_ context.Context, _, _ int64, base, head string) (*agent.RepoLog, error) {
@@ -460,6 +464,16 @@ func (f *fakeSandboxes) PublishSandbox(_ context.Context, _, _, workspaceID int6
 		return nil, f.publishErr
 	}
 	return &agent.RepoBranch{Branch: f.lookup(workspaceID).Branch, SHA: "f00d"}, nil
+}
+
+func (f *fakeSandboxes) PublishSandboxFastForward(_ context.Context, _, _, workspaceID int64) (*agent.RepoBranch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.publishedFF = append(f.publishedFF, workspaceID)
+	if f.publishFFErr != nil {
+		return nil, f.publishFFErr
+	}
+	return &agent.RepoBranch{Branch: f.lookup(workspaceID).Branch, SHA: "beef"}, nil
 }
 
 func (f *fakeSandboxes) SyncSandboxBase(_ context.Context, _, _, workspaceID int64) (*agent.RepoBranch, error) {

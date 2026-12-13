@@ -16,7 +16,7 @@ import { useMergeRequest } from './useMergeRequest'
 const {
   mr,
   busy,
-  task,
+  taskOpen,
   taskWorking,
   updateOpen,
   updateText,
@@ -131,7 +131,7 @@ onUnmounted(() => {
             <template v-else-if="taskWorking">
               Devpad brings their commits in only once the task's agent finishes its round, which would leave them out.
             </template>
-            <template v-else-if="task">Devpad brings their commits into the branch, and the task's agent starts from them next round.</template>
+            <template v-else-if="taskOpen">Devpad brings their commits into the branch, and the task's agent starts from them next round.</template>
             <template v-else>Devpad brings their commits into the branch.</template>
           </span>
         </p>

@@ -16,9 +16,11 @@ import (
 // (FastForwardBranch), only while the agent isn't working, since a round
 // publishes its sandbox's branch over the canonical one. Before the
 // agent's next round, devpad fast-forwards the sandbox's checkout to them
-// (catchUp) and tells the agent, so its work keeps them. Task.HeadSHA stays
+// (catchUp) and tells the agent, so its work keeps them, and the round's end
+// publishes only on top of them (collect): a round that left them out fails,
+// saying to merge them, rather than publish over them. Task.HeadSHA stays
 // where the agent last left the branch, which is how devpad knows commits
-// came since.
+// came since (commitsCame).
 
 // maxCaughtUpCommits bounds the commits a round's message lists.
 const maxCaughtUpCommits = 20
@@ -30,10 +32,10 @@ func (s *service) FastForwardBranch(ctx context.Context, userID, projectID, task
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case t.Status.Closed():
-		return nil, fmt.Errorf("%w: task is %s", ErrInvalidState, t.Status)
-	case t.Status == StatusQueued || t.Status == StatusInProgress:
+	// A closed task's sandbox is gone, so nothing of the task's publishes
+	// its branch any more, as for a cancelled task whose merge request
+	// stays open.
+	if t.Status == StatusQueued || t.Status == StatusInProgress {
 		return nil, fmt.Errorf("%w: its agent is working on %s, and its round would leave them out; try again once the round ends", ErrInvalidState, t.Branch)
 	}
 	if _, err := s.projects.FastForwardBranch(ctx, t.UserID, t.ProjectID, project.FastForwardInput{Branch: t.Branch, From: from, To: to}); err != nil {
@@ -42,21 +44,34 @@ func (s *service) FastForwardBranch(ctx context.Context, userID, projectID, task
 	return t, nil
 }
 
+// commitsCame is the commit the task's branch is at in the canonical repo
+// where it has moved since its agent's last round, so has commits the agent
+// didn't make, and empty where it hasn't. The caller holds the task's lock,
+// which FastForwardBranch takes too, so the answer holds while it does.
+func (s *service) commitsCame(ctx context.Context, t *Task) (string, error) {
+	if t.HeadSHA == "" {
+		// The first round starts from the branch as the sandbox was seeded.
+		return "", nil
+	}
+	head, err := s.canonicalBranchSHA(ctx, t, t.Branch)
+	if err != nil || head == t.HeadSHA {
+		return "", err
+	}
+	return head, nil
+}
+
 // catchUp brings commits that came to the task's branch in the canonical
 // repo since its agent's last round into its sandbox, fast-forwarding the
 // sandbox's checkout to them where it can, and returns what to tell the
-// agent of them: empty where none came. The caller holds the task's lock.
+// agent of them: empty where none came. A round that leaves them out isn't
+// published (collect). The caller holds the task's lock.
 func (s *service) catchUp(ctx context.Context, t *Task, ws *workspace.Workspace) string {
-	if t.HeadSHA == "" {
-		// The first round starts from the branch as the sandbox was seeded.
-		return ""
-	}
-	head, err := s.canonicalBranchSHA(ctx, t, t.Branch)
+	head, err := s.commitsCame(ctx, t)
 	if err != nil {
 		log.Printf("task %d: reading %s before catching sandbox %d up: %v", t.ID, t.Branch, ws.ID, err)
 		return ""
 	}
-	if head == "" || head == t.HeadSHA {
+	if head == "" {
 		return ""
 	}
 	res, err := s.projects.CatchUpSandbox(ctx, t.UserID, t.ProjectID, ws.ID)
