@@ -746,6 +746,11 @@ func (s *service) Get(ctx context.Context, userID, projectID, mrID int64) (*Deta
 	if mr.PullRequest, err = s.repo.GetPullRequest(ctx, mr.ID); err != nil {
 		return nil, err
 	}
+	if mr.PullRequest != nil {
+		if d.PullRequestComments, err = s.repo.ListPullRequestComments(ctx, mr.ID); err != nil {
+			return nil, err
+		}
+	}
 	if d.Reviews, err = s.repo.ListReviews(ctx, mr.ID); err != nil {
 		return nil, err
 	}
@@ -2251,11 +2256,13 @@ func (s *service) ResolveConflicts(ctx context.Context, userID, projectID, mrID 
 
 // SendBack starts the task's agent on the reviews of the merge request's
 // current head that are not approvals, with the user's note, which stays on
-// the merge request as a comment. The agent reads the rest of the discussion,
-// and replies to it, with its merge request tools. It takes no merge request
-// lock: a task publishing its branch holds the task's lock while it takes
-// the merge request's, and the task's lock keeps two sends from both
-// starting the agent.
+// the merge request as a comment, and the comments of its pull request the
+// user picked, quoted as their authors'. The agent reads the rest of the
+// discussion in devpad, and replies to it, with its merge request tools;
+// the pull request's comments it gets only as picked. It takes no merge
+// request lock: a task publishing its branch holds the task's lock while
+// it takes the merge request's, and the task's lock keeps two sends from
+// both starting the agent.
 func (s *service) SendBack(ctx context.Context, userID, projectID, mrID int64, in SendBackInput) (*task.Task, error) {
 	mr, err := s.getOpen(ctx, userID, projectID, mrID)
 	if err != nil {
@@ -2277,6 +2284,13 @@ func (s *service) SendBack(ctx context.Context, userID, projectID, mrID int64, i
 	default:
 		return nil, fmt.Errorf("%w: the task is %s", ErrInvalidState, t.Status)
 	}
+	picked, forge, err := s.pickedPullRequestComments(ctx, mr, in.PullRequestComments)
+	if err != nil {
+		return nil, err
+	}
+	if len(note)+len(forge) > maxSendBackBytes {
+		return nil, invalid("the pull request's comments you picked are too long to send at once; pick fewer")
+	}
 	reviews, err := s.repo.ListReviews(ctx, mr.ID)
 	if err != nil {
 		return nil, err
@@ -2288,12 +2302,21 @@ func (s *service) SendBack(ctx context.Context, userID, projectID, mrID int64, i
 	// The pipeline's failure, as it stands now, goes with what the user
 	// sends, so a note never takes the place of one waiting for them.
 	pipeline, summary := s.sendBackPipeline(ctx, mr, t)
-	message, ok := sendBackMessage(mr, reviews, comments, note, pipeline)
+	message, ok := sendBackMessage(mr, reviews, comments, note, forge, pipeline)
 	if !ok {
 		return nil, invalid("there is no feedback on the current commit to send back; add a note for the agent")
 	}
 	if t, err = s.tasks.Start(ctx, userID, projectID, mr.TaskID, task.StartInput{Message: message, PipelineSummary: summary}); err != nil {
 		return nil, err
+	}
+	if len(picked) > 0 {
+		ids := make([]int64, len(picked))
+		for i, c := range picked {
+			ids[i] = c.ID
+		}
+		if err := s.repo.MarkPullRequestCommentsSent(ctx, mr.ID, ids, time.Now()); err != nil {
+			log.Printf("merge request %d: recording the pull request's comments sent to task %d: %v", mr.ID, mr.TaskID, err)
+		}
 	}
 	if note != "" {
 		c := &Comment{MergeRequestID: mr.ID, Author: AuthorUser, Body: note, HeadSHA: mr.HeadSHA}
@@ -2304,12 +2327,38 @@ func (s *service) SendBack(ctx context.Context, userID, projectID, mrID int64, i
 	return t, nil
 }
 
-// sendBackMessage is what SendBack tells the task's agent, with pipeline,
-// the failure of the merge request's pipeline (sendBackPipeline), if any.
-// It reports false when there is nothing to tell: no note, no pipeline
-// failure, no feedback on the head and no open thread. Comments in resolved
-// threads are left out.
-func sendBackMessage(mr *MergeRequest, reviews []*Review, comments []*Comment, note, pipeline string) (string, bool) {
+// pickedPullRequestComments reads the comments of a merge request's pull
+// request the user picked, by devpad's ids, with their threads and reviews
+// (pickPullRequestComments), and what the task's agent is told of them.
+func (s *service) pickedPullRequestComments(ctx context.Context, mr *MergeRequest, ids []int64) ([]*PullRequestComment, string, error) {
+	if len(ids) == 0 {
+		return nil, "", nil
+	}
+	pr, err := s.repo.GetPullRequest(ctx, mr.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	if pr == nil {
+		return nil, "", invalid("this merge request has no pull request to send comments of")
+	}
+	all, err := s.repo.ListPullRequestComments(ctx, mr.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	picked, err := pickPullRequestComments(all, ids)
+	if err != nil {
+		return nil, "", err
+	}
+	return picked, pullRequestFeedback(pr, picked), nil
+}
+
+// sendBackMessage is what SendBack tells the task's agent, with forge, the
+// comments of its pull request the user picked (pullRequestFeedback), and
+// pipeline, the failure of the merge request's pipeline
+// (sendBackPipeline), if any. It reports false when there is nothing to
+// tell: no note, no comments picked, no pipeline failure, no feedback on
+// the head and no open thread. Comments in resolved threads are left out.
+func sendBackMessage(mr *MergeRequest, reviews []*Review, comments []*Comment, note, forge, pipeline string) (string, bool) {
 	resolved := make(map[int64]bool)
 	for _, c := range comments {
 		if c.Resolved() {
@@ -2330,13 +2379,16 @@ func sendBackMessage(mr *MergeRequest, reviews []*Review, comments []*Comment, n
 		parts = append(parts, feedback(rv, own))
 	}
 	open := openThreads(comments)
-	if note == "" && pipeline == "" && len(parts) == 0 && open == 0 {
+	if note == "" && forge == "" && pipeline == "" && len(parts) == 0 && open == 0 {
 		return "", false
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Your merge request !%d, %q, was sent back to you.\n", mr.ID, mr.Title)
 	if note != "" {
 		b.WriteString("\n## Note from the user\n\n" + note + "\n")
+	}
+	if forge != "" {
+		b.WriteString("\n## From the pull request\n\n" + forge + "\n")
 	}
 	if pipeline != "" {
 		b.WriteString("\n## The pipeline\n\n" + pipeline + "\n")

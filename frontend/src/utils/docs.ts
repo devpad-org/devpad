@@ -19,6 +19,7 @@ export const DOC_LINKS = {
   pullRequests: '/docs/forges#pull-requests',
   followingPullRequests: '/docs/forges#following-pull-requests',
   updatingPullRequests: '/docs/forges#updating-pull-requests',
+  maintainerFeedback: '/docs/forges#maintainer-feedback',
   contributionProjects: '/docs/forges#contribution-projects',
   contributeFromFork: '/docs/forges#contributing-from-your-fork',
   previews: '/docs/projects#previews',

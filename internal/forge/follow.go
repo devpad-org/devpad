@@ -82,6 +82,9 @@ type PullRequestStatus struct {
 	EndedAt *time.Time
 	Review  ReviewDecision
 	Checks  Checks
+	// Discussion is its reviews and comments; nil where devpad couldn't
+	// read them, as where the token may not.
+	Discussion *Discussion
 }
 
 // ErrPullRequestNotFound is a pull request that doesn't exist or that the
@@ -100,6 +103,10 @@ const RepoPullRequestNotFound ProjectRepoStatus = "pull_request_not_found"
 type Conditional struct {
 	mu      sync.Mutex
 	answers map[string]*conditionalAnswer
+	// memos are answers devpad trusts for a while without asking again,
+	// such as whether a commenter is a member of a GitLab project. Sweep
+	// leaves them.
+	memos map[string]memo
 }
 
 type conditionalAnswer struct {
@@ -241,11 +248,13 @@ type gitHubPull struct {
 }
 
 type gitHubReview struct {
-	User *struct {
-		Login string `json:"login"`
-	} `json:"user"`
-	State             string `json:"state"`
-	AuthorAssociation string `json:"author_association"`
+	ID                int64              `json:"id"`
+	User              *gitHubCommentUser `json:"user"`
+	Body              string             `json:"body"`
+	State             string             `json:"state"`
+	AuthorAssociation string             `json:"author_association"`
+	CommitID          string             `json:"commit_id"`
+	SubmittedAt       time.Time          `json:"submitted_at"`
 }
 
 type gitHubCheckRuns struct {
@@ -303,10 +312,17 @@ func (g *gitHub) PullRequestStatus(ctx context.Context, token, path string, numb
 		st.State, st.EndedAt = PullRequestClosed, pull.ClosedAt
 	}
 
-	review, err := g.reviewDecision(ctx, token, api+"/pulls/"+n+"/reviews", pull.User.Login, cond)
+	reviews, complete, err := g.reviews(ctx, token, api+"/pulls/"+n+"/reviews", cond)
 	switch {
 	case err == nil:
-		st.Review = review
+		st.Review = reviewDecision(reviews, pull.User.Login)
+		discussion, err := g.discussion(ctx, token, path, api, number, pull.User.Login, reviews, complete, cond)
+		switch {
+		case err == nil:
+			st.Discussion = discussion
+		case !secondary(err):
+			return PullRequestStatus{}, err
+		}
 	case !secondary(err):
 		return PullRequestStatus{}, err
 	}
@@ -332,44 +348,52 @@ func maintainer(association string) bool {
 	return false
 }
 
-// reviewDecision reads a pull request's reviews, oldest first, and keeps
-// each maintainer's latest word: an approval, a request for changes, or a
-// dismissal, which takes back the one before. A comment says neither.
-func (g *gitHub) reviewDecision(ctx context.Context, token, path, author string, cond *Conditional) (ReviewDecision, error) {
-	latest := map[string]string{}
-	var order []string
+// reviews reads a pull request's reviews, oldest first, up to
+// maxReviewPages pages of them, and reports whether that was all of them.
+func (g *gitHub) reviews(ctx context.Context, token, path string, cond *Conditional) ([]gitHubReview, bool, error) {
+	var all []gitHubReview
 	for page := 1; page <= maxReviewPages; page++ {
 		reviews, err := getConditional[[]gitHubReview](ctx, g.c, token, fmt.Sprintf("%s?per_page=100&page=%d", path, page), cond)
 		if err != nil {
-			return ReviewNone, err
+			return nil, false, err
 		}
-		for _, rv := range reviews {
-			if rv.User == nil || rv.User.Login == "" || strings.EqualFold(rv.User.Login, author) || !maintainer(rv.AuthorAssociation) {
-				continue
-			}
-			login := strings.ToLower(rv.User.Login)
-			switch rv.State {
-			case "APPROVED", "CHANGES_REQUESTED", "DISMISSED":
-				if _, ok := latest[login]; !ok {
-					order = append(order, login)
-				}
-				latest[login] = rv.State
-			}
-		}
+		all = append(all, reviews...)
 		if len(reviews) < 100 {
-			break
+			return all, true, nil
+		}
+	}
+	return all, false, nil
+}
+
+// reviewDecision keeps each maintainer's latest word of a pull request's
+// reviews, oldest first: an approval, a request for changes, or a
+// dismissal, which takes back the one before. A comment says neither.
+func reviewDecision(reviews []gitHubReview, author string) ReviewDecision {
+	latest := map[string]string{}
+	var order []string
+	for _, rv := range reviews {
+		if rv.User == nil || rv.User.Login == "" || strings.EqualFold(rv.User.Login, author) || !maintainer(rv.AuthorAssociation) {
+			continue
+		}
+		login := strings.ToLower(rv.User.Login)
+		switch rv.State {
+		case "APPROVED", "CHANGES_REQUESTED", "DISMISSED":
+			if _, ok := latest[login]; !ok {
+				order = append(order, login)
+			}
+			latest[login] = rv.State
 		}
 	}
 	decision := ReviewNone
 	for _, login := range order {
 		switch latest[login] {
 		case "CHANGES_REQUESTED":
-			return ReviewChangesRequested, nil
+			return ReviewChangesRequested
 		case "APPROVED":
 			decision = ReviewApproved
 		}
 	}
-	return decision, nil
+	return decision
 }
 
 // checks reads what the checks of a commit came to: its check runs, the
@@ -494,6 +518,7 @@ type gitLabUser struct {
 
 type gitLabMergeRequest struct {
 	IID             int64       `json:"iid"`
+	Author          *gitLabUser `json:"author"`
 	State           string      `json:"state"`
 	Draft           bool        `json:"draft"`
 	WorkInProgress  bool        `json:"work_in_progress"`
@@ -578,6 +603,17 @@ func (g *gitLab) PullRequestStatus(ctx context.Context, token, path string, numb
 	switch {
 	case err == nil:
 		st.Review = review
+	case !secondary(err):
+		return PullRequestStatus{}, err
+	}
+	author := ""
+	if mr.Author != nil {
+		author = mr.Author.Username
+	}
+	discussion, err := g.discussion(ctx, token, path, mrPath, st.HeadSHA, number, author, cond)
+	switch {
+	case err == nil:
+		st.Discussion = discussion
 	case !secondary(err):
 		return PullRequestStatus{}, err
 	}

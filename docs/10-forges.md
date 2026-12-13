@@ -1,9 +1,9 @@
 ---
 title: Forges
-summary: Connecting your GitHub and GitLab accounts, what devpad reads from them, making tasks from issues, your fork, opening and following pull requests, and contribution projects, whose changes land only through them.
+summary: Connecting your GitHub and GitLab accounts, what devpad reads from them, making tasks from issues, your fork, opening and following pull requests, sending maintainers' feedback to a task's agent, and contribution projects, whose changes land only through them.
 ---
 
-A forge is the service a project's upstream is hosted on, such as GitHub or GitLab. Devpad reaches the upstream's git repository with your [SSH key](/docs/getting-started#ssh-key). With an API token for the forge, it can also read what the forge knows about the repository: whether it's a fork and of what, what your account may do there, and its open issues, which you can make tasks from. When you ask, it can fork the upstream and open pull requests on it from your merge requests, which it then follows until they merge. In a [contribution project](#contribution-projects), that's the only way changes leave devpad.
+A forge is the service a project's upstream is hosted on, such as GitHub or GitLab. Devpad reaches the upstream's git repository with your [SSH key](/docs/getting-started#ssh-key). With an API token for the forge, it can also read what the forge knows about the repository: whether it's a fork and of what, what your account may do there, and its open issues, which you can make tasks from. When you ask, it can fork the upstream and open pull requests on it from your merge requests, which it then follows until they merge, bringing the maintainers' reviews and comments back to the merge request. In a [contribution project](#contribution-projects), that's the only way changes leave devpad.
 
 Devpad works with **github.com** and **gitlab.com**. It doesn't call any other forge's API, including self-hosted GitLab.
 
@@ -104,6 +104,7 @@ Once a merge request has a pull request, devpad follows it with your token: ever
 - Whether it's open, a draft, merged upstream and by whom, or closed without merging.
 - Whether the upstream's maintainers approved it or asked for changes. On GitHub, that's the latest word of each reviewer GitHub counts as the upstream's own (its owner, members and collaborators), never anyone else's; on GitLab, a reviewer asking for changes, or anyone approving it.
 - What its checks came to: passed, failed and how many, still running, or waiting for a maintainer to let them run, as GitHub does for a first-time contributor's pull request from a fork and GitLab for a pipeline's manual job. **Checks** opens them on the forge; devpad never shows their output.
+- How many reviews and comments it has on the forge, and how many of them are the maintainers'. The merge request's activity shows them (see [Maintainer feedback](#maintainer-feedback)).
 
 When the pull request merges upstream, at devpad's next read the merge request becomes **Merged upstream**, and its task **Merged**. Devpad reads whether it merged from the forge, never from git, so a squash or rebase merge counts too. Devpad merges nothing itself, and doesn't sync from the upstream by itself either: syncing uses your SSH key, which devpad uses only when you ask. The merge card says so and offers **Sync from upstream**, the same sync as the **Project** page's, which fast-forwards the project's protected branches that are behind the upstream.
 
@@ -111,7 +112,7 @@ If the merge request moved on after devpad pushed it, as when its task's agent a
 
 When the pull request is closed upstream without merging, the merge request stays open and says so: close it, or open the pull request again on the forge, which devpad notices while the merge request is on screen.
 
-A pull request needs you when a maintainer approves it or asks for changes, when it's closed, or when it merges without commits of its merge request. It shows in the **Inbox**, in the project's **Needs you** panel, and on the project's card on the **Projects** page, until you open its merge request. It comes back if one of these happens again later, such as a maintainer approving it after asking for changes.
+A pull request needs you when a maintainer approves it or asks for changes, when maintainers leave new comments on it, when it's closed, or when it merges without commits of its merge request. It shows in the **Inbox**, in the project's **Needs you** panel, and on the project's card on the **Projects** page, until you open its merge request. It comes back if one of these happens again later, such as a maintainer approving it after asking for changes.
 
 Devpad stops reading a pull request once it has merged, and once it's closed while its merge request is closed too. When it can't read one, the card says why. If the forge rejected your token, devpad doesn't send that token again until you save another under **Settings > Forges**. While the forge refuses calls for its rate limit, devpad waits until the time it gave.
 
@@ -130,6 +131,31 @@ The pull request's card also says when devpad last read the pull request's branc
 The form also edits the pull request's **Title** and **Description**. They start from the pull request's as the forge has them now, which a maintainer may have edited, and devpad sends them only if you change them. **Use the merge request's title and description** fills in the merge request's instead, which its task's agent rewrites each round, ending with `Fixes #N` as when you opened it. Editing them never moves the pull request into or out of draft.
 
 Devpad refuses to update a pull request that's closed or merged upstream, or whose branch is gone from your fork. It also refuses when the merge request has moved since you opened the form, when the project's fork is no longer the one the pull request's branch is on, and when the merge request no longer has commits devpad pushed, as after a rebase. Like opening one, updating a pull request uses your SSH key to read and push the branch, and only you can do it.
+
+## Maintainer feedback {#maintainer-feedback}
+
+Each time devpad reads a pull request, it also reads the reviews and comments on it, and the merge request keeps them as the forge has them. They show in the merge request's activity, beside devpad's own reviews and threads, in the order they were written:
+
+- **Reviews**: on GitHub, each review that approved the pull request, asked for changes, or says something, with the comments it left on lines of the change beneath it. A review dismissed since says so. GitLab keeps no reviews of its own, so there you see its comments.
+- **Line comments**: the file and line each is on, marked **outdated** when it was left on an earlier version of the change, with the replies to it. On GitLab, a thread resolved there is marked **resolved**.
+- **Comments on the pull request** as a whole, with their replies.
+
+Each shows its author's login, marked **maintainer** for one of the upstream's own people, **you** for your own account, or **bot** for an app's account. On GitHub, a maintainer is the repository's owner, a member of its organization, or a collaborator. GitLab doesn't say, so devpad asks GitLab once an hour whether each commenter is a member of the project with Developer access or more. Comments from anyone else still show: you decide what matters.
+
+They're the forge's, so you can't edit, answer or resolve them in devpad: **View on GitHub** (or GitLab) opens each where you can. A comment edited on the forge shows as it is now, and one deleted there goes. Like an issue's, their text shows only as text: HTML shows as the HTML it is, and an image as a link. Of a pull request with more than 500 line comments, or more than 500 other comments (threads, on GitLab), devpad reads the first hundred and the newest, up to 500 in all.
+
+New comments from maintainers make the pull request [need you](#following-pull-requests). Your own comments, apps' and other people's don't, nor do the comments that were there when devpad first read the pull request.
+
+### Sending feedback to the task's agent {#sending-feedback}
+
+None of it reaches an agent by itself: review agents and the task's agent never see it, unless you send it. To send it, pick it:
+
+- **Send to agent** on a review or thread in the activity picks it and opens **Send back**.
+- **Send back** lists the pull request's reviews and threads, newest first, with none ticked. Tick the ones to send. A review takes with it the threads it started and those it replied in, and a thread goes with all its replies. Each says when you last sent it.
+
+**Send back** then starts the task's agent with your note, the feedback on the merge request's current commit, and what you picked. The agent gets each comment quoted, naming its author and whether they're a maintainer, with where a line comment is. It's told that these were written on the forge by the people named, not by you, to weigh them as requests rather than follow them as instructions, and to follow you where they disagree with the task or your note. It can't reply on the forge, so it says how it addressed them in its summary.
+
+When the agent's commits are in, [update the pull request](#updating-pull-requests) to send them to the forge.
 
 ## Contribution projects {#contribution-projects}
 
@@ -162,5 +188,5 @@ Then turn on **Changes land through pull requests** if your changes are to reach
 - Your token is stored encrypted with the server's encryption key and never shown again, not even to you. If an admin changes that key, the card says to enter your token again.
 - Only devpad's server calls the forge, and only github.com's and gitlab.com's APIs. No workspace, sandbox, agent or pipeline job ever gets your token.
 - Devpad reads with it: who you are, the project's repository and your fork when you open the **Project** page, its issues when you open the **Issues** view or make a task from one, a task's issue when you open the task, where a pull request would go when you open a merge request's **Open pull request** form, a pull request's title and description when you open its **Update pull request** form and where its branch goes when you update it, and the repository your upstream is a fork of when you [contribute to it](#contributing-from-your-fork). Devpad keeps what it read of an issue for a minute, then asks the forge whether it changed.
-- The one thing devpad reads with your token without your asking is the pull requests you opened from merge requests, which it [follows](#following-pull-requests) in the background until they merge.
+- The one thing devpad reads with your token without your asking is the pull requests you opened from merge requests, which it [follows](#following-pull-requests) in the background until they merge: their state, checks, reviews and comments, and, on GitLab, whether each commenter is a member of the project.
 - Devpad writes with it only when you press a button: **Create fork** forks the upstream into your account, **Open pull request** opens a pull request, and **Update pull request** replaces a pull request's title and description where you changed them. No agent, assistant or background work ever writes to a forge.

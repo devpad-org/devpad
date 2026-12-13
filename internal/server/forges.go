@@ -271,6 +271,68 @@ func pullRequestReading(st *forge.PullRequestStatus, checksURL string) (*mergere
 	default:
 		return nil, fmt.Errorf("unknown checks state %q", st.Checks.State)
 	}
+	if st.Discussion != nil {
+		d, err := pullRequestDiscussion(st.Discussion)
+		if err != nil {
+			return nil, err
+		}
+		out.Discussion = d
+	}
+	return out, nil
+}
+
+// pullRequestDiscussion maps a pull request's reviews and comments as the
+// forge read them to the merge request service's terms, kind by kind and
+// verdict by verdict: one devpad doesn't know is an error, never a guess.
+func pullRequestDiscussion(d *forge.Discussion) (*mergerequest.PullRequestDiscussion, error) {
+	out := &mergerequest.PullRequestDiscussion{Complete: d.Complete, Comments: make([]mergerequest.PullRequestComment, 0, len(d.Comments))}
+	for _, c := range d.Comments {
+		mc := mergerequest.PullRequestComment{
+			ForgeID:        c.ID,
+			ReviewForgeID:  c.ReviewID,
+			ReplyToForgeID: c.ReplyTo,
+			Author:         c.Author,
+			Maintainer:     c.Maintainer,
+			Own:            c.Own,
+			Bot:            c.Bot,
+			Body:           c.Body,
+			BodyCut:        c.BodyCut,
+			Path:           c.Path,
+			Line:           c.Line,
+			OldSide:        c.OldSide,
+			Outdated:       c.Outdated,
+			Resolved:       c.Resolved,
+			CommitSHA:      c.CommitSHA,
+			URL:            c.URL,
+			CreatedAt:      c.CreatedAt,
+			UpdatedAt:      c.UpdatedAt,
+		}
+		switch c.Kind {
+		case forge.CommentReview:
+			mc.Kind = mergerequest.PullRequestCommentReview
+		case forge.CommentLine:
+			mc.Kind = mergerequest.PullRequestCommentLine
+		case forge.CommentConversation:
+			mc.Kind = mergerequest.PullRequestCommentConversation
+		default:
+			return nil, fmt.Errorf("unknown comment kind %q", c.Kind)
+		}
+		switch c.ReviewState {
+		case forge.ReviewStateNone:
+			mc.ReviewState = mergerequest.ReviewStateNone
+		case forge.ReviewStateApproved:
+			mc.ReviewState = mergerequest.ReviewStateApproved
+		case forge.ReviewStateChangesRequested:
+			mc.ReviewState = mergerequest.ReviewStateChangesRequested
+		case forge.ReviewStateCommented:
+			mc.ReviewState = mergerequest.ReviewStateCommented
+		case forge.ReviewStateDismissed:
+			mc.ReviewState = mergerequest.ReviewStateDismissed
+		default:
+			return nil, fmt.Errorf("unknown review state %q", c.ReviewState)
+		}
+		out.Comments = append(out.Comments, mc)
+	}
 	return out, nil
 }
 

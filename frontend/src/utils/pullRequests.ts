@@ -4,6 +4,18 @@ import type { PullRequest, PullRequestChecks } from '@/api/mergeRequests'
 // the upstream's maintainers decided of it, what its checks came to, and
 // what happened to it that needs you.
 
+// The forge a host is, by name, for the hosts devpad works with.
+export function forgeLabel(host: string): string {
+  switch (host) {
+    case 'github.com':
+      return 'GitHub'
+    case 'gitlab.com':
+      return 'GitLab'
+    default:
+      return host
+  }
+}
+
 export function commits(n: number): string {
   return `${n} commit${n === 1 ? '' : 's'}`
 }
@@ -16,6 +28,8 @@ export function pullRequestNeedTitle(pr: PullRequest): string {
       return 'Pull request approved'
     case 'changes_requested':
       return 'Changes requested on a pull request'
+    case 'commented':
+      return 'Maintainers commented on a pull request'
     case 'closed':
       return 'Pull request closed upstream'
     case 'merged':

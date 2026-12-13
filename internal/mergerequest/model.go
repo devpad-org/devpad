@@ -287,6 +287,9 @@ type Detail struct {
 	// PullRequestBranch is how the merge request's branch stands against
 	// its pull request's, nil unless both are open.
 	PullRequestBranch *PullRequestBranch
+	// PullRequestComments are its pull request's reviews and comments, as
+	// devpad last read them from the forge, oldest first.
+	PullRequestComments []*PullRequestComment
 }
 
 // PullRequestBranch is how an open merge request's branch stands against
@@ -390,6 +393,11 @@ type SendBackInput struct {
 	// Message is the user's note to the agent, kept on the merge request as
 	// a comment.
 	Message string
+	// PullRequestComments are the comments of the merge request's pull
+	// request the user picked for the agent, by devpad's ids: a review goes
+	// with the threads its line comments start, and any comment with its
+	// whole thread.
+	PullRequestComments []int64
 }
 
 // MergeInput merges an open merge request.
