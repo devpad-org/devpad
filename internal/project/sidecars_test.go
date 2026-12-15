@@ -3,7 +3,6 @@ package project
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -17,17 +16,9 @@ import (
 // ready, when set, answers AwaitReady and may block.
 type fakeSidecars struct {
 	mu      sync.Mutex
-	adopted []string
 	pulled  []int64
 	awaited []int64
 	ready   func(ctx context.Context, workspaceID int64) error
-}
-
-func (f *fakeSidecars) AdoptWorkspaceServices(_ context.Context, workspaceID, projectID int64) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.adopted = append(f.adopted, fmt.Sprintf("workspace %d project %d", workspaceID, projectID))
-	return nil
 }
 
 func (f *fakeSidecars) PullImages(_ context.Context, projectID int64) error {

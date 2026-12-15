@@ -250,9 +250,6 @@ type fakeRepoAgent struct {
 	// importedLeases lists imports with a lease, as branch@lease, with
 	// ->sha where the import named the commit to publish.
 	importedLeases []string
-	// initialImports records each initial import's default branch and bundle.
-	initialImports []string
-	initialErr     string
 	// commands records commands run in the repo container, such as writing
 	// SSH keys before a push.
 	commands []string
@@ -474,16 +471,6 @@ func (a *fakeRepoAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(agent.PipelinePinResult{Ref: pipelineid.Ref(pin.ID), SHA: strings.Repeat("e", 40)})
 	case "/api/repo/pipeline-bundle":
 		w.Write([]byte("bundle-of-pipeline-" + r.URL.Query().Get("id")))
-	case "/api/repo/import-initial":
-		if a.initialErr != "" {
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]string{"error": a.initialErr})
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		branch := r.URL.Query().Get("defaultBranch")
-		a.initialImports = append(a.initialImports, branch+" <- "+string(body))
-		json.NewEncoder(w).Encode(agent.RepoRefs{DefaultBranch: branch, Branches: []agent.RepoRef{{Name: branch, SHA: "abc"}}})
 	case "/api/repo/import":
 		if a.importErr != "" {
 			status := a.importStatus

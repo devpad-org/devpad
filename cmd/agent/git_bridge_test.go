@@ -981,7 +981,7 @@ func TestIDEGitActionsUseTheBranchsRemote(t *testing.T) {
 		t.Fatalf("pull: %v\n%s", err, out)
 	}
 
-	// A standalone repo keeps using origin.
+	// A repo without the devpad remote keeps using origin.
 	plain := t.TempDir()
 	runGit(t, plain, "init", "-q")
 	withWorkspaceRoot(t, plain)

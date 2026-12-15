@@ -99,7 +99,7 @@ A job is queued, running, passed, failed, timed out, out of memory, error, cance
 
 In the IDE's **Git Graph**, a commit that a protected branch's pipeline tested shows that pipeline's status beside it, once for each branch that tested it, such as `develop` and later `main`. It is the branch's newest pipeline of that commit that is under way or has a result, so one cancelled or replaced never hides the result before it, and it is the result of the jobs the pipeline ran then: a ticked branch's badge on the Project page says whether the branch's current commit has a result with the jobs it has now. Hover over a status to see which pipeline it is and what it found. Pick the commit, and its card in **Source Control** lists the same pipelines; in your project workspace, pressing one opens it on the **Pipelines** surface.
 
-A merge request's pipelines never show on the graph: they test its branch merged onto its target, a commit the graph doesn't have, so their result isn't the branch's commit's own. See them on the merge request. Commits you haven't published have no pipelines, and a workspace without a project shows none.
+A merge request's pipelines never show on the graph: they test its branch merged onto its target, a commit the graph doesn't have, so their result isn't the branch's commit's own. See them on the merge request. Commits you haven't published have no pipelines.
 
 ## Merge requests {#merge-requests}
 

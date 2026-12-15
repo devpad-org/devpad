@@ -326,12 +326,12 @@ func TestReconcilePollsOnlyRunningProjectWorkspaces(t *testing.T) {
 	pw := projectWorkspace(1, 10)
 	sandbox := &workspace.Workspace{ID: 2, UserID: 7, ProjectID: 10, Kind: workspace.KindTask, Branch: "task/1",
 		Status: workspace.StatusRunning, ContainerID: "c2", RepoSeeded: true}
-	standalone := &workspace.Workspace{ID: 3, UserID: 7, Kind: workspace.KindInteractive, Status: workspace.StatusRunning, ContainerID: "c3"}
+	noProject := &workspace.Workspace{ID: 3, UserID: 7, Kind: workspace.KindInteractive, Status: workspace.StatusRunning, ContainerID: "c3"}
 	stopped := projectWorkspace(4, 11)
 	stopped.Status = workspace.StatusStopped
 	unseeded := projectWorkspace(5, 12)
 	unseeded.RepoSeeded = false
-	fw := newFakeWorkspaces(pw, sandbox, standalone, stopped, unseeded)
+	fw := newFakeWorkspaces(pw, sandbox, noProject, stopped, unseeded)
 	b := newTestBridge(fw, &fakeProjects{})
 
 	ctx, cancel := context.WithCancel(context.Background())
