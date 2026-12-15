@@ -2,11 +2,13 @@
 import { computed, ref } from 'vue'
 import { useGitJobClock } from '@/composables/useGitJobClock'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { useProjectBranchStore } from '@/stores/projectBranch'
 import { actionDoingText, elapsedText, headLabel } from '@/utils/gitCopy'
 import GitRemotesModal from './GitRemotesModal.vue'
 
-// The bar along the IDE's foot: the branch, its changes and how it stands
-// against its upstream, as the workspace git store last read them.
+// The bar along the IDE's foot: the branch and its changes, as the workspace
+// git store last read them, and how it stands against its upstream or, in a
+// project's IDE, the project's copy.
 defineProps<{
   workspaceId: number
 }>()
@@ -16,6 +18,7 @@ const emit = defineEmits<{
 }>()
 
 const git = useWorkspaceGitStore()
+const projectBranch = useProjectBranchStore()
 const status = computed(() => git.status)
 const loading = computed(() => git.loading)
 const error = computed(() => git.error)
@@ -47,8 +50,9 @@ const syncLabel = computed(() => {
   if (!status.value?.isRepo) return ''
 
   const parts: string[] = []
-  if (status.value.ahead > 0) parts.push(`↑ ${status.value.ahead}`)
-  if (status.value.behind > 0) parts.push(`↓ ${status.value.behind}`)
+  const { ahead, behind } = projectBranch.counts
+  if (ahead > 0) parts.push(`↑ ${ahead}`)
+  if (behind > 0) parts.push(`↓ ${behind}`)
   if (parts.length > 0) return parts.join('  ')
   return status.value.remotes.length > 0 ? 'Synced' : 'No remote'
 })

@@ -11,6 +11,7 @@ import {
 import { useCommitPipelines } from '@/composables/useCommitPipelines'
 import { useUserPreferences } from '@/composables/useUserPreferences'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { followProjectBranch, useProjectBranchStore } from '@/stores/projectBranch'
 import { headLabel } from '@/utils/gitCopy'
 import { fullTime, timeAgo, unixSecondsToIso } from '@/utils/time'
 import PipelineStatusIcon from '@/components/pipeline/PipelineStatusIcon.vue'
@@ -57,6 +58,11 @@ const git = useWorkspaceGitStore()
 // Asks before reloading files loses unsaved editor changes.
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 const status = computed(() => git.status)
+// Commits to push and to pull: in a project's IDE the project's own count,
+// which the branch's card shows too.
+const projectBranch = useProjectBranchStore()
+const sync = computed(() => projectBranch.counts)
+followProjectBranch(() => props.active)
 const commits = ref<GitCommit[]>([])
 const branches = ref<GitBranch[]>([])
 const selectedHash = ref<string | null>(null)
@@ -171,6 +177,8 @@ async function doAction(action: SyncAction) {
   showPullMenu.value = false
   if (action === 'pull' && !git.whyNot('pull') && !(await confirmDiscard(PULL_WARNING))) return
   await git.run(action, {}, SYNC_WORDS[action], { key: action })
+  // Each of them may change what is left to publish or pull.
+  void projectBranch.load()
 }
 
 const graphLayout = computed(() => buildCommitGraph(commits.value))
@@ -547,7 +555,7 @@ watch(
             <path d="M12 19V5M5 12l7-7 7 7" />
           </svg>
           Push
-          <span v-if="status?.ahead" class="action-badge">{{ status.ahead }}</span>
+          <span v-if="sync.ahead" class="action-badge">{{ sync.ahead }}</span>
         </button>
 
         <div class="pull-split-wrapper">
@@ -564,7 +572,7 @@ watch(
                 <path d="M12 5v14M5 12l7 7 7-7" />
               </svg>
               Pull
-              <span v-if="status?.behind" class="action-badge">{{ status.behind }}</span>
+              <span v-if="sync.behind" class="action-badge">{{ sync.behind }}</span>
             </button>
             <button
               class="graph-action-btn pull-chevron-btn"
