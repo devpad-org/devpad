@@ -129,13 +129,6 @@ func main() {
 	authedMux.HandleFunc("GET /api/repo/upstream/refs", handleRepoUpstreamRefs)
 	authedMux.HandleFunc("PUT /api/repo/upstream", handleRepoSetUpstream)
 	authedMux.HandleFunc("GET /api/repo/branch-status", handleRepoBranchStatus)
-	authedMux.HandleFunc("GET /api/repo/discover", handleRepoDiscover)
-	authedMux.HandleFunc("GET /api/repo/bundle-all", handleRepoBundleAll)
-	authedMux.HandleFunc("POST /api/repo/init-contents", gitWriteRoute("init-contents", handleRepoInitContents))
-	authedMux.HandleFunc("POST /api/repo/init-contents/undo", gitWriteRoute("init-contents-undo", handleRepoUndoInitContents))
-	authedMux.HandleFunc("POST /api/repo/import-initial", handleRepoImportInitial)
-	authedMux.HandleFunc("POST /api/ssh/remove-managed", handleSSHRemoveManaged)
-	authedMux.HandleFunc("POST /api/credentials/strip", handleCredentialsStrip)
 
 	// Git bridge: devpad polls for git-remote-devpad's requests.
 	authedMux.HandleFunc("GET /api/git-bridge/requests", bridge.handlePoll)

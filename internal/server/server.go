@@ -129,7 +129,7 @@ func New(cfg Config) (*Server, error) {
 
 	// Project layer (canonical repos and the sandboxes seeded from them)
 	projectRepo := project.NewRepository(db.Conn())
-	projectService := project.NewService(projectRepo, containerManager, workspaceService, userRepo, cipher, settingsService)
+	projectService := project.NewService(projectRepo, containerManager, workspaceService, userRepo, cipher)
 	projectHandler := project.NewHandler(projectService)
 	projectService.SetSidecarServices(wsServiceService)
 	workspaceService.SetStartHook(projectService)
@@ -264,7 +264,7 @@ func New(cfg Config) (*Server, error) {
 		log.Printf("reconciling interrupted pipelines: %v", err)
 	}
 	if err := projectService.Reconcile(context.Background()); err != nil {
-		log.Printf("finishing interrupted workspace conversions: %v", err)
+		log.Printf("resuming project setup runs and environment builds: %v", err)
 	}
 	if err := taskService.Reconcile(context.Background()); err != nil {
 		log.Printf("reconciling in-progress tasks: %v", err)
@@ -688,8 +688,6 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("POST /api/projects/{id}/services/adopt", h.authMiddleware.RequireAuth(http.HandlerFunc(h.projectServices.HandleAdopt)))
 	mux.Handle("POST /api/projects/{id}/workspace/services", h.authMiddleware.RequireAuth(http.HandlerFunc(h.projectServices.HandleAddToWorkspace)))
 	mux.Handle("GET /api/projects/{id}/git-activity", h.authMiddleware.RequireAuth(http.HandlerFunc(h.gitBridge.HandleActivity)))
-	mux.Handle("GET /api/workspaces/{id}/conversion", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleDiscoverConversion)))
-	mux.Handle("POST /api/workspaces/{id}/convert", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleConvertWorkspace)))
 	mux.Handle("GET /api/projects/{id}/conversion", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleConversionNotice)))
 	mux.Handle("POST /api/projects/{id}/conversion/dismiss", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleDismissConversionNotice)))
 	mux.Handle("GET /api/projects/{id}/tasks", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleList)))

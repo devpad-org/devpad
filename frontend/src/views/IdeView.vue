@@ -56,8 +56,8 @@ const attention = useAttentionStore()
 
 // The shell runs in one of two modes. At /projects/:id it is the project's
 // IDE: project panels always work, and workspace panels wait for the project
-// workspace to exist and run. At /workspace/:id it opens a single workspace,
-// such as a standalone one or an agent's sandbox being debugged.
+// workspace to exist and run. At /workspace/:id it opens one workspace by
+// itself, as an agent's sandbox being looked into.
 const projectId = computed(() => (route.name === 'project' ? Number(route.params.id) : null))
 const isProjectMode = computed(() => projectId.value !== null)
 

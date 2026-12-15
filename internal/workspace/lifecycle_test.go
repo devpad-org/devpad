@@ -156,9 +156,9 @@ func TestRestartRefusedWhileRebuilding(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	s := svc.(*service)
-	s.convertMu.Lock()
+	s.holdMu.Lock()
 	s.rebuilding = map[int64]bool{ws.ID: true}
-	s.convertMu.Unlock()
+	s.holdMu.Unlock()
 
 	if _, err := svc.Restart(ctx, 1, ws.ID); !errors.Is(err, ErrRebuilding) {
 		t.Fatalf("restart during rebuild: got %v, want ErrRebuilding", err)

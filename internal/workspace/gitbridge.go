@@ -16,8 +16,7 @@ type GitBridgeAgent interface {
 }
 
 // GitBridgeAgent returns devpad's current record of a running project
-// workspace and its agent, for the git bridge to poll. Sandboxes and
-// standalone workspaces are refused.
+// workspace and its agent, for the git bridge to poll. Sandboxes are refused.
 func (s *service) GitBridgeAgent(ctx context.Context, userID, workspaceID int64) (*Workspace, GitBridgeAgent, error) {
 	ws, c, err := s.projectWorkspaceAgent(ctx, userID, workspaceID)
 	if err != nil {

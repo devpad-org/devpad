@@ -37,7 +37,7 @@ func TestOverviews(t *testing.T) {
 	taskWS := execSQL(t, e, `INSERT INTO workspaces (user_id, name, status, project_id, kind, branch) VALUES (?, 't', 'running', ?, 'task', 'task/1')`, e.userID, busy)
 	reviewWS := execSQL(t, e, `INSERT INTO workspaces (user_id, name, status, project_id, kind, branch) VALUES (?, 'r', 'running', ?, 'review', 'review/1')`, e.userID, busy)
 	stoppedWS := execSQL(t, e, `INSERT INTO workspaces (user_id, name, status, project_id, kind, branch) VALUES (?, 's', 'stopped', ?, 'task', 'task/2')`, e.userID, busy)
-	execSQL(t, e, `INSERT INTO workspaces (user_id, name, status) VALUES (?, 'standalone', 'running')`, e.userID)
+	execSQL(t, e, `INSERT INTO workspaces (user_id, name, status) VALUES (?, 'no project', 'running')`, e.userID)
 
 	working := execSQL(t, e, `INSERT INTO tasks (project_id, user_id, title, status, workspace_id, updated_at) VALUES (?, ?, 'working', 'in_progress', ?, ?)`, busy, e.userID, taskWS, recent)
 	execSQL(t, e, `INSERT INTO tasks (project_id, user_id, title, status) VALUES (?, ?, 'waiting', 'queued')`, busy, e.userID)
@@ -129,7 +129,7 @@ func TestOverviews(t *testing.T) {
 		linkByWS[l.WorkspaceID] = l
 	}
 	if len(links) != 4 {
-		t.Fatalf("expected 4 project workspace links (standalone excluded), got %d", len(links))
+		t.Fatalf("expected 4 project workspace links (the workspace without a project excluded), got %d", len(links))
 	}
 	if l := linkByWS[mine]; l == nil || l.Kind != "interactive" || l.Status != "running" {
 		t.Fatalf("project workspace link = %+v", l)

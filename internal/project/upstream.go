@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/devpad-org/devpad/internal/agent"
 	"github.com/devpad-org/devpad/internal/forge"
@@ -456,4 +458,37 @@ func upstreamErrorText(err error) string {
 		return err.Error()
 	}
 	return "devpad could not fetch from the upstream"
+}
+
+// upstreamURL trims and checks an upstream URL, as creating a project or
+// changing the upstream gives; empty means none.
+func upstreamURL(raw string) (string, error) {
+	upstream := strings.TrimSpace(raw)
+	if strings.HasPrefix(upstream, "-") {
+		return "", invalid("upstreamUrl must not start with '-'")
+	}
+	if strings.ContainsFunc(upstream, unicode.IsControl) {
+		return "", invalid("upstreamUrl must not contain control characters")
+	}
+	if hasURLCredentials(upstream) {
+		return "", invalid("upstreamUrl must not contain credentials; the project pushes with your SSH key")
+	}
+	return upstream, nil
+}
+
+// hasURLCredentials reports whether an upstream URL embeds a password or
+// token. A bare SSH user, as in ssh://git@host/repo, is not one. The URL is
+// split by hand, so one Go cannot parse still counts.
+func hasURLCredentials(raw string) bool {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return false
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return false
+	}
+	_, _, hasPassword := strings.Cut(authority[:at], ":")
+	return hasPassword || strings.HasPrefix(strings.ToLower(scheme), "http")
 }

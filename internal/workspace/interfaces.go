@@ -170,20 +170,6 @@ type GitBridgeService interface {
 	GitBridgeAgent(ctx context.Context, userID, workspaceID int64) (*Workspace, GitBridgeAgent, error)
 }
 
-// ConversionService turns a standalone workspace into a project's
-// workspace. The project service drives it: it reads the workspace's repos,
-// moves their branches into a new canonical repo, then attaches the
-// workspace to the project.
-type ConversionService interface {
-	DiscoverRepos(ctx context.Context, userID, workspaceID int64) (*agent.RepoDiscovery, error)
-	BeginConversion(ctx context.Context, userID, workspaceID int64) (release func(), err error)
-	InitRepoFromContents(ctx context.Context, userID, workspaceID int64, branch string, includeSensitive bool) (*agent.RepoContentsInit, error)
-	UndoInitRepoFromContents(ctx context.Context, userID, workspaceID int64, sha string) error
-	BundleAllBranches(ctx context.Context, userID, workspaceID int64, dir string) (io.ReadCloser, error)
-	AttachToProject(ctx context.Context, userID, workspaceID, projectID int64, strip []string) (*AttachResult, error)
-	RestartConverted(ctx context.Context, userID, workspaceID int64) error
-}
-
 // ServiceEnvSyncer sends a running workspace's agent the variables of the
 // services it has, for the processes it starts from then on.
 type ServiceEnvSyncer interface {
@@ -237,7 +223,6 @@ type Service interface {
 	SandboxService
 	ProjectWorkspaceService
 	GitBridgeService
-	ConversionService
 	ServiceEnvSyncer
 	GitIdentitySyncer
 	ProjectServiceProvisioner

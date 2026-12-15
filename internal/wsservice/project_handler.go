@@ -125,7 +125,7 @@ func (h *ProjectHandler) HandleAddToWorkspace(w http.ResponseWriter, r *http.Req
 		case errors.Is(err, ErrLicenseOutdated), errors.Is(err, ErrUnsupportedArch):
 			// Both say what to do about it.
 			writeError(w, http.StatusConflict, err.Error())
-		case errors.Is(err, workspace.ErrLifecycleBusy), errors.Is(err, workspace.ErrRebuilding), errors.Is(err, workspace.ErrConverting):
+		case errors.Is(err, workspace.ErrLifecycleBusy), errors.Is(err, workspace.ErrRebuilding):
 			writeError(w, http.StatusConflict, "the workspace is busy; try again once it is running or stopped")
 		default:
 			log.Printf("project %d: adding its services to workspace %d: %v", projectID, ws.ID, err)

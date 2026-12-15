@@ -24,7 +24,7 @@ import (
 const owner, stranger = int64(1), int64(2)
 
 // Workspaces: 10 is project 1's workspace, 11 a task sandbox in project 1,
-// 12 a standalone workspace, 20 project 2's workspace, and 13 the workspace
+// 12 a workspace without a project, 20 project 2's workspace, and 13 the workspace
 // of project 3, which cannot be read.
 type fakeWorkspaces struct {
 	byID map[int64]*workspace.Workspace
@@ -380,10 +380,10 @@ func TestToolsAreOfferedOnlyInAProjectWorkspace(t *testing.T) {
 		t.Fatalf("expected the project tools in the project workspace, got %d", len(got))
 	}
 	for name, c := range map[string]struct{ user, ws int64 }{
-		"a task sandbox":           {owner, 11},
-		"a standalone workspace":   {owner, 12},
-		"another user's workspace": {stranger, 10},
-		"a workspace that is gone": {owner, 99},
+		"a task sandbox":                {owner, 11},
+		"a workspace without a project": {owner, 12},
+		"another user's workspace":      {stranger, 10},
+		"a workspace that is gone":      {owner, 99},
 	} {
 		if got := e.contribution(c.user, c.ws).Tools; got != nil {
 			t.Errorf("%s: expected no tools, got %d", name, len(got))
@@ -870,18 +870,18 @@ func TestAssistantMergeRequestsAreRefused(t *testing.T) {
 		ws         int64
 		args, want string
 	}{
-		"no title":                    {10, `{"source_branch":"develop","target_branch":"main","title":" "}`, "title is required"},
-		"no target":                   {10, `{"source_branch":"develop","title":"x"}`, "`main`, `develop`"},
-		"an unprotected target":       {10, `{"source_branch":"develop","target_branch":"feature/cart","title":"x"}`, "protected branches"},
-		"no source":                   {10, `{"target_branch":"main","title":"x"}`, "source_branch is required"},
-		"a source that could mislead": {10, "{\"source_branch\":\"x\\u202eniam\",\"target_branch\":\"main\",\"title\":\"x\"}", "not a valid branch name"},
-		"the target as the source":    {10, `{"source_branch":"main","target_branch":"main","title":"x"}`, "other than"},
-		"a sandbox's branch":          {10, `{"source_branch":"task/1","target_branch":"main","title":"x"}`, "sandbox"},
-		"an unfinished task's branch": {10, `{"source_branch":"task/4","target_branch":"main","title":"x"}`, "task #4"},
-		"an unpublished branch":       {10, `{"source_branch":"nope","target_branch":"main","title":"x"}`, "git push devpad nope"},
-		"a branch already proposed":   {10, `{"source_branch":"feature/cart","target_branch":"develop","title":"x"}`, "already has an open merge request"},
-		"a task sandbox":              {11, `{"source_branch":"develop","target_branch":"main","title":"x"}`, "project's own workspace"},
-		"a standalone workspace":      {12, `{"source_branch":"develop","target_branch":"main","title":"x"}`, "project's own workspace"},
+		"no title":                      {10, `{"source_branch":"develop","target_branch":"main","title":" "}`, "title is required"},
+		"no target":                     {10, `{"source_branch":"develop","title":"x"}`, "`main`, `develop`"},
+		"an unprotected target":         {10, `{"source_branch":"develop","target_branch":"feature/cart","title":"x"}`, "protected branches"},
+		"no source":                     {10, `{"target_branch":"main","title":"x"}`, "source_branch is required"},
+		"a source that could mislead":   {10, "{\"source_branch\":\"x\\u202eniam\",\"target_branch\":\"main\",\"title\":\"x\"}", "not a valid branch name"},
+		"the target as the source":      {10, `{"source_branch":"main","target_branch":"main","title":"x"}`, "other than"},
+		"a sandbox's branch":            {10, `{"source_branch":"task/1","target_branch":"main","title":"x"}`, "sandbox"},
+		"an unfinished task's branch":   {10, `{"source_branch":"task/4","target_branch":"main","title":"x"}`, "task #4"},
+		"an unpublished branch":         {10, `{"source_branch":"nope","target_branch":"main","title":"x"}`, "git push devpad nope"},
+		"a branch already proposed":     {10, `{"source_branch":"feature/cart","target_branch":"develop","title":"x"}`, "already has an open merge request"},
+		"a task sandbox":                {11, `{"source_branch":"develop","target_branch":"main","title":"x"}`, "project's own workspace"},
+		"a workspace without a project": {12, `{"source_branch":"develop","target_branch":"main","title":"x"}`, "project's own workspace"},
 	} {
 		res, handled := e.approved(t, owner, c.ws, createMRTool, c.args)
 		if !handled || !res.IsError || !strings.Contains(res.Content, c.want) {

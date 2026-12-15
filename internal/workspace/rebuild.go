@@ -110,12 +110,12 @@ func (s *service) RebuildProjectContainer(ctx context.Context, userID, workspace
 }
 
 // beginRebuild marks a workspace's container as being replaced, refusing
-// while it is being converted, started, stopped or deleted. The caller must
+// while it is being started, stopped or deleted. The caller must
 // call done.
 func (s *service) beginRebuild(workspaceID int64) (done func(), err error) {
-	s.convertMu.Lock()
-	defer s.convertMu.Unlock()
-	if s.converting[workspaceID] || s.busy[workspaceID] > 0 || s.rebuilding[workspaceID] {
+	s.holdMu.Lock()
+	defer s.holdMu.Unlock()
+	if s.busy[workspaceID] > 0 || s.rebuilding[workspaceID] {
 		return nil, ErrLifecycleBusy
 	}
 	if s.rebuilding == nil {
@@ -123,8 +123,8 @@ func (s *service) beginRebuild(workspaceID int64) (done func(), err error) {
 	}
 	s.rebuilding[workspaceID] = true
 	return func() {
-		s.convertMu.Lock()
-		defer s.convertMu.Unlock()
+		s.holdMu.Lock()
+		defer s.holdMu.Unlock()
 		delete(s.rebuilding, workspaceID)
 	}, nil
 }

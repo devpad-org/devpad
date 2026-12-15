@@ -130,9 +130,8 @@ func TestMigrateAddsWaitingUserStatusToExistingAgentRuns(t *testing.T) {
 		t.Fatalf("insert agent run event: %v", err)
 	}
 
-	if err := db.Migrate(); err != nil {
-		t.Fatalf("migrate db: %v", err)
-	}
+	// The workspace is from before projects, so 091 would refuse it.
+	migrateUntil(t, db, "091")
 
 	if _, err := db.Conn().Exec(`UPDATE ai_agent_runs SET status = 'waiting_user' WHERE id = 1`); err != nil {
 		t.Fatalf("update waiting_user status: %v", err)

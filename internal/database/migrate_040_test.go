@@ -39,6 +39,40 @@ func migrateBefore(t *testing.T, db *DB, version string) {
 	}
 }
 
+// migrateUntil applies the pending migrations that sort before version, as
+// Migrate would. A test whose database holds a workspace without a project,
+// as one could before 091, stops there: that migration refuses it.
+func migrateUntil(t *testing.T, db *DB, version string) {
+	t.Helper()
+	entries, err := migrationFS.ReadDir("migrations")
+	if err != nil {
+		t.Fatalf("reading migrations: %v", err)
+	}
+	var names []string
+	for _, e := range entries {
+		if name := e.Name(); strings.HasSuffix(name, ".sql") && name < version {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		applied := 0
+		if err := db.conn.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, strings.TrimSuffix(name, ".sql")).Scan(&applied); err != nil {
+			t.Fatalf("checking %s: %v", name, err)
+		}
+		if applied > 0 {
+			continue
+		}
+		content, err := migrationFS.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatalf("reading %s: %v", name, err)
+		}
+		if err := db.apply(strings.TrimSuffix(name, ".sql"), string(content)); err != nil {
+			t.Fatalf("applying %s: %v", name, err)
+		}
+	}
+}
+
 func TestMigration040KeepsCommentReplies(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "devpad.db"))
 	if err != nil {

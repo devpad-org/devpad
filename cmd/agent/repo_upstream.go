@@ -300,3 +300,20 @@ func branchSHA(ctx context.Context, ref string) string {
 	}
 	return strings.TrimSpace(out)
 }
+
+// deleteRefsUnder deletes every ref under prefix.
+func deleteRefsUnder(ctx context.Context, prefix string) error {
+	out, err := gitStdout(ctx, "for-each-ref", "--format=delete %(refname)", prefix)
+	if err != nil {
+		return fmt.Errorf("listing refs under %s: %w", prefix, err)
+	}
+	if strings.TrimSpace(out) == "" {
+		return nil
+	}
+	cmd := gitCommand(ctx, "update-ref", "--stdin")
+	cmd.Stdin = strings.NewReader(out)
+	if combined, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("deleting refs under %s: %w: %s", prefix, err, strings.TrimSpace(string(combined)))
+	}
+	return nil
+}
