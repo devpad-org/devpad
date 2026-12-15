@@ -3,6 +3,7 @@ import { computed, inject, onMounted, ref, toRef, watch } from 'vue'
 import {
   gitApi,
   gitSshHostKeyFromError,
+  type GitActionOptions,
   type GitBranch,
   type GitCommit,
   type GitCommitFile,
@@ -11,7 +12,7 @@ import {
 import { useCommitPipelines } from '@/composables/useCommitPipelines'
 import { useUserPreferences } from '@/composables/useUserPreferences'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
-import { followProjectBranch, useProjectBranchStore } from '@/stores/projectBranch'
+import { DEVPAD_REMOTE, followProjectBranch, useProjectBranchStore } from '@/stores/projectBranch'
 import { headLabel } from '@/utils/gitCopy'
 import { fullTime, timeAgo, unixSecondsToIso } from '@/utils/time'
 import PipelineStatusIcon from '@/components/pipeline/PipelineStatusIcon.vue'
@@ -59,7 +60,7 @@ const git = useWorkspaceGitStore()
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 const status = computed(() => git.status)
 // Commits to push and to pull: in a project's IDE the project's own count,
-// which the branch's card shows too.
+// which the branch's card shows too, and none while it isn't known.
 const projectBranch = useProjectBranchStore()
 const sync = computed(() => projectBranch.counts)
 followProjectBranch(() => props.active)
@@ -172,11 +173,25 @@ function syncBlocked(action: SyncAction): string {
 
 const PULL_WARNING = 'Pulling reloads your open files from disk, so their unsaved changes will be lost.'
 
-// A pull the repo's state blocks is refused before anything is asked.
+// A pull takes what the Pull badge counts. In a project's IDE that is the
+// project's copy of a branch it has, named, whatever the branch tracks: one
+// made here and published from its card may track nothing yet, and one
+// checked out from origin tracks origin. For a branch the project hasn't,
+// or until that is known, git pulls as the branch is set up to.
+function syncOptions(action: SyncAction): GitActionOptions {
+  const compared = projectBranch.status
+  if (action !== 'pull' || !compared?.published || compared.branch !== projectBranch.branch) return {}
+  return { remote: DEVPAD_REMOTE, branch: compared.branch, onBranch: compared.branch }
+}
+
+// A pull the repo's state blocks is refused before anything is asked. What
+// it pulls is decided as the user asks, and the agent refuses it once
+// another branch is checked out.
 async function doAction(action: SyncAction) {
   showPullMenu.value = false
+  const options = syncOptions(action)
   if (action === 'pull' && !git.whyNot('pull') && !(await confirmDiscard(PULL_WARNING))) return
-  await git.run(action, {}, SYNC_WORDS[action], { key: action })
+  await git.run(action, options, SYNC_WORDS[action], { key: action })
   // Each of them may change what is left to publish or pull.
   void projectBranch.load()
 }
@@ -555,7 +570,7 @@ watch(
             <path d="M12 19V5M5 12l7-7 7 7" />
           </svg>
           Push
-          <span v-if="sync.ahead" class="action-badge">{{ sync.ahead }}</span>
+          <span v-if="sync?.ahead" class="action-badge">{{ sync.ahead }}</span>
         </button>
 
         <div class="pull-split-wrapper">
@@ -572,7 +587,7 @@ watch(
                 <path d="M12 5v14M5 12l7 7 7-7" />
               </svg>
               Pull
-              <span v-if="sync.behind" class="action-badge">{{ sync.behind }}</span>
+              <span v-if="sync?.behind" class="action-badge">{{ sync.behind }}</span>
             </button>
             <button
               class="graph-action-btn pull-chevron-btn"

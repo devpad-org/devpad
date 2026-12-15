@@ -49,8 +49,12 @@ const changeLabel = computed(() => {
 const syncLabel = computed(() => {
   if (!status.value?.isRepo) return ''
 
+  const counts = projectBranch.counts
+  // In a project's IDE, until the project's count is in, or when it
+  // couldn't be had: git's own would be wrong there.
+  if (!counts) return projectBranch.error ? 'Not compared' : 'Comparing…'
   const parts: string[] = []
-  const { ahead, behind } = projectBranch.counts
+  const { ahead, behind } = counts
   if (ahead > 0) parts.push(`↑ ${ahead}`)
   if (behind > 0) parts.push(`↓ ${behind}`)
   if (parts.length > 0) return parts.join('  ')
@@ -111,7 +115,7 @@ function openGitPanel() {
       v-if="status?.isRepo"
       type="button"
       class="git-status-item"
-      title="Open source control sync status"
+      :title="projectBranch.error || 'Open source control sync status'"
       @click="openGitPanel"
     >
       <span class="git-status-label">{{ syncLabel }}</span>

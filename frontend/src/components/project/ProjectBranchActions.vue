@@ -8,14 +8,13 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 import DocLink from '@/components/DocLink.vue'
 import SelectMenu from '@/components/SelectMenu.vue'
 import { useActiveProjectStore } from '@/stores/activeProject'
-import { followProjectBranch, useProjectBranchStore } from '@/stores/projectBranch'
+import { DEVPAD_REMOTE, followProjectBranch, useProjectBranchStore } from '@/stores/projectBranch'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import { GIT_REASON_TEXT, mergeStoppedText } from '@/utils/gitCopy'
 import { gitRefusedNotice, type GitWords } from '@/utils/gitResult'
 import { branchActionError } from './branchErrors'
 import { confirmDiscardKey } from '@/components/ide/ideShell'
 
-const DEVPAD_REMOTE = 'devpad'
 const UNCOMPARED = "Couldn't compare with the project, so devpad can't tell whether the branch is published."
 
 // How the project workspace's branch stands against the project's copy, and

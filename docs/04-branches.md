@@ -35,6 +35,8 @@ Devpad refuses to publish:
 
 When a branch with an open merge request is published, the merge request moves to the new commit. Source Control's card also says when the project has commits you don't (**Pull**), and under it **Update from &lt;base&gt;** brings in the latest of the branch you're merging into: see [Updating a branch](#updating-a-branch).
 
+The **Git Graph**'s **Push** and **Pull** and the status bar count the same commits as the card, against the project's copy, not against what git last fetched: the status bar says **Comparing…** until devpad has compared your branch with the project, and **Not compared** when it couldn't. The graph's **Pull** brings in the project's copy of a branch the project has, whatever your branch tracks.
+
 `git push origin` is refused: `origin` is a read-only view of the upstream. `git push devpad :<branch>` is refused too: branches are deleted in the Branches dialog.
 
 ## Updating a branch {#updating-a-branch}

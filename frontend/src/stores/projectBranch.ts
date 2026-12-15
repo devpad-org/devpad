@@ -7,6 +7,15 @@ import { useWorkspaceGitStore } from './workspaceGit'
 
 const REFRESH_INTERVAL_MS = 10000
 
+// The remote a project workspace's repo has the project's branches as.
+export const DEVPAD_REMOTE = 'devpad'
+
+// Commits to publish, and to pull.
+export interface BranchCounts {
+  ahead: number
+  behind: number
+}
+
 // How the branch checked out in the project's workspace stands against the
 // project's copy of it: the one comparison every count of commits to publish
 // or pull in the project's IDE is read from, so the branch's card, the Git
@@ -14,9 +23,11 @@ const REFRESH_INTERVAL_MS = 10000
 // is against the branch's upstream as last fetched, which lags the project
 // and says nothing of a branch the project doesn't have yet.
 //
-// It compares again when the branch changes and whenever the workspace git
-// store says HEAD may have moved, and every few seconds while something that
-// shows it is on screen (followProjectBranch).
+// It compares again when the branch changes, whenever the workspace git store
+// says HEAD may have moved or git status reads a new HEAD or count (as after
+// a commit, push or fetch in a terminal), and every few seconds while
+// something that shows it is on screen (followProjectBranch), which is the
+// only way it hears of the project's copy moving by itself.
 export const useProjectBranchStore = defineStore('projectBranch', () => {
   const project = useActiveProjectStore()
   const git = useWorkspaceGitStore()
@@ -39,14 +50,26 @@ export const useProjectBranchStore = defineStore('projectBranch', () => {
   // What the comparison is of, which a change of ends.
   const subject = computed(() => `${project.projectId ?? ''}\n${git.workspaceId}\n${branch.value}`)
 
-  // Commits to publish and to pull. The project's count where there is one,
-  // else git's own: outside a project's IDE, and until the first comparison
-  // of a branch is in.
-  const counts = computed(() => {
-    const compared = status.value
-    if (compared && compared.branch === branch.value) return { ahead: compared.ahead, behind: compared.behind }
+  // Commits to publish and to pull. On a branch in a project's IDE, only
+  // ever the project's count, and null until a comparison of the branch is
+  // in or when the last one failed (error says why): git's would be wrong
+  // there. Elsewhere, and with HEAD detached, git's own.
+  const counts = computed<BranchCounts | null>(() => {
+    if (branch.value !== '') {
+      const compared = status.value
+      return compared && compared.branch === branch.value ? { ahead: compared.ahead, behind: compared.behind } : null
+    }
     const own = git.status
     return own?.isRepo ? { ahead: own.ahead, behind: own.behind } : { ahead: 0, behind: 0 }
+  })
+  // What git status says of the branch. It changes without any action of
+  // the IDE's, which is all headRevision follows: a commit or push from a
+  // terminal or the assistant, say. A comparison that brings in the
+  // project's copy moves git's count too, so it is followed by one more
+  // comparison, which has nothing to bring in.
+  const gitSays = computed(() => {
+    const own = git.status
+    return own?.isRepo ? `${own.head ?? ''}\n${own.ahead}\n${own.behind}` : ''
   })
 
   // Compares the branch with the project. Only the latest comparison is
@@ -76,12 +99,15 @@ export const useProjectBranchStore = defineStore('projectBranch', () => {
     }
   }
 
-  watch(subject, () => {
-    status.value = null
-    error.value = ''
+  // One watcher, so a change of branch, which changes what git says too,
+  // compares once.
+  watch([subject, gitSays, () => git.headRevision], ([now], before) => {
+    if (now !== before?.[0]) {
+      status.value = null
+      error.value = ''
+    }
     void load()
   }, { immediate: true })
-  watch(() => git.headRevision, () => void load())
 
   // Keeps the comparison fresh until the function it returns is called.
   function follow(): () => void {
@@ -103,7 +129,8 @@ export const useProjectBranchStore = defineStore('projectBranch', () => {
   }
 
   // Holds off the timer's comparisons, as while an action on the branch
-  // runs, until the function it returns is called. One asked for still runs.
+  // runs, until the function it returns is called. One asked for, or that a
+  // change git status reads calls for, still runs.
   function pause(): () => void {
     paused++
     let held = true
