@@ -45,6 +45,8 @@ Devpad is a single binary that needs Docker. Configure it with flags or environm
 | `--preview-domain` | `DEVPAD_PREVIEW_DOMAIN` | Domain for workspace [previews](/docs/projects#previews). |
 | | `DEVPAD_CONTAINER_ID` | Devpad's own container, when it runs in one and can't detect it. |
 
+Before you upgrade from a version that still had workspaces without a project (listed on the dashboard as **Workspaces to convert**), have each owner convert theirs into a project or delete it there. This version has no such workspaces, and refuses to start on a database that holds one, or a conversion that never finished, naming them in its log: start the version before it again, deal with them, then upgrade.
+
 ## The encryption key {#encryption-key}
 
 Make the key once with `openssl rand -hex 32` and keep it safe. Data encrypted with it can't be read with any other key: if it's lost or changed, every user has to generate a new SSH key and enter their AI provider keys and forge tokens again.

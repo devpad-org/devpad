@@ -144,8 +144,8 @@ export const useActiveProjectStore = defineStore('activeProject', () => {
         await refreshLatestPipelines()
       }
       if (project.value?.status === 'ready') await refreshGitActivity(id, gen)
-      // Load the notice once, then follow it while devpad finishes it.
-      if (!conversionLoaded || (conversion.value && !conversion.value.finished)) {
+      // The notice only ever goes away, when the user dismisses it.
+      if (!conversionLoaded) {
         const res = await projectApi.conversionNotice(id)
         if (gen !== generation) return
         conversion.value = res.conversion

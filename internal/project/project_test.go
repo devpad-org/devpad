@@ -25,6 +25,7 @@ import (
 	"github.com/devpad-org/devpad/internal/auth"
 	"github.com/devpad-org/devpad/internal/container"
 	appdb "github.com/devpad-org/devpad/internal/database"
+	"github.com/devpad-org/devpad/internal/encrypt"
 	"github.com/devpad-org/devpad/internal/pipelineid"
 	"github.com/devpad-org/devpad/internal/workspace"
 	"github.com/mattn/go-sqlite3"
@@ -542,26 +543,11 @@ type fakeWorkspaces struct {
 	// fetch of the branch moves its devpad/ copy to fetchedSHA.
 	branchStatus map[string]agent.RepoBranchStatus
 	fetchedSHA   map[string]string
-
-	// Conversion of standalone workspaces.
-	converting  map[int64]bool
-	convertErr  map[string]error // by step: init, bundle, attach
-	discovery   *agent.RepoDiscovery
-	initCalls   []string
-	bundledAll  []string
-	undone      []string
-	onBundleAll func()
-	stripped    [][]string
-	restarted   []int64
-	restartErr  error
-	// steps records the conversion steps in order.
-	steps []string
 }
 
 func newFakeWorkspaces() *fakeWorkspaces {
 	return &fakeWorkspaces{
 		nextID: 100, byID: map[int64]*workspace.Workspace{}, seeds: map[int64]string{}, commands: map[int64]string{},
-		converting: map[int64]bool{}, convertErr: map[string]error{},
 	}
 }
 
@@ -828,34 +814,8 @@ type testEnv struct {
 	containers *fakeContainers
 	repoAgent  *fakeRepoAgent
 	workspaces *fakeWorkspaces
-	keys       *fakeKeys
 	userID     int64
 	otherID    int64
-}
-
-// fakeKeys stands in for the settings service that rotates SSH keys.
-type fakeKeys struct {
-	mu      sync.Mutex
-	rotated []int64
-	err     error
-	// onRotate runs before rotating, to observe the conversion's state.
-	onRotate func()
-}
-
-func (k *fakeKeys) GenerateSSHKey(_ context.Context, userID int64) (string, error) {
-	k.mu.Lock()
-	hook := k.onRotate
-	k.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.err != nil {
-		return "", k.err
-	}
-	k.rotated = append(k.rotated, userID)
-	return "ssh-ed25519 NEWKEY devpad-owner", nil
 }
 
 func setupTest(t *testing.T) *testEnv {
@@ -877,9 +837,8 @@ func setupTest(t *testing.T) *testEnv {
 
 	containers := newFakeContainers(host)
 	workspaces := newFakeWorkspaces()
-	keys := &fakeKeys{}
 	workspaces.db = db.Conn()
-	svc := NewService(NewRepository(db.Conn()), containers, workspaces, auth.NewUserRepository(db.Conn()), nil, keys).(*service)
+	svc := NewService(NewRepository(db.Conn()), containers, workspaces, auth.NewUserRepository(db.Conn()), nil).(*service)
 	svc.agentPort = port
 	svc.setupPoll = time.Millisecond
 	// Setup runs are followed in the background; let them finish before
@@ -887,7 +846,7 @@ func setupTest(t *testing.T) *testEnv {
 	t.Cleanup(svc.background.Wait)
 
 	return &testEnv{
-		svc: svc, db: db, containers: containers, repoAgent: ra, workspaces: workspaces, keys: keys,
+		svc: svc, db: db, containers: containers, repoAgent: ra, workspaces: workspaces,
 		userID: insertUser(t, db, "owner"), otherID: insertUser(t, db, "other"),
 	}
 }
@@ -943,13 +902,6 @@ func (r *tokenCapturingRepo) PutSetup(ctx context.Context, st *Setup) error {
 func ensureWorkspaceRow(ctx context.Context, db *sql.DB, id, userID int64) error {
 	_, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO workspaces (id, user_id, name) VALUES (?, ?, 'test')`, id, userID)
 	return err
-}
-
-func (r *tokenCapturingRepo) CreateConverting(ctx context.Context, p *Project, c *Conversion) error {
-	r.agent.mu.Lock()
-	r.agent.token = p.RepoAgentToken
-	r.agent.mu.Unlock()
-	return r.Repository.CreateConverting(ctx, p, c)
 }
 
 func TestCreateProvisionsIsolatedRepoContainer(t *testing.T) {
@@ -2064,124 +2016,6 @@ func TestWriteAgentErrorSaysWhereGitFailedPartWay(t *testing.T) {
 	}
 }
 
-func (f *fakeWorkspaces) standalone(userID, id int64) (*workspace.Workspace, error) {
-	ws, ok := f.byID[id]
-	switch {
-	case !ok:
-		return nil, workspace.ErrNotFound
-	case ws.UserID != userID:
-		return nil, workspace.ErrForbidden
-	case !ws.ReceivesUserCredentials():
-		return nil, workspace.ErrNotStandalone
-	case ws.Status != workspace.StatusRunning:
-		return nil, workspace.ErrNotRunning
-	}
-	return ws, nil
-}
-
-func (f *fakeWorkspaces) DiscoverRepos(_ context.Context, userID, id int64) (*agent.RepoDiscovery, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, err := f.standalone(userID, id); err != nil {
-		return nil, err
-	}
-	if f.discovery == nil {
-		return &agent.RepoDiscovery{Repos: []agent.DiscoveredRepo{{Path: ".", Branch: "main"}}}, nil
-	}
-	return f.discovery, nil
-}
-
-func (f *fakeWorkspaces) BeginConversion(_ context.Context, userID, id int64) (func(), error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, err := f.standalone(userID, id); err != nil {
-		return nil, err
-	}
-	if f.converting[id] {
-		return nil, workspace.ErrConverting
-	}
-	f.converting[id] = true
-	return func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		delete(f.converting, id)
-	}, nil
-}
-
-func (f *fakeWorkspaces) InitRepoFromContents(_ context.Context, userID, id int64, branch string, includeSensitive bool) (*agent.RepoContentsInit, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.convertErr["init"]; err != nil {
-		return nil, err
-	}
-	f.initCalls = append(f.initCalls, fmt.Sprintf("%s sensitive=%v", branch, includeSensitive))
-	return &agent.RepoContentsInit{Branch: branch, SHA: "init-sha", Files: 3}, nil
-}
-
-func (f *fakeWorkspaces) UndoInitRepoFromContents(_ context.Context, userID, id int64, sha string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.convertErr["undo"]; err != nil {
-		return err
-	}
-	if _, err := f.standalone(userID, id); err != nil {
-		return err
-	}
-	f.undone = append(f.undone, sha)
-	return nil
-}
-
-func (f *fakeWorkspaces) BundleAllBranches(_ context.Context, userID, id int64, dir string) (io.ReadCloser, error) {
-	f.mu.Lock()
-	hook := f.onBundleAll
-	err := f.convertErr["bundle"]
-	if err == nil {
-		f.bundledAll = append(f.bundledAll, dir)
-	}
-	f.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	if err != nil {
-		return nil, err
-	}
-	return io.NopCloser(strings.NewReader("all-of-" + dir)), nil
-}
-
-func (f *fakeWorkspaces) AttachToProject(_ context.Context, userID, id, projectID int64, strip []string) (*workspace.AttachResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.stripped = append(f.stripped, strip)
-	if err := f.convertErr["attach"]; err != nil {
-		return nil, err
-	}
-	ws, err := f.standalone(userID, id)
-	if err != nil {
-		return nil, err
-	}
-	ws.ProjectID, ws.RepoSeeded = projectID, true
-	f.steps = append(f.steps, "attach")
-	var stripped []agent.CredentialItem
-	for _, id := range strip {
-		stripped = append(stripped, agent.CredentialItem{ID: id})
-	}
-	return &workspace.AttachResult{
-		SSH:      &agent.SSHCleanup{Removed: []string{"~/.ssh/id_ed25519"}, Kept: []string{}, Absent: []string{}},
-		Stripped: stripped,
-	}, nil
-}
-
-func (f *fakeWorkspaces) RestartConverted(_ context.Context, _, id int64) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.steps = append(f.steps, "restart")
-	if f.restartErr != nil {
-		return f.restartErr
-	}
-	f.restarted = append(f.restarted, id)
-	return nil
-}
-
 func TestAutoReviewIsKeptAndEditable(t *testing.T) {
 	e := setupTest(t)
 	ctx := context.Background()
@@ -2194,5 +2028,55 @@ func TestAutoReviewIsKeptAndEditable(t *testing.T) {
 	}
 	if got, err := e.svc.Get(ctx, e.userID, p.ID); err != nil || got.AutoReview {
 		t.Fatalf("expected automatic review turned off: %+v %v", got, err)
+	}
+}
+
+func (e *testEnv) project(t *testing.T, projectID int64) *Project {
+	t.Helper()
+	p, err := e.svc.repo.GetByID(context.Background(), projectID)
+	if err != nil || p == nil {
+		t.Fatalf("project %d: %+v %v", projectID, p, err)
+	}
+	return p
+}
+
+func TestPushWritesTheCurrentKey(t *testing.T) {
+	e := setupTest(t)
+	key, err := encrypt.GenerateKey()
+	if err != nil {
+		t.Fatalf("key: %v", err)
+	}
+	cipher, err := encrypt.NewCipher(key)
+	if err != nil {
+		t.Fatalf("cipher: %v", err)
+	}
+	e.svc.cipher = cipher
+	setKey := func(private string) {
+		t.Helper()
+		encrypted, err := cipher.Encrypt(private)
+		if err != nil {
+			t.Fatalf("encrypt: %v", err)
+		}
+		if _, err := e.db.Conn().Exec(`UPDATE users SET ssh_private_key = ?, ssh_public_key = 'ssh-ed25519 PUB' WHERE id = ?`, encrypted, e.userID); err != nil {
+			t.Fatalf("setting key: %v", err)
+		}
+	}
+	p := e.createProject(t, CreateInput{Name: "cloned", UpstreamURL: "git@github.com:o/r.git"})
+
+	// A push after the key was rotated uses the new key.
+	for _, private := range []string{"FIRST-PRIVATE-KEY\n", "ROTATED-PRIVATE-KEY\n"} {
+		setKey(private)
+		e.repoAgent.mu.Lock()
+		e.repoAgent.commands = nil
+		e.repoAgent.mu.Unlock()
+		if _, err := e.svc.Push(context.Background(), e.userID, p.ID, ""); err != nil {
+			t.Fatalf("push: %v", err)
+		}
+		e.repoAgent.mu.Lock()
+		commands := strings.Join(e.repoAgent.commands, "\n")
+		e.repoAgent.mu.Unlock()
+		if !strings.Contains(commands, "~/.ssh/id_ed25519") || !strings.Contains(commands, private) {
+			t.Fatalf("push did not write %q: %s", private, commands)
+		}
 	}
 }

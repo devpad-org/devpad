@@ -20,8 +20,9 @@ func TestMigration064KeepsSetupRunsAndAllowsPending(t *testing.T) {
 		args []any
 	}{
 		{`INSERT INTO users (id, username, email, password) VALUES (1, 'owner', 'owner@example.com', 'x')`, nil},
-		{`INSERT INTO workspaces (id, user_id, name) VALUES (1, 1, 'one')`, nil},
-		{`INSERT INTO workspaces (id, user_id, name) VALUES (2, 1, 'two')`, nil},
+		{`INSERT INTO projects (id, user_id, name, status) VALUES (1, 1, 'shop', 'ready')`, nil},
+		{`INSERT INTO workspaces (id, user_id, name, project_id, kind) VALUES (1, 1, 'one', 1, 'interactive')`, nil},
+		{`INSERT INTO workspaces (id, user_id, name, project_id, kind, branch) VALUES (2, 1, 'two', 1, 'task', 'two')`, nil},
 		{`INSERT INTO workspace_setups (workspace_id, user_id, script, status, command_id, exit_code, output, error, started_at, finished_at)
 		  VALUES (1, 1, 'npm ci', 'failed', 'cmd-1', 2, 'npm ERR!', '', ?, ?)`, []any{started, started}},
 	} {

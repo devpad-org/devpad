@@ -30,12 +30,10 @@ type service struct {
 	sidecar   SidecarService
 	startHook StartHook
 
-	// converting holds the workspaces being converted into a project, and
-	// busy counts the starts, stops and deletes in flight for each; one
-	// excludes the other. rebuilding holds the project workspaces whose
-	// container is being replaced, which excludes both.
-	convertMu  sync.Mutex
-	converting map[int64]bool
+	// busy counts the starts, stops and deletes in flight for each
+	// workspace, and rebuilding holds the project workspaces whose
+	// container is being replaced; one excludes the other.
+	holdMu     sync.Mutex
 	busy       map[int64]int
 	rebuilding map[int64]bool
 

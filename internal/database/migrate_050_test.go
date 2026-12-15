@@ -37,9 +37,8 @@ func TestMigration050CopiesRunUsageIntoTheLedger(t *testing.T) {
 		}
 	}
 
-	if err := db.Migrate(); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	// Workspace 2 has no project, as one could before 091, which refuses it.
+	migrateUntil(t, db, "091")
 
 	rows, err := db.conn.Query(`SELECT run_id, COALESCE(project_id, 0), project_name, workspace_kind, model,
 	                                   input_tokens, output_tokens, COALESCE(cost_usd, -1), created_at

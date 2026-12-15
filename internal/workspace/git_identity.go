@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,8 +21,7 @@ const (
 )
 
 // holdsDevpadRepo reports whether the repo at /workspace is one devpad seeded,
-// and so one whose commit identity devpad keeps. A standalone workspace's repo
-// is the user's own, identity included.
+// and so one whose commit identity devpad keeps.
 func (ws *Workspace) holdsDevpadRepo() bool {
 	return ws.ProjectID != 0 && ws.RepoSeeded
 }
@@ -107,4 +107,21 @@ func (s *service) logSyncGitIdentity(ctx context.Context, ws *Workspace) {
 	if err := s.syncGitIdentity(ctx, ws); err != nil {
 		log.Printf("workspace %d: %v", ws.ID, err)
 	}
+}
+
+// maxFailureReason caps a reason from the workspace's agent, which is
+// untrusted, before it is logged or shown.
+const maxFailureReason = 300
+
+// cleanReason makes a reason from a workspace's agent fit to log or show:
+// trimmed, capped, and with no URL's credentials in it.
+func cleanReason(reason string) string {
+	reason = agent.RedactURLCredentials(strings.TrimSpace(reason))
+	if len(reason) > maxFailureReason {
+		reason = reason[:maxFailureReason] + "..."
+	}
+	if reason == "" {
+		reason = "no reason given"
+	}
+	return reason
 }

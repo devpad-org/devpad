@@ -1,7 +1,7 @@
 // Package runscope works out what an AI run's workspace is: a project's own
-// workspace, a task or review sandbox, or a standalone workspace, and the
-// task, review or merge request a sandbox is there for. It is the one place that
-// decides; tool providers are handed the answer as an aitools.Scope.
+// workspace or a task or review sandbox, and the task, review or merge
+// request a sandbox is there for. It is the one place that decides; tool
+// providers are handed the answer as an aitools.Scope.
 package runscope
 
 import (

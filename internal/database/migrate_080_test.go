@@ -24,7 +24,8 @@ func TestMigration080UnlinksContinuedConversationsFromTheirFirstRun(t *testing.T
 		args []any
 	}{
 		{`INSERT INTO users (id, username, email, password) VALUES (1, 'owner', 'owner@example.com', 'x')`, nil},
-		{`INSERT INTO workspaces (id, user_id, name) VALUES (1, 1, 'shop')`, nil},
+		{`INSERT INTO projects (id, user_id, name, status) VALUES (1, 1, 'shop', 'ready')`, nil},
+		{`INSERT INTO workspaces (id, user_id, name, project_id, kind) VALUES (1, 1, 'shop', 1, 'interactive')`, nil},
 		{`INSERT INTO ai_conversations (id, user_id, workspace_id) VALUES (1, 1, 1)`, nil},
 		// The conversation's first message.
 		{`INSERT INTO ai_agent_runs (id, user_id, workspace_id, conversation_id, model, status, input_turns)

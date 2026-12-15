@@ -134,9 +134,11 @@ A preview is the way to reach a port from your browser: workspaces publish no po
 - **A frontend and an API on different ports**: open a preview of the frontend, and have its dev server proxy API calls to the API's port on `localhost` (`server.proxy` in Vite; other dev servers have an equivalent). The browser then sees one address, so you need no CORS settings and no second sign-in.
 - **Other previews**: each preview stands alone. A page in one can't call, embed or load anything from another, even one on another port of the same workspace. A link to one still opens.
 
-## Standalone workspaces {#standalone-workspaces}
+## Projects converted from a workspace {#standalone-workspaces}
 
-Workspaces made before projects existed are listed on the dashboard under **Workspaces to convert**. You can still open and use them, but devpad no longer makes new ones. **Convert to project** turns one into a project, so you get a board, agents and merge requests:
+Devpad once had workspaces that belonged to no project, and could turn one into a project. It has neither now: every workspace is a project's own or one of its agents' sandboxes.
 
-- **Repository at `/workspace`, or no repository yet**: the workspace is converted in place and becomes the project's workspace. Devpad removes your SSH key from it, offers to strip other credentials it finds, restarts it, and replaces your SSH key, since an AI may have read the old one. Add the new public key to your Git host and remove the old one.
-- **Repository in a subdirectory**: its branches seed a new project with a fresh workspace, and the original workspace is left as it was. Delete it once you've moved what you need.
+A project made that way, whose workspace was converted where it stood, shows **Converted from a workspace** on its **Project** page until you choose **Done, dismiss**. It lists what the conversion took out of the workspace, which is yours to finish:
+
+- **Your SSH key was replaced**, since an AI could read the one the workspace held. Add the new public key to your Git host and remove the old one. Where devpad couldn't replace it, generate a new key under **Settings > Git** yourself.
+- **Credentials stripped from the workspace**, such as a token in a git remote or a `.netrc`: revoke each where it was issued, and any other token or key you used in that workspace.

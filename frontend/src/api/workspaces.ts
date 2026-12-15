@@ -7,10 +7,8 @@ export interface Workspace {
   status: 'creating' | 'running' | 'stopped'
   containerId: string
   defaultAgentId: string
-  // Sandboxes belong to a project and own one branch of it. An interactive
-  // workspace with a project is that project's workspace and owns no branch;
-  // one without a project is standalone, left from before projects, and can
-  // only be converted or deleted.
+  // Every workspace belongs to a project. A sandbox owns one branch of it;
+  // an interactive workspace is the project's own and owns no branch.
   projectId?: number
   kind?: 'interactive' | 'task' | 'review'
   branch?: string

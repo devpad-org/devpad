@@ -141,7 +141,7 @@ func TestProjectHandlerAddsTheProjectsServicesToItsWorkspace(t *testing.T) {
 	}
 
 	// A workspace being rebuilt, started or stopped is not changed meanwhile.
-	for _, err := range []error{workspace.ErrRebuilding, workspace.ErrLifecycleBusy, workspace.ErrConverting} {
+	for _, err := range []error{workspace.ErrRebuilding, workspace.ErrLifecycleBusy} {
 		if rec := serve(fakeProjects{ws: ws}, &recordingProvisioner{err: err}); rec.Code != http.StatusConflict {
 			t.Fatalf("%v: expected 409, got %d", err, rec.Code)
 		}

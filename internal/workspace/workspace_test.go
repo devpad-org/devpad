@@ -255,9 +255,10 @@ func authedRequest(r *http.Request, user *auth.User) *http.Request {
 	return r.WithContext(ctx)
 }
 
-// createLegacyWorkspace makes a standalone workspace. Devpad no longer
-// creates these, but still runs the ones made before projects existed.
-func createLegacyWorkspace(ctx context.Context, svc Service, userID int64, name, description string) (*Workspace, error) {
+// createBareWorkspace makes a workspace with no project, for tests of what
+// any workspace does. Devpad itself makes none: every workspace it creates
+// is a project's workspace or one of its sandboxes.
+func createBareWorkspace(ctx context.Context, svc Service, userID int64, name, description string) (*Workspace, error) {
 	return svc.(*service).create(ctx, &Workspace{UserID: userID, Name: name, Description: description, Kind: KindInteractive})
 }
 
@@ -265,7 +266,7 @@ func TestService_CreateAndGet(t *testing.T) {
 	svc, _ := setupTestService(t)
 	ctx := context.Background()
 
-	ws, err := createLegacyWorkspace(ctx, svc, 1, "My Project", "A test workspace")
+	ws, err := createBareWorkspace(ctx, svc, 1, "My Project", "A test workspace")
 	if err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
@@ -298,7 +299,7 @@ func TestService_SetDefaultAgent(t *testing.T) {
 	svc, db := setupTestService(t)
 	ctx := context.Background()
 
-	ws, err := createLegacyWorkspace(ctx, svc, 1, "Agent Project", "")
+	ws, err := createBareWorkspace(ctx, svc, 1, "Agent Project", "")
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
@@ -325,11 +326,11 @@ func TestService_SetDefaultAgentRejectsUnavailableAgent(t *testing.T) {
 	svc, db := setupTestService(t)
 	ctx := context.Background()
 
-	ws, err := createLegacyWorkspace(ctx, svc, 1, "Agent Project", "")
+	ws, err := createBareWorkspace(ctx, svc, 1, "Agent Project", "")
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
-	otherWorkspace, err := createLegacyWorkspace(ctx, svc, 1, "Other Project", "")
+	otherWorkspace, err := createBareWorkspace(ctx, svc, 1, "Other Project", "")
 	if err != nil {
 		t.Fatalf("create other workspace: %v", err)
 	}
@@ -345,7 +346,7 @@ func TestService_SetDefaultAgentRejectsDeletedAgent(t *testing.T) {
 	svc, db := setupTestService(t)
 	ctx := context.Background()
 
-	ws, err := createLegacyWorkspace(ctx, svc, 1, "Agent Project", "")
+	ws, err := createBareWorkspace(ctx, svc, 1, "Agent Project", "")
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
@@ -372,7 +373,7 @@ func TestService_SetDefaultAgentAllowsGlobalAgent(t *testing.T) {
 	svc, db := setupTestService(t)
 	ctx := context.Background()
 
-	ws, err := createLegacyWorkspace(ctx, svc, 1, "Agent Project", "")
+	ws, err := createBareWorkspace(ctx, svc, 1, "Agent Project", "")
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
@@ -391,7 +392,7 @@ func TestService_SetDefaultAgentAllowsBuiltInAgents(t *testing.T) {
 	svc, _ := setupTestService(t)
 	ctx := context.Background()
 
-	ws, err := createLegacyWorkspace(ctx, svc, 1, "Agent Project", "")
+	ws, err := createBareWorkspace(ctx, svc, 1, "Agent Project", "")
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
@@ -461,7 +462,7 @@ func TestService_GetForbidden(t *testing.T) {
 	svc, _ := setupTestService(t)
 	ctx := context.Background()
 
-	ws, err := createLegacyWorkspace(ctx, svc, 1, "User1 Project", "")
+	ws, err := createBareWorkspace(ctx, svc, 1, "User1 Project", "")
 	if err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
@@ -477,14 +478,14 @@ func TestService_List(t *testing.T) {
 	ctx := context.Background()
 
 	// Create workspaces for user 1
-	if _, err := createLegacyWorkspace(ctx, svc, 1, "Project A", ""); err != nil {
+	if _, err := createBareWorkspace(ctx, svc, 1, "Project A", ""); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
-	if _, err := createLegacyWorkspace(ctx, svc, 1, "Project B", ""); err != nil {
+	if _, err := createBareWorkspace(ctx, svc, 1, "Project B", ""); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
 	// Create workspace for user 2
-	if _, err := createLegacyWorkspace(ctx, svc, 2, "Other Project", ""); err != nil {
+	if _, err := createBareWorkspace(ctx, svc, 2, "Other Project", ""); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
 
@@ -501,7 +502,7 @@ func TestService_Delete(t *testing.T) {
 	svc, _ := setupTestService(t)
 	ctx := context.Background()
 
-	ws, _ := createLegacyWorkspace(ctx, svc, 1, "ToDelete", "")
+	ws, _ := createBareWorkspace(ctx, svc, 1, "ToDelete", "")
 	if err := svc.Delete(ctx, 1, ws.ID); err != nil {
 		t.Fatalf("delete failed: %v", err)
 	}
@@ -516,7 +517,7 @@ func TestService_DeleteForbidden(t *testing.T) {
 	svc, _ := setupTestService(t)
 	ctx := context.Background()
 
-	ws, _ := createLegacyWorkspace(ctx, svc, 1, "Project", "")
+	ws, _ := createBareWorkspace(ctx, svc, 1, "Project", "")
 	err := svc.Delete(ctx, 2, ws.ID)
 	if err != ErrForbidden {
 		t.Fatalf("expected ErrForbidden, got: %v", err)
@@ -526,7 +527,7 @@ func TestService_DeleteForbidden(t *testing.T) {
 func TestHandler_List(t *testing.T) {
 	svc, _ := setupTestService(t)
 	handler := NewHandler(svc, nil)
-	if _, err := createLegacyWorkspace(context.Background(), svc, 1, "Test Project", "A test"); err != nil {
+	if _, err := createBareWorkspace(context.Background(), svc, 1, "Test Project", "A test"); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
 
@@ -570,7 +571,7 @@ func TestHandler_Delete(t *testing.T) {
 	handler := NewHandler(svc, nil)
 	ctx := context.Background()
 
-	ws, _ := createLegacyWorkspace(ctx, svc, 1, "ToDelete", "")
+	ws, _ := createBareWorkspace(ctx, svc, 1, "ToDelete", "")
 
 	req := httptest.NewRequest(http.MethodDelete, "/api/workspaces/1", nil)
 	req.SetPathValue("id", "1")
@@ -592,7 +593,7 @@ func TestService_CreateDefaultLimits(t *testing.T) {
 	svc, _ := setupTestService(t)
 	ctx := context.Background()
 
-	ws, err := createLegacyWorkspace(ctx, svc, 1, "Limited", "")
+	ws, err := createBareWorkspace(ctx, svc, 1, "Limited", "")
 	if err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
@@ -608,7 +609,7 @@ func TestService_UpdateResourceLimits(t *testing.T) {
 	svc, _ := setupTestService(t)
 	ctx := context.Background()
 
-	ws, err := createLegacyWorkspace(ctx, svc, 1, "Project", "")
+	ws, err := createBareWorkspace(ctx, svc, 1, "Project", "")
 	if err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
@@ -654,10 +655,10 @@ func TestService_ListAll(t *testing.T) {
 	svc, _ := setupTestService(t)
 	ctx := context.Background()
 
-	if _, err := createLegacyWorkspace(ctx, svc, 1, "User1 WS", ""); err != nil {
+	if _, err := createBareWorkspace(ctx, svc, 1, "User1 WS", ""); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
-	if _, err := createLegacyWorkspace(ctx, svc, 2, "User2 WS", ""); err != nil {
+	if _, err := createBareWorkspace(ctx, svc, 2, "User2 WS", ""); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
 
@@ -673,7 +674,7 @@ func TestService_ListAll(t *testing.T) {
 func TestHandler_GetIncludesLimitsInResponse(t *testing.T) {
 	svc, _ := setupTestService(t)
 	handler := NewHandler(svc, nil)
-	created, err := createLegacyWorkspace(context.Background(), svc, 1, "Test Project", "A test")
+	created, err := createBareWorkspace(context.Background(), svc, 1, "Test Project", "A test")
 	if err != nil {
 		t.Fatalf("create failed: %v", err)
 	}

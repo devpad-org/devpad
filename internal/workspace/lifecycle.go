@@ -174,8 +174,6 @@ func (s *service) create(ctx context.Context, ws *Workspace) (*Workspace, error)
 		log.Printf("workspace %d: agent not ready after create: %v", ws.ID, err)
 	}
 
-	s.injectUserSSHKeys(ctx, ws)
-
 	return ws, nil
 }
 
@@ -247,7 +245,7 @@ func (s *service) Delete(ctx context.Context, userID, workspaceID int64) error {
 	return nil
 }
 
-// Start starts a project or standalone workspace. Sandboxes start through
+// Start starts a project workspace. Sandboxes start through
 // StartSandbox, so their project can count them.
 func (s *service) Start(ctx context.Context, userID, workspaceID int64) (*Workspace, error) {
 	ws, err := s.Get(ctx, userID, workspaceID)
@@ -325,8 +323,6 @@ func (s *service) start(ctx context.Context, ws *Workspace) (*Workspace, error) 
 		log.Printf("workspace %d: agent update failed: %v", ws.ID, err)
 	}
 
-	s.injectUserSSHKeys(ctx, ws)
-
 	// Start attached sidecar services. Best-effort.
 	if s.sidecar != nil {
 		if err := s.sidecar.StartAll(ctx, ws.ID, ws.NetworkName); err != nil {
@@ -358,7 +354,6 @@ func (s *service) Stop(ctx context.Context, userID, workspaceID int64) (*Workspa
 	if err != nil {
 		return nil, err
 	}
-	// Stopping mid-conversion would leave devpad unable to undo its work.
 	done, err := s.beginLifecycle(ws.ID)
 	if err != nil {
 		return nil, err
@@ -431,19 +426,5 @@ func (s *service) Restart(ctx context.Context, userID, workspaceID int64) (*Work
 	// an older one may have been unable to keep.
 	s.logSyncServiceEnv(ctx, ws)
 	s.logSyncGitIdentity(ctx, ws)
-
-	s.injectUserSSHKeys(ctx, ws)
 	return ws, nil
-}
-
-// injectUserSSHKeys injects the user's SSH keys if they have them configured.
-// Sandboxes and project workspaces never get them, so an agent cannot push
-// anywhere on the user's behalf. Best-effort.
-func (s *service) injectUserSSHKeys(ctx context.Context, ws *Workspace) {
-	if !ws.ReceivesUserCredentials() {
-		return
-	}
-	if err := s.injectSSHKeys(ctx, ws); err != nil {
-		log.Printf("workspace %d: SSH key injection failed: %v", ws.ID, err)
-	}
 }

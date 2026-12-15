@@ -209,9 +209,8 @@ func NewProvider(workspaces Workspaces, projects Projects, tasks Tasks, mrs Merg
 
 var errNotProjectWorkspace = errors.New("not a project workspace")
 
-// project returns the project whose workspace the run is in. Sandboxes and
-// standalone workspaces have none: agents in sandboxes work on one task, and
-// standalone workspaces have no project.
+// project returns the project whose workspace the run is in. A sandbox has
+// none here: its agent works on one task.
 func (p *Provider) project(ctx context.Context, scope aitools.Scope) (*project.Project, error) {
 	if !scope.ProjectWorkspace() {
 		return nil, errNotProjectWorkspace

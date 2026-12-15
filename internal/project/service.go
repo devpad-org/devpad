@@ -170,19 +170,18 @@ type Service interface {
 	// RebuildWorkspace remakes the project workspace's container from the
 	// image new workspaces get. Only /workspace survives.
 	RebuildWorkspace(ctx context.Context, userID, projectID int64) (*workspace.Workspace, error)
-	// DiscoverConversion lists what a standalone workspace holds that could
-	// become a project.
-	DiscoverConversion(ctx context.Context, userID, workspaceID int64) (*agent.RepoDiscovery, error)
-	ConvertWorkspace(ctx context.Context, userID, workspaceID int64, in ConvertInput) (*ConvertResult, error)
 	// ConversionNotice returns what converting a workspace into the project
-	// did, until dismissed; nil when there is nothing to show.
+	// did, back when devpad did that, until dismissed; nil when there is
+	// nothing to show.
 	ConversionNotice(ctx context.Context, userID, projectID int64) (*Conversion, error)
 	DismissConversionNotice(ctx context.Context, userID, projectID int64) error
 	// ConvertedInPlace reports whether the workspace became the project's
 	// workspace by being converted in place, and so held the upstream URL
 	// before devpad did.
 	ConvertedInPlace(ctx context.Context, userID, projectID, workspaceID int64) (bool, error)
-	// Reconcile finishes conversions devpad stopped part way through.
+	// Reconcile follows again the setup runs the previous server process
+	// was following, and builds the environments it left building or that
+	// devpad's image has changed under.
 	Reconcile(ctx context.Context) error
 	// AddBranchListener adds one of those told each time a branch of a
 	// project's canonical repo moves.
@@ -211,11 +210,6 @@ type Service interface {
 
 // SidecarServices is what a project needs of its workspaces' services.
 type SidecarServices interface {
-	// AdoptWorkspaceServices makes the services a workspace has its
-	// project's, so that a workspace converted into a project's workspace
-	// gives the project's sandboxes the services it already uses. It is
-	// idempotent.
-	AdoptWorkspaceServices(ctx context.Context, workspaceID, projectID int64) error
 	// PullImages pulls the images of the project's services that are not
 	// local yet.
 	PullImages(ctx context.Context, projectID int64) error
@@ -302,19 +296,12 @@ type DeleteHook interface {
 	ProjectDeleteEnded(projectID int64)
 }
 
-// KeyRotator replaces a user's devpad SSH key, returning the new public key.
-// Converting a workspace in place rotates the key the workspace held.
-type KeyRotator interface {
-	GenerateSSHKey(ctx context.Context, userID int64) (publicKey string, err error)
-}
-
 // Workspaces is the workspace service surface projects need to run sandboxes
 // and the project workspace.
 type Workspaces interface {
 	workspace.AccessService
 	workspace.SandboxService
 	workspace.ProjectWorkspaceService
-	workspace.ConversionService
 	Delete(ctx context.Context, userID, workspaceID int64) error
 	StartCommand(ctx context.Context, userID, workspaceID int64, source agent.CommandSource, command, cwd string) (*agent.ManagedCommand, error)
 	ReadCommandOutput(ctx context.Context, userID, workspaceID int64, commandID string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error)
@@ -327,10 +314,7 @@ type service struct {
 	workspaces Workspaces
 	users      auth.UserRepository
 	cipher     *encrypt.Cipher
-	keys       KeyRotator
 	agentPort  int
-	// convertTimeout bounds converting a workspace into a project.
-	convertTimeout time.Duration
 	// setupTimeout bounds a setup run; setupPoll paces reads of its output.
 	setupTimeout time.Duration
 	setupPoll    time.Duration
@@ -348,9 +332,6 @@ type service struct {
 	// deleting holds the projects being deleted, which take no new
 	// sandboxes, publishes or project workspace.
 	deleting map[int64]bool
-	// converting holds the projects being made from a workspace, which
-	// cannot be deleted until the conversion settles.
-	converting map[int64]bool
 	// workspaceLocks serialize opening each project's workspace.
 	workspaceLocks map[int64]*sync.Mutex
 	// setupWatches holds the setup runs being followed, each closed once
@@ -376,31 +357,27 @@ type service struct {
 	// upstreamSyncs holds each project's running or last sync from the
 	// upstream.
 	upstreamSyncs map[int64]*upstreamSync
-	// background tracks conversions being finished and setup runs being
-	// followed in the background.
+	// background tracks setup runs being followed in the background.
 	background sync.WaitGroup
 }
 
 // NewService creates a new project Service.
-func NewService(repo Repository, cm container.Manager, workspaces Workspaces, users auth.UserRepository, cipher *encrypt.Cipher, keys KeyRotator) Service {
+func NewService(repo Repository, cm container.Manager, workspaces Workspaces, users auth.UserRepository, cipher *encrypt.Cipher) Service {
 	return &service{
 		repo:       repo,
 		container:  cm,
 		workspaces: workspaces,
 		users:      users,
 		cipher:     cipher,
-		keys:       keys,
 		agentPort:  agent.DefaultPort,
 
-		convertTimeout: workspaceOpenTimeout,
-		setupTimeout:   defaultSetupTimeout,
-		setupPoll:      defaultSetupPoll,
-		buildTimeout:   defaultBuildTimeout,
-		pending:        make(map[int64]map[string]bool),
+		setupTimeout: defaultSetupTimeout,
+		setupPoll:    defaultSetupPoll,
+		buildTimeout: defaultBuildTimeout,
+		pending:      make(map[int64]map[string]bool),
 
 		publishing:     make(map[int64]map[string]bool),
 		deleting:       make(map[int64]bool),
-		converting:     make(map[int64]bool),
 		workspaceLocks: make(map[int64]*sync.Mutex),
 		branchLocks:    make(map[int64]*sync.Mutex),
 		upstreamSyncs:  make(map[int64]*upstreamSync),
@@ -558,7 +535,7 @@ func (s *service) Create(ctx context.Context, userID int64, in CreateInput) (*Pr
 	// From here on the Docker resources exist, so failures are recorded on
 	// the project instead of rolled back; the user can inspect and delete it.
 	p.Status, p.Error = StatusReady, ""
-	if err := s.initRepo(ctx, p, false); err != nil {
+	if err := s.initRepo(ctx, p); err != nil {
 		log.Printf("project %d: repo init failed: %v", p.ID, err)
 		p.Status, p.Error = StatusError, err.Error()
 	}
@@ -572,9 +549,8 @@ func (s *service) Create(ctx context.Context, userID int64, in CreateInput) (*Pr
 }
 
 // initRepo sets up the canonical repo, cloned from the upstream if there is
-// one. With empty set it clones nothing and makes no commit, so a converted
-// workspace's branches can be imported into it.
-func (s *service) initRepo(ctx context.Context, p *Project, empty bool) error {
+// one.
+func (s *service) initRepo(ctx context.Context, p *Project) error {
 	if _, err := s.waitForRepoAgent(ctx, p); err != nil {
 		return err
 	}
@@ -590,15 +566,17 @@ func (s *service) initRepo(ctx context.Context, p *Project, empty bool) error {
 			return err
 		}
 	}
-	if empty {
-		_, err = c.RepoInitEmpty(ctx, p.DefaultBranch, p.UpstreamURL)
-	} else {
-		_, err = c.RepoInit(ctx, p.DefaultBranch, p.UpstreamURL)
-	}
-	if err != nil {
+	if _, err := c.RepoInit(ctx, p.DefaultBranch, p.UpstreamURL); err != nil {
 		return fmt.Errorf("initializing repo: %w", err)
 	}
 	return nil
+}
+
+func (s *service) Reconcile(ctx context.Context) error {
+	if err := s.resumeSetups(ctx); err != nil {
+		return err
+	}
+	return s.resumeEnvironments(ctx)
 }
 
 func (s *service) List(ctx context.Context, userID int64) ([]*Project, error) {
@@ -619,11 +597,6 @@ func (s *service) Get(ctx context.Context, userID, projectID int64) (*Project, e
 	}
 	if p.UserID != userID {
 		return nil, ErrForbidden
-	}
-	// A converted project left "creating" by a failed step is finished in
-	// the background; the caller sees it ready on a later read.
-	if p.Status == StatusCreating {
-		s.healConversion(ctx, p)
 	}
 	return p, nil
 }
@@ -993,9 +966,6 @@ func (s *service) beginDelete(projectID int64) error {
 	defer s.mu.Unlock()
 	if s.deleting[projectID] {
 		return ErrDeleting
-	}
-	if s.converting[projectID] {
-		return fmt.Errorf("%w: wait for the workspace conversion to finish", ErrBusy)
 	}
 	if len(s.pending[projectID]) > 0 || len(s.publishing[projectID]) > 0 {
 		return fmt.Errorf("%w: wait for sandboxes being created and branches being published", ErrBusy)
