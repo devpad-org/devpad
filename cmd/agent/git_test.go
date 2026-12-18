@@ -385,7 +385,7 @@ func TestGitLogArgs(t *testing.T) {
 			name:        "all branches log",
 			count:       "200",
 			allBranches: true,
-			expected:    []string{"log", "--topo-order", "--format=%H%n%h%n%P%n%an%n%ae%n%at%n%s", "-n", "200", "--all"},
+			expected:    []string{"log", "--date-order", "--format=%H%n%h%n%P%n%an%n%ae%n%at%n%s", "-n", "200", "--all"},
 		},
 	}
 
