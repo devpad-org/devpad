@@ -12,8 +12,10 @@ import {
 import { useCommitPipelines } from '@/composables/useCommitPipelines'
 import { useUserPreferences } from '@/composables/useUserPreferences'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
+import { useActiveProjectStore } from '@/stores/activeProject'
 import { DEVPAD_REMOTE, followProjectBranch, useProjectBranchStore } from '@/stores/projectBranch'
 import { headLabel } from '@/utils/gitCopy'
+import { graphLinePath, layoutGitGraph } from '@/utils/gitGraph'
 import { fullTime, timeAgo, unixSecondsToIso } from '@/utils/time'
 import PipelineStatusIcon from '@/components/pipeline/PipelineStatusIcon.vue'
 import { PIPELINE_STATUS, commitPipelineLabel } from '@/components/pipeline/pipelineFormat'
@@ -85,30 +87,11 @@ const {
 
 const graphLaneSpacing = 18
 const graphRailPadding = 10
+// Between the last lane's band and the commits.
+const graphRailGap = 4
 const graphRowHeight = 50
-const graphMiddle = graphRowHeight / 2
-
-interface GraphPath {
-  id: string
-  d: string
-  lane: number
-}
-
-interface CommitGraphRow {
-  commit: GitCommit
-  nodeLane: number
-  nodeX: number
-  branchNames: string[]
-  topPaths: GraphPath[]
-  bottomPaths: GraphPath[]
-  connectorPaths: GraphPath[]
-}
-
-interface CommitGraphLayout {
-  rows: CommitGraphRow[]
-  width: number
-  height: number
-}
+const graphBandWidth = 14
+const graphBandReach = 10
 
 interface DiffBreadcrumb {
   fullPath: string
@@ -196,7 +179,41 @@ async function doAction(action: SyncAction) {
   void projectBranch.load()
 }
 
-const graphLayout = computed(() => buildCommitGraph(commits.value))
+// The branches that others start from and land in: the project's protected
+// ones, its default first, or the usual names where there is no project.
+const activeProject = useActiveProjectStore()
+const mainBranches = computed(() =>
+  activeProject.protectedBranches.length ? activeProject.protectedBranches : ['main', 'master'])
+const headHash = computed(() => status.value?.head ?? branches.value.find((branch) => branch.current)?.hash ?? '')
+const headCommit = computed(() =>
+  commits.value.find((commit) => headHash.value && commit.hash.startsWith(headHash.value))?.hash ?? headHash.value)
+
+const graphLayout = computed(() => layoutGitGraph({
+  commits: commits.value,
+  refs: branches.value,
+  head: headCommit.value,
+  mainBranches: mainBranches.value,
+  workingTree: hasWorkingChanges.value,
+}))
+const graphWidth = computed(() => Math.max(42, graphRailPadding * 2 + graphRailGap + (graphLayout.value.laneCount - 1) * graphLaneSpacing))
+const graphHeight = computed(() => graphLayout.value.nodes.length * graphRowHeight)
+const graphLines = computed(() => graphLayout.value.lines.map((line) => ({
+  d: graphLinePath(line.points, laneX, rowY),
+  color: graphColor(line.color),
+  dashed: line.dashed,
+})))
+
+// Each commit with its colour on the graph, whose first row may be the
+// uncommitted changes.
+const commitRows = computed(() => {
+  const { nodes } = graphLayout.value
+  const first = nodes.length - commits.value.length
+  return commits.value.map((commit, index) => ({
+    commit,
+    color: graphColor(nodes[first + index].color),
+    branchNames: branchNamesForCommit(commit),
+  }))
+})
 
 const commitHashes = computed(() => commits.value.map((commit) => commit.hash))
 const { byCommit: commitPipelines } = useCommitPipelines(toRef(props, 'projectId'), commitHashes, toRef(props, 'active'))
@@ -214,7 +231,8 @@ const commitPipelinesWidth = computed(() => {
 })
 
 const graphTimelineStyle = computed(() => ({
-  '--graph-column-width': `${graphLayout.value.width}px`,
+  '--graph-column-width': `${graphWidth.value}px`,
+  '--graph-row-height': `${graphRowHeight}px`,
   '--commit-pipelines-width': `${commitPipelinesWidth.value}px`,
 }))
 
@@ -224,124 +242,16 @@ function branchNamesForCommit(commit: GitCommit): string[] {
     .map((branch) => branch.name)
 }
 
-function buildCommitGraph(commitList: GitCommit[]): CommitGraphLayout {
-  const activeLanes: string[] = []
-  const rows: CommitGraphRow[] = []
-  let maxLaneCount = 1
-
-  commitList.forEach((commit) => {
-    const activeBefore = [...activeLanes]
-    let nodeLane = activeLanes.indexOf(commit.hash)
-
-    if (nodeLane === -1) {
-      nodeLane = firstAvailableLane(activeLanes)
-      activeLanes[nodeLane] = commit.hash
-    }
-
-    const laneKey = commit.shortHash || commit.hash
-    const topPaths = activeBefore
-      .map((hash, lane) => hash ? makePath(`top-${laneKey}-${lane}`, lane, 0, graphMiddle) : null)
-      .filter((path): path is GraphPath => path !== null)
-
-    const nextLanes = [...activeLanes]
-    nextLanes[nodeLane] = ''
-    // Lanes a connector opens below this commit, with no line coming down
-    // them from above: the connector reaches the row's bottom there, so no
-    // straight line is drawn from the middle. A lane already carrying the
-    // parent down, as where a release merge's second parent is on another
-    // branch's line, keeps its line through the row.
-    const openedLanes = new Set<number>()
-
-    const parents = normalizedParents(commit)
-    const connectorPaths = parents.flatMap((parent, parentIndex) => {
-      let targetLane = nextLanes.indexOf(parent)
-      if (targetLane === -1) {
-        targetLane = parentIndex === 0 && !nextLanes[nodeLane]
-          ? nodeLane
-          : firstAvailableLane(nextLanes, nodeLane + 1)
-        nextLanes[targetLane] = parent
-        if (targetLane !== nodeLane) openedLanes.add(targetLane)
-      }
-
-      if (targetLane === nodeLane) return []
-      return [{
-        id: `connector-${laneKey}-${parentIndex}-${targetLane}`,
-        d: makeConnectorPath(nodeLane, targetLane),
-        lane: targetLane,
-      }]
-    })
-
-    trimTrailingEmptyLanes(nextLanes)
-    activeLanes.splice(0, activeLanes.length, ...nextLanes)
-
-    const bottomPaths = activeLanes
-      .map((hash, lane) => hash && !openedLanes.has(lane)
-        ? makePath(`bottom-${laneKey}-${lane}`, lane, graphMiddle, graphRowHeight)
-        : null)
-      .filter((path): path is GraphPath => path !== null)
-
-    maxLaneCount = Math.max(maxLaneCount, activeBefore.length, activeLanes.length, nodeLane + 1)
-
-    rows.push({
-      commit,
-      nodeLane,
-      nodeX: laneX(nodeLane),
-      branchNames: branchNamesForCommit(commit),
-      topPaths,
-      bottomPaths,
-      connectorPaths,
-    })
-  })
-
-  return {
-    rows,
-    width: Math.max(42, graphRailPadding * 2 + (maxLaneCount - 1) * graphLaneSpacing),
-    height: graphRowHeight,
-  }
-}
-
-function normalizedParents(commit: GitCommit): string[] {
-  const seen = new Set<string>()
-  return (commit.parents ?? []).filter((parent) => {
-    if (!parent || seen.has(parent)) return false
-    seen.add(parent)
-    return true
-  })
-}
-
-function firstAvailableLane(lanes: string[], start = 0): number {
-  for (let lane = start; lane < lanes.length; lane += 1) {
-    if (!lanes[lane]) return lane
-  }
-  for (let lane = 0; lane < start && lane < lanes.length; lane += 1) {
-    if (!lanes[lane]) return lane
-  }
-  return lanes.length
-}
-
-function trimTrailingEmptyLanes(lanes: string[]) {
-  while (lanes.length > 0 && !lanes[lanes.length - 1]) {
-    lanes.pop()
-  }
-}
-
 function laneX(lane: number): number {
   return graphRailPadding + lane * graphLaneSpacing
 }
 
-function makePath(id: string, lane: number, startY: number, endY: number): GraphPath {
-  const x = laneX(lane)
-  return { id, d: `M ${x} ${startY} V ${endY}`, lane }
+function rowY(row: number): number {
+  return (row + 0.5) * graphRowHeight
 }
 
-function makeConnectorPath(fromLane: number, toLane: number): string {
-  const fromX = laneX(fromLane)
-  const toX = laneX(toLane)
-  return `M ${fromX} ${graphMiddle} C ${fromX} ${graphMiddle + 10} ${toX} ${graphRowHeight - 10} ${toX} ${graphRowHeight}`
-}
-
-function laneColor(lane: number): string {
-  return `var(--graph-lane-${lane % 6})`
+function graphColor(color: number): string {
+  return `var(--graph-color-${color})`
 }
 
 function getErrorMessage(err: unknown): string {
@@ -655,106 +565,93 @@ watch(
 
     <div v-else class="graph-shell">
       <div class="graph-timeline" :style="graphTimelineStyle" aria-label="Commit timeline">
-        <div
-          v-if="hasWorkingChanges"
-          class="commit-row commit-row--ghost"
-          aria-label="Uncommitted changes"
-        >
-          <span class="graph-rail" aria-hidden="true">
-            <svg class="rail-svg" :viewBox="`0 0 ${graphLayout.width} ${graphLayout.height}`" focusable="false">
-              <path
-                class="rail-path rail-path--ghost"
-                :d="`M ${graphRailPadding} ${graphMiddle} V ${graphRowHeight}`"
-                :style="{ stroke: laneColor(0) }"
-              />
-              <circle
-                class="commit-node commit-node--ghost"
-                :cx="graphRailPadding"
-                :cy="graphMiddle"
-                r="5"
-                :style="{ stroke: laneColor(0) }"
-              />
-            </svg>
-          </span>
-          <span class="commit-card commit-card--ghost">
-            <span class="commit-topline">
-              <code>working tree</code>
-              <span>now</span>
+        <div class="graph-rows">
+          <div
+            v-if="hasWorkingChanges"
+            class="commit-row commit-row--ghost"
+            aria-label="Uncommitted changes"
+          >
+            <span class="commit-card commit-card--ghost">
+              <span class="commit-topline">
+                <code>working tree</code>
+                <span>now</span>
+              </span>
+              <strong>Uncommitted changes</strong>
+              <span class="commit-meta">
+                <span v-if="stagedCount > 0" class="change-pill change-pill--staged">{{ stagedCount }} staged</span>
+                <span v-if="unstagedCount > 0" class="change-pill change-pill--unstaged">{{ unstagedCount }} unstaged</span>
+              </span>
             </span>
-            <strong>Uncommitted changes</strong>
-            <span class="commit-meta">
-              <span v-if="stagedCount > 0" class="change-pill change-pill--staged">{{ stagedCount }} staged</span>
-              <span v-if="unstagedCount > 0" class="change-pill change-pill--unstaged">{{ unstagedCount }} unstaged</span>
-            </span>
-          </span>
-        </div>
+          </div>
 
-        <button
-          v-for="row in graphLayout.rows"
-          :key="row.commit.hash"
-          type="button"
-          class="commit-row"
-          :class="{ selected: row.commit.hash === selectedHash }"
-          @click="selectCommit(row.commit)"
-        >
-          <span class="graph-rail" aria-hidden="true">
-            <svg class="rail-svg" :viewBox="`0 0 ${graphLayout.width} ${graphLayout.height}`" focusable="false">
-              <path
-                v-for="path in row.topPaths"
-                :key="path.id"
-                class="rail-path"
-                :d="path.d"
-                :style="{ stroke: laneColor(path.lane) }"
-              />
-              <path
-                v-for="path in row.bottomPaths"
-                :key="path.id"
-                class="rail-path"
-                :d="path.d"
-                :style="{ stroke: laneColor(path.lane) }"
-              />
-              <path
-                v-for="path in row.connectorPaths"
-                :key="path.id"
-                class="rail-path rail-path--connector"
-                :d="path.d"
-                :style="{ stroke: laneColor(path.lane) }"
-              />
-              <circle
-                class="commit-node"
-                :cx="row.nodeX"
-                :cy="graphMiddle"
-                r="5"
-                :style="{ fill: laneColor(row.nodeLane) }"
-              />
-            </svg>
-          </span>
-
-          <span class="commit-card">
-            <span class="commit-topline">
-              <span class="commit-id">
-                <code>{{ row.commit.shortHash }}</code>
-                <span v-if="commitPipelines[row.commit.hash]" class="commit-pipelines">
-                  <PipelineStatusIcon
-                    v-for="pipeline in commitPipelines[row.commit.hash]"
-                    :key="pipeline.id"
-                    :look="PIPELINE_STATUS[pipeline.status]"
-                    :size="pipelineIconSize"
-                    :title="commitPipelineLabel(pipeline)"
-                  />
+          <button
+            v-for="row in commitRows"
+            :key="row.commit.hash"
+            type="button"
+            class="commit-row"
+            :class="{ selected: row.commit.hash === selectedHash }"
+            :style="{ '--commit-color': row.color }"
+            @click="selectCommit(row.commit)"
+          >
+            <span class="commit-card">
+              <span class="commit-topline">
+                <span class="commit-id">
+                  <code>{{ row.commit.shortHash }}</code>
+                  <span v-if="commitPipelines[row.commit.hash]" class="commit-pipelines">
+                    <PipelineStatusIcon
+                      v-for="pipeline in commitPipelines[row.commit.hash]"
+                      :key="pipeline.id"
+                      :look="PIPELINE_STATUS[pipeline.status]"
+                      :size="pipelineIconSize"
+                      :title="commitPipelineLabel(pipeline)"
+                    />
+                  </span>
+                </span>
+                <span :title="fullTime(unixSecondsToIso(row.commit.timestamp))">{{ timeAgo(unixSecondsToIso(row.commit.timestamp)) }}</span>
+              </span>
+              <strong>{{ row.commit.message }}</strong>
+              <span class="commit-meta">
+                <span>{{ row.commit.author }}</span>
+                <span v-for="branch in row.branchNames" :key="branch" class="branch-pill" :title="branch">
+                  {{ branch }}
                 </span>
               </span>
-              <span :title="fullTime(unixSecondsToIso(row.commit.timestamp))">{{ timeAgo(unixSecondsToIso(row.commit.timestamp)) }}</span>
             </span>
-            <strong>{{ row.commit.message }}</strong>
-            <span class="commit-meta">
-              <span>{{ row.commit.author }}</span>
-              <span v-for="branch in row.branchNames" :key="branch" class="branch-pill">
-                {{ branch }}
-              </span>
-            </span>
-          </span>
-        </button>
+          </button>
+
+          <svg class="graph-rail" :width="graphWidth" :height="graphHeight" aria-hidden="true" focusable="false">
+            <rect
+              v-for="(band, index) in graphLayout.bands"
+              :key="`band-${index}`"
+              class="graph-band"
+              :x="laneX(band.lane) - graphBandWidth / 2"
+              :y="rowY(band.from) - graphBandReach"
+              :width="graphBandWidth"
+              :height="rowY(band.to) - rowY(band.from) + graphBandReach * 2"
+              :rx="graphBandWidth / 2"
+              :style="{ fill: graphColor(band.color) }"
+            />
+            <path
+              v-for="(line, index) in graphLines"
+              :key="`line-${index}`"
+              class="graph-line"
+              :class="{ 'graph-line--working': line.dashed }"
+              :d="line.d"
+              :style="{ stroke: line.color }"
+            />
+            <g
+              v-for="(node, row) in graphLayout.nodes"
+              :key="`node-${row}`"
+              class="graph-node"
+              :class="`graph-node--${node.kind}`"
+              :style="{ '--node-color': graphColor(node.color) }"
+            >
+              <circle v-if="node.head" class="graph-node-head" :cx="laneX(node.lane)" :cy="rowY(row)" r="9" />
+              <circle class="graph-node-dot" :cx="laneX(node.lane)" :cy="rowY(row)" r="5" />
+              <circle v-if="node.kind === 'merge'" class="graph-node-core" :cx="laneX(node.lane)" :cy="rowY(row)" r="2" />
+            </g>
+          </svg>
+        </div>
       </div>
     </div>
   </section>

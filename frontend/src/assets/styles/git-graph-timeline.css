@@ -1,5 +1,6 @@
 .graph-timeline {
   --graph-column-width: 42px;
+  --graph-row-height: 50px;
   /* Room beside each hash for its commit's pipeline statuses. */
   --commit-pipelines-width: 0px;
   flex: 1;
@@ -9,46 +10,73 @@
   background: var(--ide-surface-bg);
 }
 
+.graph-rows {
+  position: relative;
+}
+
+/* Every row is as high as the graph draws it, whatever it holds. */
 .commit-row {
   width: 100%;
+  height: var(--graph-row-height);
   display: grid;
-  grid-template-columns: var(--graph-column-width) minmax(0, 1fr);
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  padding-left: var(--graph-column-width);
   color: inherit;
   text-align: left;
 }
 
+/* Drawn over the rows as one picture, so lines run from row to row without
+   a seam; a click on it is the row's. */
 .graph-rail {
-  position: relative;
-  width: var(--graph-column-width);
-  min-height: 50px;
-}
-
-.rail-svg {
   position: absolute;
   top: 0;
   left: 0;
-  width: 100%;
-  height: 100%;
   overflow: visible;
   pointer-events: none;
 }
 
-.rail-path {
+/* Behind a branch's own commits, from its first to its last. */
+.graph-band {
+  opacity: 0.12;
+}
+
+.graph-line {
   fill: none;
   stroke-width: 2px;
   stroke-linecap: round;
   stroke-linejoin: round;
-  opacity: 0.84;
 }
 
-.rail-path--connector {
-  opacity: 0.94;
+.graph-line--working {
+  stroke-dasharray: 5 4;
+  opacity: 0.6;
 }
 
-.commit-node {
-  stroke: var(--bg-void);
+.graph-node-dot {
+  fill: var(--node-color);
+  stroke: var(--ide-surface-bg);
   stroke-width: 2px;
+}
+
+.graph-node--merge .graph-node-dot {
+  fill: var(--ide-surface-bg);
+  stroke: var(--node-color);
+}
+
+.graph-node-core {
+  fill: var(--node-color);
+}
+
+.graph-node--working .graph-node-dot {
+  fill: var(--ide-surface-bg);
+  stroke: var(--node-color);
+  stroke-dasharray: 3 2;
+}
+
+.graph-node-head {
+  fill: var(--node-color);
+  opacity: 0.3;
 }
 
 .commit-card {
@@ -59,7 +87,6 @@
     auto;
   align-items: center;
   gap: var(--space-2);
-  align-self: center;
   min-height: 36px;
   padding: var(--space-1) var(--space-3);
   border: 0.5px solid var(--border-subtle);
@@ -94,9 +121,9 @@
 
 .commit-meta {
   min-width: 0;
-  flex-wrap: wrap;
+  overflow: hidden;
   gap: var(--space-1);
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .commit-meta > span:first-child {
@@ -118,16 +145,16 @@
   gap: 3px;
 }
 
+/* In its commit's colour on the graph. */
 .branch-pill {
   max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   padding: 0 5px;
-  border: 0.5px solid var(--success-border);
+  border: 0.5px solid color-mix(in srgb, var(--commit-color) 55%, transparent);
   border-radius: var(--radius-sm);
-  color: var(--graph-tertiary);
-  background: var(--success-bg);
+  color: var(--commit-color);
   font-family: var(--font-mono);
 }
 
@@ -181,16 +208,6 @@
   border-color: var(--border-default);
   background: transparent;
   opacity: 0.72;
-}
-
-.commit-node--ghost {
-  fill: var(--bg-void);
-  stroke-dasharray: 3 2;
-}
-
-.rail-path--ghost {
-  stroke-dasharray: 5 3;
-  opacity: 0.5;
 }
 
 .commit-card--ghost .commit-topline code {

@@ -994,7 +994,14 @@ func readWorkspaceFile(path string) (string, error) {
 }
 
 func gitLogArgs(count string, allBranches bool) []string {
-	args := []string{"log", "--topo-order", "--format=%H%n%h%n%P%n%an%n%ae%n%at%n%s", "-n", count}
+	// Across branches, newest first, so that work on one shows among the
+	// work on others at the time it was done; a commit never comes after its
+	// parents in either order.
+	order := "--topo-order"
+	if allBranches {
+		order = "--date-order"
+	}
+	args := []string{"log", order, "--format=%H%n%h%n%P%n%an%n%ae%n%at%n%s", "-n", count}
 	if allBranches {
 		args = append(args, "--all")
 	}
