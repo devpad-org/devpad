@@ -11,6 +11,7 @@ const (
 	openAIGPT6InputBudgetTokens     = 922000
 	long256KInputBudgetTokens       = 256000
 	mistralLarge4InputBudgetTokens  = 1000000
+	mistral5InputBudgetTokens       = 1000000
 	minimaxLongInputBudgetTokens    = 1000000
 	moonshotK3InputBudgetTokens     = 1000000
 )
@@ -80,6 +81,9 @@ func openAIInputBudget(model string) int {
 }
 
 func mistralInputBudget(model string) int {
+	if strings.Contains(model, "mistral-5-") {
+		return mistral5InputBudgetTokens
+	}
 	if strings.Contains(model, "mistral-large-4") {
 		return mistralLarge4InputBudgetTokens
 	}
@@ -126,6 +130,11 @@ func knownModelInputBudget(model string) (int, bool) {
 	case "mistral-large-4",
 		"mistral-large-4-0":
 		return mistralLarge4InputBudgetTokens, true
+	case "mistral-5-nano",
+		"mistral-5-0-nano",
+		"mistral-5-flash",
+		"mistral-5-0-flash":
+		return mistral5InputBudgetTokens, true
 	case "kimi-k3",
 		"kimi-k3.1-pro":
 		return moonshotK3InputBudgetTokens, true
