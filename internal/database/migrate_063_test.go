@@ -24,7 +24,7 @@ func TestMigration063GivesProjectsTheirWorkspaceServices(t *testing.T) {
 		{`INSERT INTO users (id, username, email, password) VALUES (1, 'owner', 'owner@example.com', 'x')`, nil},
 		{`INSERT INTO projects (id, user_id, name, status) VALUES (1, 1, 'shop', 'ready')`, nil},
 		{`INSERT INTO projects (id, user_id, name, status) VALUES (2, 1, 'blog', 'ready')`, nil},
-		// The project workspace, a task sandbox, and a standalone workspace.
+		// The project workspace, a task sandbox, and a workspace without a project.
 		{`INSERT INTO workspaces (id, user_id, name, project_id, kind) VALUES (1, 1, 'shop', 1, 'interactive')`, nil},
 		{`INSERT INTO workspaces (id, user_id, name, project_id, kind, branch) VALUES (2, 1, 'shop: cart', 1, 'task', 'cart')`, nil},
 		{`INSERT INTO workspaces (id, user_id, name) VALUES (3, 1, 'old')`, nil},
@@ -42,9 +42,8 @@ func TestMigration063GivesProjectsTheirWorkspaceServices(t *testing.T) {
 		}
 	}
 
-	if err := db.Migrate(); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	// Workspace 3 has no project, as one could before 091, which refuses it.
+	migrateUntil(t, db, "091")
 
 	rows, err := db.conn.Query(`SELECT project_id, service_type, COALESCE(license_acceptance, '') FROM project_services ORDER BY project_id, service_type`)
 	if err != nil {
@@ -67,7 +66,7 @@ func TestMigration063GivesProjectsTheirWorkspaceServices(t *testing.T) {
 		}
 	}
 	// Only the project workspace's services: never a sandbox's or a
-	// standalone workspace's.
+	// workspace without a project's.
 	if want := []string{"postgres", "sqlserver"}; !slices.Equal(got, want) {
 		t.Fatalf("expected project services %v, got %v", want, got)
 	}

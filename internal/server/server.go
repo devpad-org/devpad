@@ -19,6 +19,7 @@ import (
 	"github.com/devpad-org/devpad/internal/dockerfile"
 	"github.com/devpad-org/devpad/internal/docs"
 	"github.com/devpad-org/devpad/internal/encrypt"
+	"github.com/devpad-org/devpad/internal/forge"
 	"github.com/devpad-org/devpad/internal/gitbridge"
 	"github.com/devpad-org/devpad/internal/mergerequest"
 	"github.com/devpad-org/devpad/internal/pipeline"
@@ -62,9 +63,9 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
-	// Encryption cipher for secrets (SSH private keys and AI provider keys).
-	// Devpad never makes one up: secrets sealed with a key that is gone
-	// with the process could not be read after a restart.
+	// Encryption cipher for secrets (SSH private keys, AI provider keys and
+	// forge tokens). Devpad never makes one up: secrets sealed with a key
+	// that is gone with the process could not be read after a restart.
 	cipher, err := newCipher(cfg.EncryptionKey)
 	if err != nil {
 		return nil, err
@@ -128,11 +129,19 @@ func New(cfg Config) (*Server, error) {
 
 	// Project layer (canonical repos and the sandboxes seeded from them)
 	projectRepo := project.NewRepository(db.Conn())
-	projectService := project.NewService(projectRepo, containerManager, workspaceService, userRepo, cipher, settingsService)
+	projectService := project.NewService(projectRepo, containerManager, workspaceService, userRepo, cipher)
 	projectHandler := project.NewHandler(projectService)
 	projectService.SetSidecarServices(wsServiceService)
 	workspaceService.SetStartHook(projectService)
 	projectServicesHandler := wsservice.NewProjectHandler(wsServiceService, projectService, workspaceService)
+
+	// Forge layer (users' accounts on GitHub and GitLab)
+	issueTasks := &forgeTasks{}
+	forgeService, err := forge.NewService(forge.NewRepository(db.Conn()), cipher, forgeProjects{projectService}, issueTasks, forge.KnownHosts())
+	if err != nil {
+		return nil, fmt.Errorf("creating forge service: %w", err)
+	}
+	forgeHandler := forge.NewHandler(forgeService)
 
 	// AI layer
 	aiModule := ai.NewModule(db.Conn(), workspaceService, cipher)
@@ -146,7 +155,9 @@ func New(cfg Config) (*Server, error) {
 		Conversations: aiModule.ConversationService,
 		Defaults:      aiModule.AgentDefaults,
 		Budgets:       aiModule.BudgetDefaults,
+		Issues:        taskIssues{forgeService},
 	})
+	issueTasks.tasks = taskService
 	aiModule.OnAgentRunFinished(taskService.RunFinished)
 	taskHandler := task.NewHandler(taskService)
 
@@ -161,6 +172,7 @@ func New(cfg Config) (*Server, error) {
 		Defaults:      aiModule.AgentDefaults,
 		Budgets:       aiModule.BudgetDefaults,
 		Models:        aiModule.CatalogService,
+		PullRequests:  mergeRequestForges{forges: forgeService},
 	})
 	taskService.SetReviewHook(mrService)
 	projectService.AddBranchListener(mrService)
@@ -252,7 +264,7 @@ func New(cfg Config) (*Server, error) {
 		log.Printf("reconciling interrupted pipelines: %v", err)
 	}
 	if err := projectService.Reconcile(context.Background()); err != nil {
-		log.Printf("finishing interrupted workspace conversions: %v", err)
+		log.Printf("resuming project setup runs and environment builds: %v", err)
 	}
 	if err := taskService.Reconcile(context.Background()); err != nil {
 		log.Printf("reconciling in-progress tasks: %v", err)
@@ -282,6 +294,7 @@ func New(cfg Config) (*Server, error) {
 		wsServices:      wsServiceHandler,
 		projectServices: projectServicesHandler,
 		project:         projectHandler,
+		forge:           forgeHandler,
 		pipeline:        pipelineHandler,
 		task:            taskHandler,
 		mr:              mrHandler,
@@ -509,6 +522,7 @@ type routeHandlers struct {
 	projectServices *wsservice.ProjectHandler
 	pipeline        *pipeline.Handler
 	project         *project.Handler
+	forge           *forge.Handler
 	task            *task.Handler
 	mr              *mergerequest.Handler
 	gitBridge       *gitbridge.Handler
@@ -544,6 +558,10 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("GET /api/settings/git-identity", h.authMiddleware.RequireAuth(http.HandlerFunc(h.settings.HandleGetGitIdentity)))
 	mux.Handle("PUT /api/settings/git-identity", h.authMiddleware.RequireAuth(http.HandlerFunc(h.settings.HandleUpdateGitIdentity)))
 	mux.Handle("GET /api/settings/ssh-key", h.authMiddleware.RequireAuth(http.HandlerFunc(h.settings.HandleGetSSHKey)))
+	mux.Handle("GET /api/settings/forges", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleListAccounts)))
+	mux.Handle("PUT /api/settings/forges/{host}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleConnect)))
+	mux.Handle("POST /api/settings/forges/{host}/check", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleCheck)))
+	mux.Handle("DELETE /api/settings/forges/{host}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleDisconnect)))
 	mux.Handle("POST /api/settings/ssh-key/generate", h.authMiddleware.RequireAuth(http.HandlerFunc(h.settings.HandleGenerateSSHKey)))
 
 	// Admin API routes
@@ -624,8 +642,15 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("GET /api/projects/{id}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleGet)))
 	mux.Handle("PUT /api/projects/{id}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleUpdate)))
 	mux.Handle("DELETE /api/projects/{id}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleDelete)))
+	mux.Handle("GET /api/projects/{id}/forge", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleProjectRepo)))
+	mux.Handle("PUT /api/projects/{id}/forge/fork", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleSetProjectFork)))
+	mux.Handle("POST /api/projects/{id}/forge/fork", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleCreateProjectFork)))
+	mux.Handle("POST /api/projects/{id}/forge/parent", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleUseParent)))
+	mux.Handle("GET /api/projects/{id}/forge/issues", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleProjectIssues)))
+	mux.Handle("GET /api/projects/{id}/forge/issues/{number}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleProjectIssue)))
 	mux.Handle("GET /api/projects/{id}/branches", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleBranches)))
 	mux.Handle("PUT /api/projects/{id}/branches", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleSetBranches)))
+	mux.Handle("PUT /api/projects/{id}/contribution", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleSetLandsThroughPullRequests)))
 	mux.Handle("DELETE /api/projects/{id}/branches/{branch...}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleDeleteBranch)))
 	mux.Handle("PUT /api/projects/{id}/pipeline", h.authMiddleware.RequireAuth(http.HandlerFunc(h.pipeline.HandleSetConfig)))
 	mux.Handle("GET /api/projects/{id}/pipelines", h.authMiddleware.RequireAuth(http.HandlerFunc(h.pipeline.HandleList)))
@@ -663,8 +688,6 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("POST /api/projects/{id}/services/adopt", h.authMiddleware.RequireAuth(http.HandlerFunc(h.projectServices.HandleAdopt)))
 	mux.Handle("POST /api/projects/{id}/workspace/services", h.authMiddleware.RequireAuth(http.HandlerFunc(h.projectServices.HandleAddToWorkspace)))
 	mux.Handle("GET /api/projects/{id}/git-activity", h.authMiddleware.RequireAuth(http.HandlerFunc(h.gitBridge.HandleActivity)))
-	mux.Handle("GET /api/workspaces/{id}/conversion", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleDiscoverConversion)))
-	mux.Handle("POST /api/workspaces/{id}/convert", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleConvertWorkspace)))
 	mux.Handle("GET /api/projects/{id}/conversion", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleConversionNotice)))
 	mux.Handle("POST /api/projects/{id}/conversion/dismiss", h.authMiddleware.RequireAuth(http.HandlerFunc(h.project.HandleDismissConversionNotice)))
 	mux.Handle("GET /api/projects/{id}/tasks", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleList)))
@@ -679,6 +702,7 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("POST /api/projects/{id}/tasks/{taskId}/cancel-start", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleCancelStart)))
 	mux.Handle("POST /api/projects/{id}/tasks/{taskId}/links", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleLink)))
 	mux.Handle("DELETE /api/projects/{id}/tasks/{taskId}/links/{otherId}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleUnlink)))
+	mux.Handle("GET /api/projects/{id}/tasks/{taskId}/issue", h.authMiddleware.RequireAuth(http.HandlerFunc(h.forge.HandleTaskIssue)))
 	mux.Handle("GET /api/projects/{id}/tasks/{taskId}/comments", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleListComments)))
 	mux.Handle("POST /api/projects/{id}/tasks/{taskId}/comments", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleAddComment)))
 	mux.Handle("PUT /api/projects/{id}/tasks/{taskId}/comments/{commentId}", h.authMiddleware.RequireAuth(http.HandlerFunc(h.task.HandleEditComment)))
@@ -698,6 +722,12 @@ func registerRoutes(mux *http.ServeMux, h routeHandlers) {
 	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/close", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandleClose)))
 	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/resolve-conflicts", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandleResolveConflicts)))
 	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/send-back", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandleSendBack)))
+	mux.Handle("GET /api/projects/{id}/merge-requests/{mrId}/pull-request", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandlePullRequestDraft)))
+	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/pull-request", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandleOpenPullRequest)))
+	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/pull-request/seen", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandlePullRequestSeen)))
+	mux.Handle("GET /api/projects/{id}/merge-requests/{mrId}/pull-request/text", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandlePullRequestText)))
+	mux.Handle("POST /api/projects/{id}/merge-requests/{mrId}/pull-request/update", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandleUpdatePullRequest)))
+	mux.Handle("GET /api/pull-requests/attention", h.authMiddleware.RequireAuth(http.HandlerFunc(h.mr.HandlePullRequestAttention)))
 
 	// AI API routes
 	mux.Handle("GET /api/ai/models", h.authMiddleware.RequireAuth(http.HandlerFunc(h.ai.HandleListModels)))
@@ -794,7 +824,7 @@ func validateDomains(cfg Config) error {
 // seal secrets with a key that is lost when it stops.
 func newCipher(key string) (*encrypt.Cipher, error) {
 	if key == "" {
-		return nil, fmt.Errorf("an encryption key is required: set --encryption-key or DEVPAD_ENCRYPTION_KEY to a key made once with 'openssl rand -hex 32' and keep it, since SSH and AI provider keys sealed with it cannot be read with any other")
+		return nil, fmt.Errorf("an encryption key is required: set --encryption-key or DEVPAD_ENCRYPTION_KEY to a key made once with 'openssl rand -hex 32' and keep it, since SSH keys, AI provider keys and forge tokens sealed with it cannot be read with any other")
 	}
 	cipher, err := encrypt.NewCipher(key)
 	if err != nil {

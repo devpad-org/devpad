@@ -34,6 +34,8 @@ export interface SavedGitIdentity extends GitIdentity {
 
 export interface UserPreferences {
   diffViewSideBySide: boolean
+  // The editor wraps long lines to its width.
+  editorWordWrap: boolean
   // A theme id from @/theme.
   theme: string
 }

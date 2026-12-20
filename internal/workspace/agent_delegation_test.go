@@ -62,7 +62,7 @@ func setupAgentBackedWorkspace(t *testing.T, agentHandler http.HandlerFunc) (Ser
 	svc := NewService(repo, &mockContainerManager{ipOverride: host}, userRepo, cipher)
 	svc.(*service).agentPort = port
 
-	ws, err := createLegacyWorkspace(context.Background(), svc, 1, "Agent Backed", "")
+	ws, err := createBareWorkspace(context.Background(), svc, 1, "Agent Backed", "")
 	if err != nil {
 		t.Fatalf("creating workspace: %v", err)
 	}

@@ -36,6 +36,11 @@ const protectedSet = ref(new Set<string>())
 // The protected branches a task's merge request merges into once a review
 // agent approves it.
 const autoMergeSet = ref(new Set<string>())
+// Changes land through pull requests, so no merge request merges into a
+// protected branch, automatically or not, and the ticks are off.
+const noLocalMerges = computed(() => !!store.project?.landsThroughPullRequests)
+const NO_LOCAL_MERGES =
+  'Changes land through pull requests in this project, so nothing merges into its protected branches in devpad, automatically or not.'
 // The protected branches that run the project's pipeline, and whose merge
 // requests do.
 const pipelineSet = ref(new Set<string>())
@@ -412,11 +417,12 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                       <span class="check" aria-hidden="true"><MrIcon name="check" :size="12" :stroke-width="3" /></span>
                       <span class="toggle-text" aria-hidden="true">Run pipelines</span>
                     </label>
-                    <label class="row-toggle toggle-merge">
+                    <label class="row-toggle toggle-merge" :class="{ 'toggle-off': noLocalMerges }" :title="noLocalMerges ? NO_LOCAL_MERGES : undefined">
                       <input
                         type="checkbox"
                         class="toggle-input"
                         :checked="autoMergeSet.has(b)"
+                        :disabled="noLocalMerges"
                         :aria-label="`Merge automatically into ${b}`"
                         @change="toggleAutoMerge(b, checked($event))"
                       />
@@ -454,7 +460,8 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                 </div>
                 <div class="legend-item">
                   <dt><MrIcon name="merged" :size="12" /> Merge automatically</dt>
-                  <dd>
+                  <dd v-if="noLocalMerges">{{ NO_LOCAL_MERGES }}</dd>
+                  <dd v-else>
                     A task's merge request into a ticked branch merges as soon as a review agent approves it, and its pipeline passes where one guards the branch, with no one
                     looking first. Never tick a release branch such as <span class="mono">main</span>.
                   </dd>
@@ -590,7 +597,8 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
   font-weight: 600;
   line-height: 1.4;
 }
@@ -601,7 +609,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 .modal-subtitle {
   margin-top: 2px;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 
@@ -661,7 +669,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -672,7 +680,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 .group-lead {
   margin-top: 2px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
   color: var(--text-tertiary);
 }
@@ -686,7 +694,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   border-radius: 999px;
   background: var(--bg-neutral);
   color: var(--text-secondary);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
@@ -701,7 +709,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .branch-name {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
   color: var(--text-primary);
 }
@@ -710,7 +718,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   flex-shrink: 0;
   padding: 0 6px;
   border-radius: var(--radius-sm);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   line-height: 1.6;
 }
@@ -769,7 +777,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .matrix-head {
   min-height: 32px;
   border-bottom: 0.5px solid var(--border-subtle);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   color: var(--text-tertiary);
 }
@@ -835,7 +843,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
 }
 
 .fact-ok {
@@ -907,6 +915,12 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   transform: none;
 }
 
+/* No tick here can take: changes land through pull requests. */
+.toggle-off {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 .toggle-input:focus-visible + .check {
   box-shadow: 0 0 0 3px var(--accent-glow), 0 0 0 1px var(--accent-border);
 }
@@ -914,7 +928,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 /* The column heads say what a tick is on a wide screen. */
 .toggle-text {
   display: none;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -928,7 +942,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   padding: 0 var(--space-2);
   border: 0.5px solid transparent;
   border-radius: var(--radius-md);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-secondary);
   white-space: nowrap;
@@ -956,7 +970,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   align-items: flex-start;
   gap: var(--space-2);
   margin: var(--space-3) 0 0;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .notice-row .mr-icon {
@@ -985,7 +999,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   align-items: center;
   gap: 6px;
   margin-bottom: 2px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -995,7 +1009,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .legend dd {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
   color: var(--text-tertiary);
 }
@@ -1027,7 +1041,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   border: none;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .search input:focus {
@@ -1079,7 +1093,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .other-note {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 
@@ -1123,7 +1137,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   gap: var(--space-2);
   flex: 1;
   min-width: 0;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--error);
   overflow-wrap: anywhere;
 }
@@ -1145,7 +1159,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   padding: var(--space-4) var(--space-3);
   border: 0.5px dashed var(--border-subtle);
   border-radius: var(--radius-md);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   text-align: center;
 }
@@ -1167,7 +1181,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .footer-status {

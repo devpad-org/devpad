@@ -8,13 +8,33 @@ import { fullTime, timeAgo } from '@/utils/time'
 import PipelineStatusIcon from '@/components/pipeline/PipelineStatusIcon.vue'
 import { GATE_OVERRIDDEN, PIPELINE_OUTCOME, PIPELINE_STATUS, sourceLabel, triggerLabel } from '@/components/pipeline/pipelineFormat'
 import MrCommits from './MrCommits.vue'
+import MrForgeActions from './MrForgeActions.vue'
+import MrForgeThread from './MrForgeThread.vue'
 import MrThread from './MrThread.vue'
-import { authorIcon, authorName, autoMergeReason, errorText, plural, pushSummary, reviewAction, reviewIcon, reviewTone, shortSha } from './format'
+import {
+  authorIcon,
+  authorName,
+  autoMergeReason,
+  errorText,
+  forgeAuthor,
+  forgePlace,
+  forgeReviewAction,
+  forgeReviewIcon,
+  forgeReviewTone,
+  plural,
+  pushSummary,
+  reviewAction,
+  reviewIcon,
+  reviewTone,
+  shortSha,
+} from './format'
 import { useMergeRequest, type TimelineItem } from './useMergeRequest'
 
 // The merge request's timeline: opened with its first commits, each push of
 // more, each review's verdict, every thread, on a line or on the whole
-// change, and how it ended, saying when you merged it over its pipeline.
+// change, and how it ended, saying when you merged it over its pipeline;
+// and its pull request's reviews and threads on the forge, which only the
+// forge answers, and which you can pick to send back to the task's agent.
 // It can show only the threads still open, and ends with a box for a new
 // comment.
 const {
@@ -52,6 +72,8 @@ function itemKey(item: TimelineItem): string {
   if (item.kind === 'review') return `review-${item.review.id}`
   if (item.kind === 'push') return `push-${item.event.push.id}`
   if (item.kind === 'pipeline') return `pipeline-${item.pipeline.id}`
+  if (item.kind === 'forge-review') return `forge-review-${item.forge.review.id}`
+  if (item.kind === 'forge-thread') return `forge-thread-${item.thread.root.id}`
   return `thread-${item.thread.root.id}`
 }
 
@@ -175,6 +197,51 @@ async function submitComment() {
           </span>
         </li>
 
+        <li v-else-if="item.kind === 'forge-review'" class="event">
+          <span class="event-node" :class="`tone-${forgeReviewTone(item.forge.review)}`">
+            <MrIcon :name="forgeReviewIcon(item.forge.review)" :size="13" />
+          </span>
+          <article class="card review-card" :class="`edge-${forgeReviewTone(item.forge.review)}`">
+            <div class="card-header">
+              <span class="avatar avatar-forge">
+                <MrIcon :name="item.forge.review.bot ? 'bot' : 'user'" :size="13" />
+              </span>
+              <span class="card-header-text">
+                <strong>{{ forgeAuthor(item.forge.review) }}</strong>
+                <span>{{ forgeReviewAction(item.forge.review) }}</span>
+                <span class="muted" :title="fullTime(item.forge.review.createdAt)">&middot; {{ timeAgo(item.forge.review.createdAt) }}</span>
+              </span>
+              <span class="card-header-end">
+                <span v-if="item.forge.review.own" class="tag" title="Your own account on the forge, which opened the pull request">you</span>
+                <span v-else-if="item.forge.review.maintainer" class="tag tag-maintainer" title="One of the upstream's own people">maintainer</span>
+                <span v-if="item.forge.threads.length" class="tag">{{ plural(item.forge.threads.length, 'comment') }}</span>
+              </span>
+            </div>
+            <div v-if="item.forge.review.body || item.forge.threads.length || item.forge.repliedIn.length" class="card-body forge-review-body">
+              <MarkdownMessage v-if="item.forge.review.body" :content="item.forge.review.body" literal-html />
+              <p v-if="item.forge.review.bodyCut" class="form-hint">
+                It goes on past what devpad keeps:
+                <a class="text-button" :href="item.forge.review.url" target="_blank" rel="noopener noreferrer">read the rest on the forge</a>.
+              </p>
+              <MrForgeThread v-for="t in item.forge.threads" :key="t.root.id" :thread="t" />
+              <p v-if="item.forge.repliedIn.length" class="form-hint">
+                Also replied in {{ item.forge.repliedIn.length === 1 ? 'a thread' : `${item.forge.repliedIn.length} threads` }}
+                started earlier, which {{ item.forge.repliedIn.length === 1 ? 'shows' : 'show' }} where
+                {{ item.forge.repliedIn.length === 1 ? 'it starts' : 'each starts' }}:
+                {{ item.forge.repliedIn.map((t) => forgePlace(t.root)).join(', ') }}.
+              </p>
+            </div>
+            <MrForgeActions :comment="item.forge.review" what="review and its comments" class="forge-review-actions" />
+          </article>
+        </li>
+
+        <li v-else-if="item.kind === 'forge-thread'" class="event">
+          <span class="event-node" :class="item.thread.root.resolved ? 'tone-success' : 'tone-neutral'">
+            <MrIcon :name="item.thread.root.resolved ? 'check-circle' : 'comment'" :size="13" />
+          </span>
+          <MrForgeThread :thread="item.thread" />
+        </li>
+
         <li v-else-if="item.kind === 'thread'" class="event">
           <span class="event-node" :class="item.thread.root.resolvedBy ? 'tone-success' : 'tone-neutral'">
             <MrIcon :name="item.thread.root.resolvedBy ? 'check-circle' : 'comment'" :size="13" />
@@ -290,7 +357,7 @@ async function submitComment() {
 }
 
 .event-line {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
 }
 
@@ -347,7 +414,7 @@ async function submitComment() {
   padding: 0 5px;
   border-radius: var(--radius-sm);
   background: var(--bg-neutral);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -386,6 +453,21 @@ async function submitComment() {
 
 .watch-link {
   margin-top: var(--space-3);
+}
+
+.forge-review-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.forge-review-body .form-hint {
+  margin: 0;
+}
+
+.forge-review-actions {
+  padding: var(--space-2) var(--space-3);
+  border-top: 0.5px solid var(--border-hairline);
 }
 
 .timeline-empty {

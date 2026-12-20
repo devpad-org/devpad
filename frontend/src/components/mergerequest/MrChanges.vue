@@ -265,7 +265,7 @@ onMounted(() => {
   padding: 0 6px;
   border-radius: var(--radius-sm);
   background: var(--bg-neutral);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   text-transform: capitalize;
 }
@@ -274,7 +274,7 @@ onMounted(() => {
   flex: 1;
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
@@ -288,7 +288,7 @@ onMounted(() => {
   align-items: center;
   gap: 6px;
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .file-bar-end {
@@ -306,7 +306,7 @@ onMounted(() => {
 .pager-count {
   min-width: 44px;
   text-align: center;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -407,7 +407,7 @@ onMounted(() => {
   padding: 0 var(--space-4);
   border-bottom: 0.5px solid var(--border-hairline);
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   text-align: left;
 }
 

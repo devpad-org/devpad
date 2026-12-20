@@ -77,7 +77,7 @@ func TestPipelineRunsInDocker(t *testing.T) {
 	users := auth.NewUserRepository(conn)
 	workspaces := workspace.NewService(workspace.NewRepository(conn), docker, users, cipher)
 	services := wsservice.NewService(wsservice.NewRepository(conn), docker)
-	projects := project.NewService(project.NewRepository(conn), docker, workspaces, users, cipher, nil)
+	projects := project.NewService(project.NewRepository(conn), docker, workspaces, users, cipher)
 	projects.SetSidecarServices(services)
 
 	p, err := projects.Create(ctx, userID, project.CreateInput{Name: "pipeline-e2e", DefaultBranch: "main"})

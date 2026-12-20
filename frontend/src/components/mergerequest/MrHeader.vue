@@ -3,14 +3,44 @@ import DocLink from '@/components/DocLink.vue'
 import { computed } from 'vue'
 import MrIcon from '@/components/project/MrIcon.vue'
 import { fullTime, timeAgo } from '@/utils/time'
+import MrPullRequestPopover from './MrPullRequestPopover.vue'
 import MrSendBackPopover from './MrSendBackPopover.vue'
 import { useMergeRequest } from './useMergeRequest'
 
-// The modal's header: the merge request's title, state and branches, with
-// the actions that move it along: review again, send back to the task's agent.
+// The modal's header: the merge request's title, state and branches, and
+// the pull request it became, with the actions that move it along: review
+// again, send back to the task's agent, open a pull request upstream. In a
+// contribution project the pull request is the merge card's main action
+// instead.
 const emit = defineEmits<{ close: [] }>()
 
-const { mr, isOpen, busy, statusIcon, pendingAgentReview, latestAgentReview, rereviewModel, canSendBack, taskWorking, rereview } = useMergeRequest()
+const {
+  mr,
+  isOpen,
+  busy,
+  statusIcon,
+  pendingAgentReview,
+  latestAgentReview,
+  rereviewModel,
+  canSendBack,
+  canOpenPullRequest,
+  mergesLocally,
+  taskWorking,
+  rereview,
+} = useMergeRequest()
+
+// Opening a pull request is offered here beside merging, where merging is
+// the merge card's.
+const pullRequestHere = computed(() => canOpenPullRequest.value && mergesLocally.value)
+
+// The pull request's link says how it stands upstream.
+const pullRequestLabel = computed(() => {
+  const pr = mr.value?.pullRequest
+  if (!pr) return ''
+  if (pr.state === 'merged') return 'Merged pull request'
+  if (pr.state === 'closed') return 'Closed pull request'
+  return pr.draft ? 'Draft pull request' : 'Pull request'
+})
 
 // The task's agent is about to change the branch, so a review now would be
 // of a commit on its way out.
@@ -48,9 +78,21 @@ const rereviewHint = computed(() => {
           <MrIcon name="clock" :size="12" />
           opened {{ timeAgo(mr.createdAt) }}
         </span>
+        <a
+          v-if="mr.pullRequest"
+          class="summary-item pr-link"
+          :href="mr.pullRequest.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          :title="`Opened ${fullTime(mr.pullRequest.openedAt)} from ${mr.pullRequest.headRepo}`"
+        >
+          <MrIcon name="external" :size="12" />
+          {{ pullRequestLabel }} #{{ mr.pullRequest.number }} on
+          <span class="mono">{{ mr.pullRequest.repo }}</span>
+        </a>
       </div>
     </div>
-    <div v-if="isOpen && (latestAgentReview || canSendBack)" class="header-actions">
+    <div v-if="isOpen && (latestAgentReview || canSendBack || pullRequestHere)" class="header-actions">
       <button
         v-if="latestAgentReview"
         class="btn btn-secondary btn-sm"
@@ -63,6 +105,7 @@ const rereviewHint = computed(() => {
         Re-review
       </button>
       <MrSendBackPopover v-if="canSendBack" />
+      <MrPullRequestPopover v-if="pullRequestHere" />
     </div>
     <button class="modal-close" aria-label="Close" title="Close (Esc)" @click="emit('close')">
       <MrIcon name="close" :size="16" />
@@ -76,7 +119,8 @@ const rereviewHint = computed(() => {
 <style scoped>
 .modal-title {
   margin: var(--space-1) 0 var(--space-2);
-  font-size: 1.1rem;
+  font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
 }
 
 .summary {
@@ -84,7 +128,7 @@ const rereviewHint = computed(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -96,7 +140,20 @@ const rereviewHint = computed(() => {
 }
 
 .summary-item .mr-icon {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
+}
+
+.pr-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.pr-link:hover {
+  text-decoration: underline;
+}
+
+.pr-link .mr-icon {
+  color: inherit;
 }
 
 .state-pill {
@@ -106,15 +163,15 @@ const rereviewHint = computed(() => {
   padding: 1px var(--space-2) 1px 6px;
   border-radius: 999px;
   border: 0.5px solid transparent;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   text-transform: capitalize;
 }
 
 .state-open {
-  color: var(--accent-blue);
-  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent-blue) 30%, transparent);
+  color: var(--hue-blue);
+  background: color-mix(in srgb, var(--hue-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--hue-blue) 30%, transparent);
 }
 
 .state-merged {
@@ -126,7 +183,7 @@ const rereviewHint = computed(() => {
 .state-closed {
   color: var(--text-secondary);
   background: var(--bg-neutral);
-  border-color: var(--border-default);
+  border-color: var(--border-subtle);
 }
 
 .branch-chip {
@@ -137,21 +194,21 @@ const rereviewHint = computed(() => {
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
   background: var(--bg-raised);
-  border: 0.5px solid var(--border-default);
+  border: 0.5px solid var(--border-subtle);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .branch-chip .mr-icon {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .muted {
-  color: var(--text-muted);
+  color: var(--text-tertiary);
 }
 
 .header-actions {

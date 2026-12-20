@@ -3,6 +3,7 @@ package project
 import (
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/devpad-org/devpad/internal/agent"
@@ -49,6 +50,9 @@ var (
 	ErrNoWorkspace      = errors.New("project has no workspace yet")
 	ErrInvalidInput     = errors.New("invalid input")
 	ErrNoUpstream       = errors.New("the project has no upstream")
+	// ErrUpstreamChanged refuses setting a fork checked against an upstream
+	// the project no longer has.
+	ErrUpstreamChanged = errors.New("the project's upstream changed meanwhile; try again")
 	// ErrDeleteProtected refuses deleting a protected branch; it must be
 	// unprotected first, and the default branch replaced.
 	ErrDeleteProtected = errors.New("protected branches cannot be deleted; unprotect it first")
@@ -58,6 +62,10 @@ var (
 	// ErrBranchHasTask refuses deleting a branch a task that is not merged
 	// or cancelled starts from or works on.
 	ErrBranchHasTask = errors.New("a task still uses this branch")
+	// ErrNoLocalMerges refuses what a contribution project never does
+	// (MergesLocally): merging into a protected branch, merging into one
+	// automatically, and pushing one upstream.
+	ErrNoLocalMerges = errors.New("changes land through pull requests in this project")
 )
 
 // Project is a repo that AI agents work on in parallel sandboxes. Its
@@ -86,7 +94,17 @@ type Project struct {
 	// UpstreamVersion counts the changes to UpstreamURL since the project
 	// was made.
 	UpstreamVersion int64
-	SetupScript     string
+	// ForkPath is the path of the user's fork of the upstream on the
+	// upstream's forge host, such as me/widget, which pull requests push
+	// their branches to; empty for none, where they push to the upstream
+	// itself. The forge service checks it before it is set, and changing
+	// the upstream to another repository forgets it.
+	ForkPath string
+	// LandsThroughPullRequests makes the project a contribution project,
+	// whose changes reach its upstream only as pull requests: see
+	// MergesLocally.
+	LandsThroughPullRequests bool
+	SetupScript              string
 	// Environment is the body of a Dockerfile devpad builds on its own
 	// workspace image; EnvironmentImage is the last image that built from it,
 	// empty when none has.
@@ -118,10 +136,23 @@ func (p *Project) IsProtected(branch string) bool {
 	return false
 }
 
+// MergesLocally reports whether merge requests merge into the project's
+// protected branches in devpad, and devpad pushes those branches upstream:
+// the one rule each merge path and push asks, as each merge asks the
+// pipeline gate. A contribution project's (LandsThroughPullRequests) never
+// do: a merge request there ends in a pull request, which the upstream's
+// maintainers merge, nothing merges into its protected branches
+// automatically either, and they move only by syncing from the upstream,
+// so a sync never finds one diverged.
+func (p *Project) MergesLocally() bool {
+	return !p.LandsThroughPullRequests
+}
+
 // AutoMerges reports whether a task's merge request into branch merges on
-// its own once a review agent approves it. Only a protected branch can.
+// its own once a review agent approves it. Only a protected branch of a
+// project that merges locally can.
 func (p *Project) AutoMerges(branch string) bool {
-	return p.IsProtected(branch) && slices.Contains(p.AutoMergeBranches, branch)
+	return p.MergesLocally() && p.IsProtected(branch) && slices.Contains(p.AutoMergeBranches, branch)
 }
 
 // RunsPipelines reports whether branch runs the project's pipeline on each
@@ -149,14 +180,62 @@ func IsPipelineFile(path string) bool {
 // target's, which an automatic merge never takes and devpad runs for
 // information.
 func ChangedPipelineFile(files []agent.RepoDiffFile) string {
+	return changedPath(files, IsPipelineFile)
+}
+
+// AgentsFile is the file, at the repo root, whose instructions every agent
+// run gets: internal/skills reads it.
+const AgentsFile = "AGENTS.md"
+
+// SkillRoots are the directories, relative to the repo root, that
+// internal/skills finds skills in, a skill shadowing one of the same name
+// in a later root.
+func SkillRoots() []string {
+	return []string{".devpad/skills", ".claude/skills"}
+}
+
+// IsInstructionPath reports whether path is agent instructions: AgentsFile,
+// or one of SkillRoots or a path inside one.
+func IsInstructionPath(path string) bool {
+	if path == AgentsFile {
+		return true
+	}
+	return slices.ContainsFunc(SkillRoots(), func(root string) bool {
+		return path == root || strings.HasPrefix(path, root+"/")
+	})
+}
+
+// ChangedInstructions names the first file of agent instructions
+// (IsInstructionPath) a change adds, changes, renames or deletes, as its
+// diff lists them, or "" when it touches none: the rule by which an
+// automatic merge never takes a change to them. A review agent reads them
+// from the branch the change would merge into, so, merged on a review
+// agent's approval, a change to them would tell every later reviewer how
+// to review.
+func ChangedInstructions(files []agent.RepoDiffFile) string {
+	return changedPath(files, IsInstructionPath)
+}
+
+// changedPath is the first path of a change's files, new or old, that is
+// one of those wanted, or "".
+func changedPath(files []agent.RepoDiffFile, wanted func(string) bool) string {
 	for _, f := range files {
 		for _, path := range []string{f.Path, f.OldPath} {
-			if path != "" && IsPipelineFile(path) {
+			if path != "" && wanted(path) {
 				return path
 			}
 		}
 	}
 	return ""
+}
+
+// SteeringPaths are the paths whose version on a protected branch decides
+// how devpad handles each change into it: PipelineFiles, whose jobs grade
+// the change, and the agent instructions (IsInstructionPath), which the
+// agents that write and review it read. An automatic merge leaves them as
+// its target has them (MergeInput.KeepSteeringPaths).
+func SteeringPaths() []string {
+	return slices.Concat(PipelineFiles(), []string{AgentsFile}, SkillRoots())
 }
 
 // Protected lists every protected branch, the default branch first.
@@ -230,10 +309,11 @@ type MergeInput struct {
 	// ExpectedTree, when set, refuses the merge unless it lands this tree:
 	// the one the pipeline that let it through tested.
 	ExpectedTree string
-	// KeepPipelineFiles refuses the merge if the tree it lands has any of
-	// PipelineFiles otherwise than Target has it, which the repo checks on
-	// that very tree: an automatic merge never changes the pipeline.
-	KeepPipelineFiles bool
+	// KeepSteeringPaths refuses the merge if the tree it lands has any of
+	// SteeringPaths, or anything inside one, otherwise than Target has it,
+	// which the repo checks on that very tree: an automatic merge never
+	// changes the pipeline or the agents' instructions.
+	KeepSteeringPaths bool
 }
 
 // WorkspaceBranchStatus says how a branch of the project workspace compares

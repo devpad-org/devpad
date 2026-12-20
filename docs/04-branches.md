@@ -15,7 +15,7 @@ The default branch is always protected, and you can protect others with **Manage
 
 - changes only through a merge request: your workspace can't publish to it, and no agent can own it;
 - is what merge requests target, so features can merge into `develop` and releases from `develop` into `main`;
-- is the only kind of branch devpad pushes [upstream](/docs/projects#upstream), and the only kind a sync fast-forwards;
+- is the only kind of branch devpad pushes [upstream](/docs/projects#upstream) when merging, and the only kind a sync fast-forwards (another branch goes upstream, or to your fork, only for its merge request's [pull request](/docs/forges#pull-requests), and takes commits back from there only when you [update the pull request](/docs/forges#updating-pull-requests));
 - can't be deleted.
 
 The **Branches** dialog sets the **Default branch**, which tasks and your workspace start from and merge requests target unless you pick another. Changing it keeps the old default protected. Under **Protected branches** it lists the default and every other protected branch, each with **Unprotect** but the default; **Protect** beside a branch under **Other branches** adds it. A project can protect up to 20 branches besides its default. Each protected branch has two ticks: **Merge automatically** for the branches devpad [merges into automatically](#automatic-merges), and **Run pipelines** for those devpad [runs pipelines on](/docs/pipelines#automatic-runs) by itself, on each new commit and on each merge request into them, whose latest result the Project page shows, and whose merge requests [merge only once their pipeline passes](/docs/pipelines#merge-gate). A branch's row says when a pipeline guards it, and warns when it merges on a review agent's approval alone. Changes take effect when you press **Save**; until then the dialog marks each branch whose protection would change as **unsaved**.
@@ -30,12 +30,22 @@ Devpad refuses to publish:
 
 - **a protected branch**: merge into it through a merge request;
 - **a branch an agent's sandbox owns**: you can pull and follow an agent's branch, but not publish to it; check it out under a new name to take it over;
-- **anything but a fast-forward**: if the project's copy has commits yours lacks, merge `devpad/<branch>` first. Force-pushes are refused;
+- **anything but a fast-forward**: if the project's copy has commits yours lacks, merge `devpad/<branch>` first. Force-pushes are refused; after a rebase, replace the project's copy from Source Control instead (see [Rebasing a published branch](#rebasing-a-published-branch));
 - **a branch already being published**: try again in a moment.
 
 When a branch with an open merge request is published, the merge request moves to the new commit. Source Control's card also says when the project has commits you don't (**Pull**), and under it **Update from &lt;base&gt;** brings in the latest of the branch you're merging into: see [Updating a branch](#updating-a-branch).
 
+The **Git Graph**'s **Push** and **Pull** and the status bar count the same commits as the card, against the project's copy, not against what git last fetched: the status bar says **Comparing…** until devpad has compared your branch with the project, and **Not compared** when it couldn't. The graph's **Pull** brings in the project's copy of a branch the project has, whatever your branch tracks.
+
 `git push origin` is refused: `origin` is a read-only view of the upstream. `git push devpad :<branch>` is refused too: branches are deleted in the Branches dialog.
+
+## Reading the Git graph {#git-graph}
+
+The **Git Graph** shows your workspace's history across all its branches, newest first. Each branch has a line of its own, in one colour, from its latest commit down to the commit it started from, and a band behind the commits made on it.
+
+- The leftmost line is the project's default branch. A copy of it that is ahead of yours, such as `devpad/main` when your `main` is behind, has its own line in the same colour until you pull.
+- A ring is a merge: the line that leaves it to the side leads to the branch it merged.
+- The commit you have checked out has a halo. Uncommitted changes show above the commits, with a dashed line down to it.
 
 ## Updating a branch {#updating-a-branch}
 
@@ -56,9 +66,14 @@ Either can stop on a conflict: see [Conflicts](#conflicts).
 
 ### Rebasing a published branch {#rebasing-a-published-branch}
 
-A branch you haven't published publishes as usual once rebased. One you have usually can't be published again as it is: publishing only fast-forwards, so once a rebase has rewritten commits the project's copy has, devpad refuses it, and **Pull** would merge the old commits back in. So once it has fetched, **Rebase** asks before it starts if it would rewrite commits the project's copy has, and names what would keep you from publishing the branch again. **Rebase anyway** rebases at once, onto what it fetched, without asking about unsaved files again. Your yes is for your branch as it was asked about: if it has changed meanwhile, such as by a commit in a terminal, devpad doesn't rebase and says the branch has changed, so look it over and rebase again. It doesn't ask where none would be, since the rebase then leaves the branch no harder to publish: when the base already has everything the project's copy has, as after a merge request merged it, so that at most commits you haven't published are replayed, or when your branch is already on top of the base.
+A branch you haven't published publishes as usual once rebased. One you have can't simply be published again: publishing only adds to the project's copy, so once a rebase has rewritten commits the project's copy has, the branch has diverged from it, and **Pull** would merge the old commits back in. So once it has fetched, **Rebase** asks before it starts if it would rewrite commits the project's copy has, and says what replacing the project's copy would then do. **Rebase anyway** rebases at once, onto what it fetched, without asking about unsaved files again. Your yes is for your branch as it was asked about: if it has changed meanwhile, such as by a commit in a terminal, devpad doesn't rebase and says the branch has changed, so look it over and rebase again. It doesn't ask where none would be, since the rebase then leaves the branch no harder to publish: when the base already has everything the project's copy has, as after a merge request merged it, so that at most commits you haven't published are replayed, or when your branch is already on top of the base.
 
-To publish it, delete the project's copy in the **Branches** dialog, then publish your branch again. Devpad won't delete a branch while it's the source of an open merge request, or while a task that isn't merged or cancelled works on it or starts from it (see [Deleting branches](#deleting-branches)). A closed merge request can't be reopened, so rebase a branch with an open merge request only if you mean to open a new one.
+To publish it, press **Replace project's copy**, which the branch's card offers once your branch and the project's copy have diverged. Devpad asks first, saying how many commits only the project's copy has, which replacing drops from the project, and what follows the branch:
+
+- its open merge request moves to your rebased branch, as after any publish;
+- its [pull request](/docs/forges#rebasing-pull-requests) keeps the old commits until you update it, which then replaces its branch on the forge too.
+
+Devpad replaces the project's copy only with the commit you saw, and only while the project's copy is still at the commit it was when you agreed: if either has moved since, as when someone published to it meanwhile, it refuses, and you look again. It never replaces a protected branch, or a branch a task's agent owns: the agent rebases those itself, when you [send it back](/docs/forges#rebasing-pull-requests) asking for a rebase. A rebase you pushed from a terminal with `git push --force devpad` is refused; replace the project's copy from Source Control instead, so only you decide what it drops.
 
 ## Conflicts {#conflicts}
 
@@ -105,7 +120,7 @@ A merge request asks to merge one branch into a protected branch. Open one:
 
 A branch has at most one open merge request. The source can itself be protected, as when releasing `develop` into `main`.
 
-The merge request's **Overview** has its description, the merge card, its [pipeline](/docs/pipelines#merge-requests) and, when the change touches the pipeline file, the [pipeline it proposes](/docs/pipelines#proposed), and its **Activity**: reviews, comment threads, and each push to the branch. When the change deletes tests or changes the files its jobs depend on, a **Look closely** card lists them, and the list of merge requests marks it with an eye: see [The look-closely mark](/docs/pipelines#look-closely). **Changes** shows the diff file by file; click a line number to comment on that line. When the branch and its target have more than one merge base, as when the branch brought in work that later merged into the target too, a diff from any one of them can miss work of the target that merging the branch would undo, so **Changes** shows what merging the branch changes on the target instead, and says so.
+The merge request's **Overview** has its description, the merge card, the [pull request](/docs/forges#following-pull-requests) it became if you opened one, its [pipeline](/docs/pipelines#merge-requests) and, when the change touches the pipeline file, the [pipeline it proposes](/docs/pipelines#proposed), and its **Activity**: reviews, comment threads, and each push to the branch. When the change deletes tests or changes the files its jobs depend on, a **Look closely** card lists them, and the list of merge requests marks it with an eye: see [The look-closely mark](/docs/pipelines#look-closely). **Changes** shows the diff file by file; click a line number to comment on that line. When the branch and its target have more than one merge base, as when the branch brought in work that later merged into the target too, a diff from any one of them can miss work of the target that merging the branch would undo, so **Changes** shows what merging the branch changes on the target instead, and says so.
 
 ## Threads {#threads}
 
@@ -115,7 +130,7 @@ So that an agent can't hide text from you that another agent would still read, H
 
 ## Reviews {#reviews}
 
-**Review** on a merge request opens your review: a summary, the line comments you've added to it, and a verdict, **Comment**, **Approve** or **Request changes**. On a task's merge request, requesting changes records your feedback on the task, and **Send the feedback to the task's agent now** sends it straight away; otherwise use **Send back to agent** later.
+**Review** on a merge request opens your review: a summary, the line comments you've added to it, and a verdict, **Comment**, **Approve** or **Request changes**. On a task's merge request, requesting changes records your feedback on the task, and **Send the feedback to the task's agent now** sends it straight away; otherwise use **Send back to agent** later. Where the merge request became a pull request, **Send back** also takes the maintainers' reviews and comments you pick from it (see [Maintainer feedback](/docs/forges#maintainer-feedback)).
 
 A **review agent** reads the change in a sandbox of its own, leaves comments and a verdict, and resolves the threads the change addresses. Start one under **Agent review** in the sidebar, or let the project start one on each new merge request (**Review new merge requests automatically**, on by default). Where a [pipeline guards](/docs/pipelines#merge-gate) the merge request, the automatic review starts once its pipeline passes, and the review agent is told how each job went, but never what a job printed. **Re-review** runs the last agent review again on the latest commit. If devpad no longer offers that review's model, the new review uses your default model for the agent, or else the task's.
 
@@ -141,9 +156,13 @@ If the branch conflicts with its target, the card lists the conflicting files; o
 
 **Close merge request** closes it without merging. It can't be reopened, and the branch stays.
 
+In a project with an upstream on GitHub or GitLab, **Open pull request** at the top of an open merge request proposes the change to the upstream instead: devpad pushes the branch to your fork, or to the upstream, and opens a pull request there. See [Pull requests](/docs/forges#pull-requests).
+
+In a [contribution project](/docs/forges#contribution-projects), whose changes land through pull requests, nothing merges in devpad: the merge card's main action is **Open pull request** in place of **Merge**, and the merge request merges when the upstream's maintainers merge its pull request.
+
 ## Automatic merges {#automatic-merges}
 
-Under **Merge automatically** in the **Branches** dialog, tick the protected branches whose task merge requests should merge without you. None are ticked until you tick them, and a branch that stops being protected drops off the list. When a review agent approves a task's merge request into one of them, devpad merges it at once, with a merge commit, and marks the task **Merged**. It never pushes upstream: that stays with you.
+Under **Merge automatically** in the **Branches** dialog, tick the protected branches whose task merge requests should merge without you. None are ticked until you tick them, and a branch that stops being protected drops off the list. When a review agent approves a task's merge request into one of them, devpad merges it at once, with a merge commit, and marks the task **Merged**. It never pushes upstream: that stays with you. A [contribution project](/docs/forges#contribution-projects) merges nothing automatically: turning on **Changes land through pull requests** unticks every branch, and none can be ticked while it's on.
 
 If you want to look at merge requests before they merge, don't tick their branch. Never tick a release branch such as `main`. Unless a [pipeline guards the branch](/docs/pipelines#merge-gate), the review agent's approval is the only thing standing between a change and the branch, and a change can carry text that tries to talk its reviewer into approving it; the Branches dialog warns about each branch merged into automatically that no pipeline guards. The review agent is told that approving merges the change, so it approves only what it could check. Even with a pipeline, its judgment still counts: a pipeline can't tell a weakened test from a sound one.
 
@@ -156,6 +175,7 @@ Devpad merges only what the review saw, so the approval doesn't merge the change
 - a blocking thread is open;
 - the task isn't **In review**, for instance because it was sent back to its agent;
 - it adds, changes, renames or deletes the pipeline file, `.devpad/pipeline.yml` or `.devpad/pipeline.yaml`: a change to the jobs that grade merge requests, or to whether any do, is yours to merge, and the merge card says **Won't merge automatically** from the start. Devpad checks this again on the very files the merge would land, so no history can change the pipeline file unseen;
+- it adds, changes, renames or deletes `AGENTS.md` or anything under `.devpad/skills/` or `.claude/skills/`: review agents take their [instructions](/docs/tasks#skills) from the target, so a change to them would tell every later reviewer how to review, and text that talked one reviewer into approving it would then speak to all of them. The merge card says **Won't merge automatically** from the start, and devpad checks this again on the very files the merge would land;
 - it has more than one merge base with the target: **Changes** shows what merging it does, but the review agent can't read that in its sandbox, so it may have missed work of the target the merge undoes, and the merge card says **Won't merge automatically** from the start;
 - the review agent failed or was stopped after approving, or devpad restarted before it finished;
 - the pipeline that guards the branch failed, found the change doesn't merge, couldn't run or was cancelled;

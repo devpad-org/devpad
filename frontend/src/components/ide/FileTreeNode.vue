@@ -236,7 +236,7 @@ function focusInput(e: { el: HTMLElement }) {
   user-select: none;
   white-space: nowrap;
   transition: background var(--transition-fast);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .tree-item:hover {
@@ -292,7 +292,7 @@ function focusInput(e: { el: HTMLElement }) {
   border-radius: 3px;
   background: var(--bg-primary);
   color: var(--text-primary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-family: var(--font-sans);
   outline: none;
 }

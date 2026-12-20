@@ -111,7 +111,7 @@ function started() {
 
 .note {
   color: var(--text-tertiary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .card-header-end .btn {
@@ -133,12 +133,12 @@ function started() {
 .explain {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .empty {
   margin: 0;
   color: var(--text-tertiary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 </style>

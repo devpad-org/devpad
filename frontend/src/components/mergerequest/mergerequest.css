@@ -13,7 +13,7 @@
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-bottom: 0.5px solid var(--border-hairline);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -39,7 +39,7 @@
 
 .card-body {
   padding: var(--space-3) var(--space-4);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .card-body > .notice {
@@ -53,58 +53,7 @@
   gap: var(--space-2);
   padding: var(--space-8) var(--space-4);
   color: var(--text-tertiary);
-  font-size: 0.82rem;
-}
-
-/* Markdown from reviews and descriptions. */
-:deep(.markdown-body) {
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-:deep(.markdown-body > * + *) {
-  margin-top: var(--space-2);
-}
-
-:deep(.markdown-body ul),
-:deep(.markdown-body ol) {
-  padding-left: 1.4em;
-}
-
-:deep(.markdown-body li + li) {
-  margin-top: 2px;
-}
-
-:deep(.markdown-body h1),
-:deep(.markdown-body h2),
-:deep(.markdown-body h3) {
-  font-size: 0.95rem;
-  font-weight: 500;
-}
-
-:deep(.markdown-body code) {
-  padding: 1px 4px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-raised);
-  font-size: 0.85em;
-}
-
-:deep(.markdown-body pre) {
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--bg-void);
-  overflow-x: auto;
-}
-
-:deep(.markdown-body pre code) {
-  padding: 0;
-  background: none;
-}
-
-:deep(.markdown-body blockquote) {
-  padding-left: var(--space-3);
-  border-left: 2px solid var(--border-strong);
-  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
 }
 
 .avatar {
@@ -142,12 +91,18 @@
   background: color-mix(in srgb, var(--hue-yellow) 16%, transparent);
 }
 
+/* Someone on the pull request's forge. */
+.avatar-forge {
+  color: var(--hue-aqua);
+  background: color-mix(in srgb, var(--hue-aqua) 16%, transparent);
+}
+
 .tag {
   padding: 0 6px;
   border-radius: var(--radius-sm);
   background: var(--bg-neutral);
   color: var(--text-secondary);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   white-space: nowrap;
 }
 
@@ -166,13 +121,24 @@
   background: color-mix(in srgb, var(--hue-blue) 14%, transparent);
 }
 
+/* One of the upstream's own people, on the pull request's forge. */
+.tag-maintainer {
+  color: var(--hue-aqua);
+  background: color-mix(in srgb, var(--hue-aqua) 14%, transparent);
+}
+
+.tag-resolved {
+  color: var(--success);
+  background: var(--success-bg);
+}
+
 .line-chip {
   padding: 0 5px;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--hue-blue) 14%, transparent);
   color: var(--hue-blue);
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   flex-shrink: 0;
 }
 
@@ -264,6 +230,50 @@
 .status-R,
 .status-C {
   color: var(--hue-blue);
+}
+
+/* A card's list of checks: an icon, a title and a detail each. */
+.checks {
+  list-style: none;
+}
+
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.check + .check {
+  border-top: 0.5px solid var(--border-hairline);
+}
+
+.check-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  background: var(--bg-neutral);
+}
+
+.check-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.check-title {
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+}
+
+.check-detail {
+  font-size: var(--font-size-xs);
+  color: var(--text-tertiary);
 }
 
 /* Tinted icons for checks and timeline events. */

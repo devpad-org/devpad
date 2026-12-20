@@ -48,6 +48,16 @@ type Service interface {
 	CreateSandbox(ctx context.Context, userID, projectID int64, in SandboxInput) (*workspace.Workspace, error)
 	StartSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*workspace.Workspace, error)
 	PublishSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
+	// PublishSandboxFastForward is PublishSandbox for a branch that got
+	// commits its sandbox's agent didn't make, as ones devpad brought in
+	// from a pull request's branch: the branch only moves forward, so a
+	// sandbox that left them out is refused, and told to merge
+	// devpad/<branch> first.
+	PublishSandboxFastForward(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
+	// PublishSandboxOver is PublishSandbox for a branch that must be at
+	// lease, the commit devpad looked at, as it moves: the sandbox's branch
+	// replaces it, rewritten or not, only where nothing moved it since.
+	PublishSandboxOver(ctx context.Context, userID, projectID, workspaceID int64, lease string) (*agent.RepoBranch, error)
 	SyncSandboxBase(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error)
 	Compare(ctx context.Context, userID, projectID int64, base, head string) (*agent.RepoComparison, error)
 	Diff(ctx context.Context, userID, projectID int64, base, head string) (*agent.RepoDiff, error)
@@ -64,13 +74,63 @@ type Service interface {
 	DeletePipelineRef(ctx context.Context, userID, projectID int64, pipelineID string) error
 	Merge(ctx context.Context, userID, projectID int64, in MergeInput) (*agent.RepoMergeResult, error)
 	Push(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
+	// PushBranch pushes a branch that isn't protected, at the commit it
+	// must be at, to the project's fork, or to its upstream where in.Fork
+	// is empty, for a pull request. It never forces, except over in.Lease,
+	// the commit devpad last pushed or read the branch at there.
+	PushBranch(ctx context.Context, userID, projectID int64, in PushBranchInput) (*agent.RepoBranch, error)
+	// FetchBranch reads a branch that isn't protected from the project's
+	// fork, or its upstream where in.Fork is empty, where devpad pushed it
+	// for a pull request, bringing its commits into the canonical repo
+	// without moving any branch, and says the commit it is at there: empty
+	// where it isn't there.
+	FetchBranch(ctx context.Context, userID, projectID int64, in FetchBranchInput) (*agent.RepoBranch, error)
+	// FastForwardBranch moves a branch that isn't protected forward, from
+	// the commit it must be at to a later one the canonical repo has,
+	// telling no branch listener.
+	FastForwardBranch(ctx context.Context, userID, projectID int64, in FastForwardInput) (*agent.RepoBranch, error)
+	// CatchUpSandbox fast-forwards a task sandbox's checkout of its branch
+	// to the canonical branch where it can, bringing the canonical branch
+	// in as devpad/<branch> either way.
+	CatchUpSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoCatchUp, error)
+	// SetFork records fork, which the forge service has checked is a fork
+	// of upstream the user can push to, as the project's fork, or none when
+	// it's empty. It fails with ErrUpstreamChanged where the project's
+	// upstream is no longer upstream.
+	SetFork(ctx context.Context, userID, projectID int64, upstream, fork string) (*Project, error)
+	// SetLandsThroughPullRequests makes the project a contribution
+	// project, whose changes reach its upstream only as pull requests
+	// (Project.MergesLocally), or an ordinary one again. Turning it on
+	// drops the branches it merges into automatically, and needs an
+	// upstream on a forge devpad works with. The settings listeners are
+	// told.
+	SetLandsThroughPullRequests(ctx context.Context, userID, projectID int64, on bool) (*Project, error)
+	// MoveUpstream points the project at upstreamURL with fork as its fork,
+	// provided its upstream is still from, as when a project whose upstream
+	// is the user's fork moves to the fork's parent, which the forge
+	// service has checked; then it starts a sync from the new upstream. It
+	// forgets what was synced from the old one, as SetUpstream does, and
+	// fails with ErrUpstreamChanged where the upstream isn't from.
+	MoveUpstream(ctx context.Context, userID, projectID int64, from, upstreamURL, fork string) (*Project, error)
+	// SyncBeforeTask syncs from the upstream before a task's branch is made
+	// from a protected branch, so it starts from the upstream's tip. A sync
+	// under a minute old does; otherwise it waits up to wait for one, and
+	// fails with an UpstreamSyncError when the sync fails or is still
+	// running then.
+	SyncBeforeTask(ctx context.Context, userID, projectID int64, wait time.Duration) error
 	Workspace(ctx context.Context, userID, projectID int64) (*workspace.Workspace, error)
 	OpenWorkspace(ctx context.Context, userID, projectID int64) (ws *workspace.Workspace, created bool, err error)
 	CheckoutWorkspaceBranch(ctx context.Context, userID, projectID int64, id, branch string, wait time.Duration) (*agent.GitJob, error)
 	PublishWorkspaceBranch(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
+	// ReplaceWorkspaceBranch is PublishWorkspaceBranch for a branch the
+	// user rewrote, as by a rebase, which replaces the project's copy at
+	// the user's request: only the commit they saw replaces the one they
+	// agreed to replace.
+	ReplaceWorkspaceBranch(ctx context.Context, userID, projectID int64, in ReplaceBranchInput) (*agent.RepoBranch, error)
 	SyncWorkspaceBase(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error)
-	// FetchWorkspaceBranches refreshes the project workspace's devpad/<branch>
-	// copies of canonical branches, for git fetch through the devpad remote.
+	// FetchWorkspaceBranches brings canonical branches' commits into the
+	// project workspace, for git fetch through the devpad remote, which
+	// moves devpad/<branch> itself.
 	FetchWorkspaceBranches(ctx context.Context, userID, projectID int64, branches []string) error
 	// SyncUpstream fetches the upstream and fast-forwards the protected
 	// branches it can; UpstreamStatus reports how they stand without
@@ -84,8 +144,9 @@ type Service interface {
 	// through the devpad remote, and returns a warning for git to show.
 	SyncUpstreamIfStale(ctx context.Context, userID, projectID int64, wait time.Duration) string
 	// UpstreamBranches lists the upstream's branches as last fetched, and
-	// FetchWorkspaceUpstreamBranches brings them into the project workspace
-	// as origin/<branch>, for git fetch through the origin remote.
+	// FetchWorkspaceUpstreamBranches brings their commits into the project
+	// workspace, for git fetch through the origin remote, which moves
+	// origin/<branch> itself.
 	UpstreamBranches(ctx context.Context, userID, projectID int64) (*agent.RepoRefs, error)
 	FetchWorkspaceUpstreamBranches(ctx context.Context, userID, projectID int64, branches []string) error
 	WorkspaceBranchStatus(ctx context.Context, userID, projectID int64, branch string) (*WorkspaceBranchStatus, error)
@@ -109,19 +170,18 @@ type Service interface {
 	// RebuildWorkspace remakes the project workspace's container from the
 	// image new workspaces get. Only /workspace survives.
 	RebuildWorkspace(ctx context.Context, userID, projectID int64) (*workspace.Workspace, error)
-	// DiscoverConversion lists what a standalone workspace holds that could
-	// become a project.
-	DiscoverConversion(ctx context.Context, userID, workspaceID int64) (*agent.RepoDiscovery, error)
-	ConvertWorkspace(ctx context.Context, userID, workspaceID int64, in ConvertInput) (*ConvertResult, error)
 	// ConversionNotice returns what converting a workspace into the project
-	// did, until dismissed; nil when there is nothing to show.
+	// did, back when devpad did that, until dismissed; nil when there is
+	// nothing to show.
 	ConversionNotice(ctx context.Context, userID, projectID int64) (*Conversion, error)
 	DismissConversionNotice(ctx context.Context, userID, projectID int64) error
 	// ConvertedInPlace reports whether the workspace became the project's
 	// workspace by being converted in place, and so held the upstream URL
 	// before devpad did.
 	ConvertedInPlace(ctx context.Context, userID, projectID, workspaceID int64) (bool, error)
-	// Reconcile finishes conversions devpad stopped part way through.
+	// Reconcile follows again the setup runs the previous server process
+	// was following, and builds the environments it left building or that
+	// devpad's image has changed under.
 	Reconcile(ctx context.Context) error
 	// AddBranchListener adds one of those told each time a branch of a
 	// project's canonical repo moves.
@@ -150,11 +210,6 @@ type Service interface {
 
 // SidecarServices is what a project needs of its workspaces' services.
 type SidecarServices interface {
-	// AdoptWorkspaceServices makes the services a workspace has its
-	// project's, so that a workspace converted into a project's workspace
-	// gives the project's sandboxes the services it already uses. It is
-	// idempotent.
-	AdoptWorkspaceServices(ctx context.Context, workspaceID, projectID int64) error
 	// PullImages pulls the images of the project's services that are not
 	// local yet.
 	PullImages(ctx context.Context, projectID int64) error
@@ -241,19 +296,12 @@ type DeleteHook interface {
 	ProjectDeleteEnded(projectID int64)
 }
 
-// KeyRotator replaces a user's devpad SSH key, returning the new public key.
-// Converting a workspace in place rotates the key the workspace held.
-type KeyRotator interface {
-	GenerateSSHKey(ctx context.Context, userID int64) (publicKey string, err error)
-}
-
 // Workspaces is the workspace service surface projects need to run sandboxes
 // and the project workspace.
 type Workspaces interface {
 	workspace.AccessService
 	workspace.SandboxService
 	workspace.ProjectWorkspaceService
-	workspace.ConversionService
 	Delete(ctx context.Context, userID, workspaceID int64) error
 	StartCommand(ctx context.Context, userID, workspaceID int64, source agent.CommandSource, command, cwd string) (*agent.ManagedCommand, error)
 	ReadCommandOutput(ctx context.Context, userID, workspaceID int64, commandID string, opts agent.CommandOutputOptions) (*agent.CommandOutput, error)
@@ -266,10 +314,7 @@ type service struct {
 	workspaces Workspaces
 	users      auth.UserRepository
 	cipher     *encrypt.Cipher
-	keys       KeyRotator
 	agentPort  int
-	// convertTimeout bounds converting a workspace into a project.
-	convertTimeout time.Duration
 	// setupTimeout bounds a setup run; setupPoll paces reads of its output.
 	setupTimeout time.Duration
 	setupPoll    time.Duration
@@ -287,9 +332,6 @@ type service struct {
 	// deleting holds the projects being deleted, which take no new
 	// sandboxes, publishes or project workspace.
 	deleting map[int64]bool
-	// converting holds the projects being made from a workspace, which
-	// cannot be deleted until the conversion settles.
-	converting map[int64]bool
 	// workspaceLocks serialize opening each project's workspace.
 	workspaceLocks map[int64]*sync.Mutex
 	// setupWatches holds the setup runs being followed, each closed once
@@ -315,31 +357,27 @@ type service struct {
 	// upstreamSyncs holds each project's running or last sync from the
 	// upstream.
 	upstreamSyncs map[int64]*upstreamSync
-	// background tracks conversions being finished and setup runs being
-	// followed in the background.
+	// background tracks setup runs being followed in the background.
 	background sync.WaitGroup
 }
 
 // NewService creates a new project Service.
-func NewService(repo Repository, cm container.Manager, workspaces Workspaces, users auth.UserRepository, cipher *encrypt.Cipher, keys KeyRotator) Service {
+func NewService(repo Repository, cm container.Manager, workspaces Workspaces, users auth.UserRepository, cipher *encrypt.Cipher) Service {
 	return &service{
 		repo:       repo,
 		container:  cm,
 		workspaces: workspaces,
 		users:      users,
 		cipher:     cipher,
-		keys:       keys,
 		agentPort:  agent.DefaultPort,
 
-		convertTimeout: workspaceOpenTimeout,
-		setupTimeout:   defaultSetupTimeout,
-		setupPoll:      defaultSetupPoll,
-		buildTimeout:   defaultBuildTimeout,
-		pending:        make(map[int64]map[string]bool),
+		setupTimeout: defaultSetupTimeout,
+		setupPoll:    defaultSetupPoll,
+		buildTimeout: defaultBuildTimeout,
+		pending:      make(map[int64]map[string]bool),
 
 		publishing:     make(map[int64]map[string]bool),
 		deleting:       make(map[int64]bool),
-		converting:     make(map[int64]bool),
 		workspaceLocks: make(map[int64]*sync.Mutex),
 		branchLocks:    make(map[int64]*sync.Mutex),
 		upstreamSyncs:  make(map[int64]*upstreamSync),
@@ -497,7 +535,7 @@ func (s *service) Create(ctx context.Context, userID int64, in CreateInput) (*Pr
 	// From here on the Docker resources exist, so failures are recorded on
 	// the project instead of rolled back; the user can inspect and delete it.
 	p.Status, p.Error = StatusReady, ""
-	if err := s.initRepo(ctx, p, false); err != nil {
+	if err := s.initRepo(ctx, p); err != nil {
 		log.Printf("project %d: repo init failed: %v", p.ID, err)
 		p.Status, p.Error = StatusError, err.Error()
 	}
@@ -511,9 +549,8 @@ func (s *service) Create(ctx context.Context, userID int64, in CreateInput) (*Pr
 }
 
 // initRepo sets up the canonical repo, cloned from the upstream if there is
-// one. With empty set it clones nothing and makes no commit, so a converted
-// workspace's branches can be imported into it.
-func (s *service) initRepo(ctx context.Context, p *Project, empty bool) error {
+// one.
+func (s *service) initRepo(ctx context.Context, p *Project) error {
 	if _, err := s.waitForRepoAgent(ctx, p); err != nil {
 		return err
 	}
@@ -529,15 +566,17 @@ func (s *service) initRepo(ctx context.Context, p *Project, empty bool) error {
 			return err
 		}
 	}
-	if empty {
-		_, err = c.RepoInitEmpty(ctx, p.DefaultBranch, p.UpstreamURL)
-	} else {
-		_, err = c.RepoInit(ctx, p.DefaultBranch, p.UpstreamURL)
-	}
-	if err != nil {
+	if _, err := c.RepoInit(ctx, p.DefaultBranch, p.UpstreamURL); err != nil {
 		return fmt.Errorf("initializing repo: %w", err)
 	}
 	return nil
+}
+
+func (s *service) Reconcile(ctx context.Context) error {
+	if err := s.resumeSetups(ctx); err != nil {
+		return err
+	}
+	return s.resumeEnvironments(ctx)
 }
 
 func (s *service) List(ctx context.Context, userID int64) ([]*Project, error) {
@@ -558,11 +597,6 @@ func (s *service) Get(ctx context.Context, userID, projectID int64) (*Project, e
 	}
 	if p.UserID != userID {
 		return nil, ErrForbidden
-	}
-	// A converted project left "creating" by a failed step is finished in
-	// the background; the caller sees it ready on a later read.
-	if p.Status == StatusCreating {
-		s.healConversion(ctx, p)
 	}
 	return p, nil
 }
@@ -680,6 +714,12 @@ func (s *service) setBranches(ctx context.Context, userID, projectID int64, in B
 	}
 	if next.AutoMergeBranches, err = protectedSubset(p.AutoMergeBranches, next, in.AutoMergeBranches, "merge requests cannot merge into it automatically"); err != nil {
 		return nil, nil, err
+	}
+	if !p.MergesLocally() && len(next.AutoMergeBranches) > 0 {
+		if in.AutoMergeBranches != nil {
+			return nil, nil, fmt.Errorf("%w, so no merge request merges into %s automatically", ErrNoLocalMerges, next.AutoMergeBranches[0])
+		}
+		next.AutoMergeBranches = []string{}
 	}
 	if next.PipelineBranches, err = protectedSubset(p.PipelineBranches, next, in.PipelineBranches, "it cannot run the pipeline"); err != nil {
 		return nil, nil, err
@@ -926,9 +966,6 @@ func (s *service) beginDelete(projectID int64) error {
 	defer s.mu.Unlock()
 	if s.deleting[projectID] {
 		return ErrDeleting
-	}
-	if s.converting[projectID] {
-		return fmt.Errorf("%w: wait for the workspace conversion to finish", ErrBusy)
 	}
 	if len(s.pending[projectID]) > 0 || len(s.publishing[projectID]) > 0 {
 		return fmt.Errorf("%w: wait for sandboxes being created and branches being published", ErrBusy)
@@ -1223,6 +1260,31 @@ func (s *service) SyncSandboxBase(ctx context.Context, userID, projectID, worksp
 // pulls a bundle of the branch it recorded for the sandbox and imports only
 // that branch, so a sandbox cannot write any other ref.
 func (s *service) PublishSandbox(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error) {
+	return s.publishSandbox(ctx, userID, projectID, workspaceID, sandboxPublish{})
+}
+
+func (s *service) PublishSandboxFastForward(ctx context.Context, userID, projectID, workspaceID int64) (*agent.RepoBranch, error) {
+	return s.publishSandbox(ctx, userID, projectID, workspaceID, sandboxPublish{fastForward: true})
+}
+
+func (s *service) PublishSandboxOver(ctx context.Context, userID, projectID, workspaceID int64, lease string) (*agent.RepoBranch, error) {
+	if !IsCommitHash(lease) {
+		return nil, invalid("lease must be a full commit hash")
+	}
+	return s.publishSandbox(ctx, userID, projectID, workspaceID, sandboxPublish{lease: lease})
+}
+
+// sandboxPublish is how a sandbox's publish may move the canonical branch:
+// only forward where fastForward is set, only from lease where it isn't
+// empty, and any way otherwise.
+type sandboxPublish struct {
+	fastForward bool
+	lease       string
+}
+
+// publishSandbox copies the sandbox's branch into the canonical repo, as
+// how lets it.
+func (s *service) publishSandbox(ctx context.Context, userID, projectID, workspaceID int64, how sandboxPublish) (*agent.RepoBranch, error) {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {
 		return nil, err
@@ -1249,6 +1311,12 @@ func (s *service) PublishSandbox(ctx context.Context, userID, projectID, workspa
 	defer bundle.Close()
 	if branch != ws.Branch {
 		return nil, fmt.Errorf("sandbox branch changed from %q to %q", ws.Branch, branch)
+	}
+	switch {
+	case how.fastForward:
+		return c.RepoImportFastForward(ctx, ws.Branch, bundle)
+	case how.lease != "":
+		return c.RepoImportLease(ctx, ws.Branch, how.lease, "", bundle)
 	}
 	return c.RepoImport(ctx, ws.Branch, bundle)
 }
@@ -1344,11 +1412,12 @@ func (s *service) ReadAt(ctx context.Context, userID, projectID int64, in agent.
 	return c.RepoRead(ctx, in)
 }
 
-// Merge merges a branch into a protected branch, committing as the user.
-// The source can itself be protected, as when develop is released into
-// main, but then it is never squashed: its commits would be left out of the
-// target's history, and every later merge of the two would conflict. The
-// branch listeners are told of the target's move before it returns.
+// Merge merges a branch into a protected branch, committing as the user,
+// in a project that merges locally (Project.MergesLocally). The source can
+// itself be protected, as when develop is released into main, but then it
+// is never squashed: its commits would be left out of the target's
+// history, and every later merge of the two would conflict. The branch
+// listeners are told of the target's move before it returns.
 func (s *service) Merge(ctx context.Context, userID, projectID int64, in MergeInput) (*agent.RepoMergeResult, error) {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {
@@ -1360,6 +1429,9 @@ func (s *service) Merge(ctx context.Context, userID, projectID int64, in MergeIn
 	}
 	if !p.IsProtected(target) {
 		return nil, invalid("%s is not a protected branch, so nothing merges into it", target)
+	}
+	if !p.MergesLocally() {
+		return nil, fmt.Errorf("%w, so nothing merges into %s in devpad: open a pull request on the upstream instead", ErrNoLocalMerges, target)
 	}
 	if !validBranchName(in.Source) || in.Source == target {
 		return nil, invalid("source must be a branch other than %s", target)
@@ -1373,8 +1445,8 @@ func (s *service) Merge(ctx context.Context, userID, projectID int64, in MergeIn
 	}
 	name, email := user.GitIdentity()
 	var unchanged []string
-	if in.KeepPipelineFiles {
-		unchanged = PipelineFiles()
+	if in.KeepSteeringPaths {
+		unchanged = SteeringPaths()
 	}
 	c, err := s.repoAgent(ctx, p)
 	if err != nil {
@@ -1401,7 +1473,8 @@ func (s *service) Merge(ctx context.Context, userID, projectID int64, in MergeIn
 
 // Push pushes a protected branch, the default branch unless given, to the
 // project's upstream. It never forces, so a branch that moved upstream is
-// refused, and the user is told how to bring the upstream's work in.
+// refused, and the user is told how to bring the upstream's work in. A
+// project whose changes land through pull requests pushes none.
 func (s *service) Push(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error) {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {
@@ -1415,6 +1488,9 @@ func (s *service) Push(ctx context.Context, userID, projectID int64, branch stri
 	}
 	if !p.IsProtected(branch) {
 		return nil, invalid("only protected branches are pushed upstream")
+	}
+	if !p.MergesLocally() {
+		return nil, fmt.Errorf("%w, so devpad doesn't push %s upstream: it moves only by syncing from the upstream", ErrNoLocalMerges, branch)
 	}
 	c, err := s.repoAgent(ctx, p)
 	if err != nil {

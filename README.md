@@ -140,7 +140,7 @@ Then pass it via flag or environment variable:
 DEVPAD_ENCRYPTION_KEY="your-64-char-hex-key" ./bin/devpad
 ```
 
-Make the key once and keep it: data encrypted with it cannot be read with any other key. If the key is lost or changed, each user must generate a new SSH key and enter their AI provider keys again in **Settings**.
+Make the key once and keep it: data encrypted with it cannot be read with any other key. If the key is lost or changed, each user must generate a new SSH key and enter their AI provider keys and forge tokens again in **Settings**.
 
 ### Git identity and SSH keys
 
@@ -152,10 +152,7 @@ Work happens in projects. Each project has a canonical repo in its own container
 
 In a project workspace's terminal, `git fetch devpad` brings in the project's branches as `devpad/<branch>`, and `git push devpad <branch>` publishes a branch just like the Publish button: never the default branch (that only changes through a merge request), never a branch an agent's sandbox owns, and only as a fast-forward. The IDE assistant can push the same way, and the IDE shows every push.
 
-Workspaces made before projects existed still start with your SSH key, a `known_hosts` file for common Git hosts, and an SSH config injected at `~/.ssh/`. Devpad no longer creates such workspaces; convert each one into a project from the home page, or delete it.
-
-- **Repo at the workspace root, or no repo yet:** the workspace is converted in place and becomes the project's workspace. Devpad removes its SSH key, strips the other credentials it finds (with your consent), restarts the container and rotates your key, since an AI may have read the old one. Add the new public key to your Git host and remove the old one.
-- **Repo in a subdirectory:** its branches seed a new project with a fresh workspace. The original workspace is left as it was, credentials and key included, and your key is not rotated. Delete it once you've moved what you need.
+Devpad no longer has workspaces that belong to no project, which held your SSH key: before upgrading from a version that had them, convert each into a project or delete it there. This version refuses to start on a database that still holds one, or a conversion that never finished, and says which.
 
 ### Skills
 

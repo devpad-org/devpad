@@ -155,7 +155,7 @@ async function checkout(sandbox: Sandbox) {
 }
 
 .sandbox-count {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 

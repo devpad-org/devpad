@@ -50,7 +50,7 @@ const hidden = computed(() => props.commits.length - shown.value.length)
   align-items: baseline;
   gap: var(--space-3);
   padding: 6px var(--space-3);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .commit + .commit {
@@ -77,7 +77,7 @@ const hidden = computed(() => props.commits.length - shown.value.length)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 .commits-footer {
@@ -86,6 +86,6 @@ const hidden = computed(() => props.commits.length - shown.value.length)
   gap: var(--space-3);
   padding: 6px var(--space-3);
   border-top: 0.5px solid var(--border-hairline);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 </style>

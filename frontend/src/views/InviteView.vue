@@ -5,6 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 import { authApi, type InviteInfo } from '@/api/auth'
 import { ApiError } from '@/api/client'
 import { passwordProblem } from '@/utils/password'
+import AuthPanel from '@/components/auth/AuthPanel.vue'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -25,6 +26,13 @@ const confirmPassword = ref('')
 const error = ref('')
 const submitting = ref(false)
 const signingOut = ref(false)
+
+const HEADINGS: Record<State, string> = {
+  loading: 'Checking your invite…',
+  'signed-in': "You're already signed in",
+  invalid: "This invite can't be used",
+  ready: 'Create your account',
+}
 
 const expiresOn = computed(() =>
   invite.value ? new Date(invite.value.expiresAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '',
@@ -110,253 +118,101 @@ onMounted(checkInvite)
 </script>
 
 <template>
-  <div class="invite-page">
-    <div class="invite-card">
-      <div class="card-header">
-        <h1 class="card-title">Devpad</h1>
-      </div>
-
-      <div v-if="state === 'loading'" class="card-message">Checking your invite…</div>
-
-      <template v-else-if="state === 'signed-in'">
-        <p class="card-subtitle">You're already signed in</p>
-        <p class="card-text">
-          You're signed in as <strong>{{ auth.user?.username }}</strong>. Sign out to accept this invite and create a
-          new account.
-        </p>
-        <div v-if="error" class="form-error">{{ error }}</div>
-        <div class="card-actions">
+  <AuthPanel :heading="HEADINGS[state]">
+    <template v-if="state === 'signed-in'">
+      <p class="auth-text">
+        You're signed in as <strong>{{ auth.user?.username }}</strong>. Sign out to accept this invite and create a
+        new account.
+      </p>
+      <div class="form-actions">
+        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+        <div class="form-buttons">
           <RouterLink :to="{ name: 'home' }" class="btn-secondary">Go to Devpad</RouterLink>
           <button type="button" class="btn-primary" :disabled="signingOut" @click="signOut">
             {{ signingOut ? 'Signing out…' : 'Sign out' }}
           </button>
         </div>
-      </template>
+      </div>
+    </template>
 
-      <template v-else-if="state === 'invalid'">
-        <p class="card-subtitle">This invite can't be used</p>
-        <p class="card-text">
-          The link is incomplete, has expired, was revoked, or has already been used. Ask whoever invited you for a new
-          one.
-        </p>
-        <div class="card-actions">
+    <template v-else-if="state === 'invalid'">
+      <p class="auth-text">
+        The link is incomplete, has expired, was revoked, or has already been used. Ask whoever invited you for a new
+        one.
+      </p>
+      <div class="form-actions">
+        <div class="form-buttons">
           <RouterLink :to="{ name: 'login' }" class="btn-secondary">Sign in</RouterLink>
         </div>
-      </template>
+      </div>
+    </template>
 
-      <form v-else @submit.prevent="handleSubmit">
-        <p class="card-subtitle">Create your account</p>
-        <p v-if="invite" class="card-text">
-          <strong>{{ invite.invitedBy }}</strong> invited you to Devpad<template
-            v-if="invite.isAdmin"
-          > as an administrator</template>. This invite works once and expires {{ expiresOn }}.
-        </p>
+    <form v-else-if="state === 'ready'" @submit.prevent="handleSubmit">
+      <p v-if="invite" class="auth-text">
+        <strong>{{ invite.invitedBy }}</strong> invited you to Devpad<template
+          v-if="invite.isAdmin"
+        > as an administrator</template>. This invite works once and expires {{ expiresOn }}.
+      </p>
 
-        <div v-if="error" class="form-error">{{ error }}</div>
+      <div class="form-field">
+        <label for="invite-username">Username</label>
+        <input
+          id="invite-username"
+          v-model="username"
+          type="text"
+          autocomplete="username"
+          required
+          autofocus
+          placeholder="Choose a username"
+        />
+      </div>
 
-        <div class="form-field">
-          <label for="invite-username">Username</label>
-          <input
-            id="invite-username"
-            v-model="username"
-            type="text"
-            autocomplete="username"
-            required
-            autofocus
-            placeholder="Choose a username"
-          />
+      <div class="form-field">
+        <label for="invite-email">Email</label>
+        <input
+          id="invite-email"
+          v-model="email"
+          type="email"
+          autocomplete="email"
+          required
+          placeholder="you@example.com"
+        />
+      </div>
+
+      <div class="form-field">
+        <label for="invite-password">Password</label>
+        <input
+          id="invite-password"
+          v-model="password"
+          type="password"
+          autocomplete="new-password"
+          required
+          placeholder="At least 8 characters"
+        />
+      </div>
+
+      <div class="form-field">
+        <label for="invite-confirm">Confirm password</label>
+        <input
+          id="invite-confirm"
+          v-model="confirmPassword"
+          type="password"
+          autocomplete="new-password"
+          required
+          placeholder="Repeat your password"
+        />
+      </div>
+
+      <div class="form-actions">
+        <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+        <div class="form-buttons">
+          <button type="submit" class="btn-primary" :disabled="submitting">
+            {{ submitting ? 'Creating account…' : 'Create account' }}
+          </button>
         </div>
-
-        <div class="form-field">
-          <label for="invite-email">Email</label>
-          <input
-            id="invite-email"
-            v-model="email"
-            type="email"
-            autocomplete="email"
-            required
-            placeholder="you@example.com"
-          />
-        </div>
-
-        <div class="form-field">
-          <label for="invite-password">Password</label>
-          <input
-            id="invite-password"
-            v-model="password"
-            type="password"
-            autocomplete="new-password"
-            required
-            placeholder="At least 8 characters"
-          />
-        </div>
-
-        <div class="form-field">
-          <label for="invite-confirm">Confirm Password</label>
-          <input
-            id="invite-confirm"
-            v-model="confirmPassword"
-            type="password"
-            autocomplete="new-password"
-            required
-            placeholder="Repeat your password"
-          />
-        </div>
-
-        <button type="submit" class="btn-primary btn-block" :disabled="submitting">
-          {{ submitting ? 'Creating account…' : 'Create Account' }}
-        </button>
-      </form>
-    </div>
-  </div>
+      </div>
+    </form>
+  </AuthPanel>
 </template>
 
-<style scoped>
-.invite-page {
-  display: flex;
-  justify-content: center;
-  min-height: 100%;
-  padding: var(--space-4);
-}
-
-.invite-card {
-  margin: auto 0;
-  width: 100%;
-  max-width: 420px;
-  padding: var(--space-8);
-  background: var(--bg-elevated);
-  border: 0.5px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-}
-
-.card-header {
-  text-align: center;
-  margin-bottom: var(--space-4);
-}
-
-.card-title {
-  font-size: 1.5rem;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.card-subtitle {
-  color: var(--text-primary);
-  font-size: 1rem;
-  font-weight: 500;
-  text-align: center;
-  margin-bottom: var(--space-2);
-}
-
-.card-text,
-.card-message {
-  color: var(--text-secondary);
-  font-size: 0.85rem;
-  line-height: 1.5;
-  text-align: center;
-  margin-bottom: var(--space-5);
-}
-
-.card-text strong {
-  color: var(--text-primary);
-}
-
-.card-actions {
-  display: flex;
-  justify-content: center;
-  gap: var(--space-2);
-}
-
-.form-error {
-  padding: var(--space-3);
-  margin-bottom: var(--space-4);
-  background: var(--error-bg);
-  border: 0.5px solid var(--error-border);
-  border-radius: var(--radius-md);
-  color: var(--error);
-  font-size: 0.85rem;
-}
-
-.form-field {
-  margin-bottom: var(--space-4);
-}
-
-.form-field label {
-  display: block;
-  margin-bottom: var(--space-1);
-  font-size: 0.85rem;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.form-field input {
-  width: 100%;
-  padding: var(--space-2) var(--space-3);
-  background: var(--bg-base);
-  border: 0.5px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: 0.9rem;
-  transition: border-color var(--transition-fast);
-}
-
-.form-field input:focus {
-  outline: none;
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 3px var(--accent-glow);
-}
-
-.form-field input::placeholder {
-  color: var(--text-tertiary);
-}
-
-.btn-primary,
-.btn-secondary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-2) var(--space-4);
-  font-size: 0.85rem;
-  border-radius: var(--radius-lg);
-  text-decoration: none;
-  transition: opacity var(--transition-fast), background var(--transition-fast);
-}
-
-.btn-primary {
-  background: var(--accent);
-  color: var(--text-on-accent);
-  font-weight: 500;
-}
-
-.btn-primary:hover:not(:disabled) {
-  opacity: 0.9;
-}
-
-.btn-primary:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.btn-block {
-  width: 100%;
-  margin-top: var(--space-2);
-}
-
-.btn-secondary {
-  color: var(--text-secondary);
-  border: 0.5px solid var(--border-subtle);
-}
-
-.btn-secondary:hover {
-  color: var(--text-primary);
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
-}
-
-@media (max-width: 480px) {
-  .invite-card {
-    padding: var(--space-6) var(--space-4);
-  }
-}
-</style>
+<style scoped src="@/components/auth/auth.css"></style>

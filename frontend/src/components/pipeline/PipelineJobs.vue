@@ -124,7 +124,7 @@ function toggle(job: PipelineJob) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
 }
 
@@ -135,7 +135,7 @@ function toggle(job: PipelineJob) {
   background: var(--bg-neutral);
   color: var(--text-tertiary);
   font-family: var(--font-mono);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
 }
 
 .job-tag-target {
@@ -148,7 +148,7 @@ function toggle(job: PipelineJob) {
 .job-status {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -156,7 +156,7 @@ function toggle(job: PipelineJob) {
   flex-shrink: 0;
   min-width: 4.5em;
   text-align: right;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
@@ -164,7 +164,7 @@ function toggle(job: PipelineJob) {
 .job-outcome {
   margin: 0;
   padding: 0 var(--space-3) var(--space-2) calc(var(--space-3) + 12px + 18px + 2 * var(--space-2));
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
@@ -186,7 +186,7 @@ function toggle(job: PipelineJob) {
 
 .job-script summary {
   cursor: pointer;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -199,7 +199,7 @@ function toggle(job: PipelineJob) {
   border: 0.5px solid var(--border-hairline);
   border-radius: var(--radius-md);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
   color: var(--text-secondary);
   white-space: pre-wrap;

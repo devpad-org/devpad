@@ -289,6 +289,7 @@ func (h *Handler) HandleUpdatePreferences(w http.ResponseWriter, r *http.Request
 
 	var req struct {
 		DiffViewSideBySide *bool   `json:"diffViewSideBySide"`
+		EditorWordWrap     *bool   `json:"editorWordWrap"`
 		Theme              *string `json:"theme"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -298,6 +299,7 @@ func (h *Handler) HandleUpdatePreferences(w http.ResponseWriter, r *http.Request
 
 	preferences, err := h.service.UpdatePreferences(r.Context(), user.ID, PreferencesUpdate{
 		DiffViewSideBySide: req.DiffViewSideBySide,
+		EditorWordWrap:     req.EditorWordWrap,
 		Theme:              req.Theme,
 	})
 	if err != nil {

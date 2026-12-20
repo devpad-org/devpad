@@ -3,6 +3,7 @@ package mistral
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/devpad-org/devpad/internal/ai/domain"
@@ -23,7 +24,7 @@ func TestAdapterContract(t *testing.T) {
 		ExpectedProviderID:   "mistral",
 		ExpectedProviderName: "Mistral AI",
 		ExpectedProtocol:     aiprovider.ProtocolOpenAIChat,
-		ExpectedModelIDs:     []string{"mistral-small-latest", "mistral-medium-3-5", "mistral-large-4-0"},
+		ExpectedModelIDs:     []string{"mistral-small-latest", "mistral-medium-3-5", "mistral-large-4-0", "mistral-5-nano", "mistral-5-flash"},
 		Request: aiprovider.StreamRequest{
 			Model: "mistral-medium-3-5",
 			Turns: []domain.Turn{domain.NewTextTurn(domain.RoleUser, "hello")},
@@ -220,6 +221,61 @@ func TestValidateThinkingRequest_Large4CannotDisable(t *testing.T) {
 	})
 	if !errors.Is(err, domain.ErrThinkingCannotBeDisabled) {
 		t.Fatalf("expected ErrThinkingCannotBeDisabled, got %v", err)
+	}
+}
+
+func TestMistral5Models(t *testing.T) {
+	names := map[string]string{"mistral-5-nano": "Mistral 5 Nano", "mistral-5-flash": "Mistral 5 Flash"}
+	for modelID, name := range names {
+		t.Run(modelID, func(t *testing.T) {
+			model, ok := domain.ModelByID(NewAdapter().Models(), modelID)
+			if !ok {
+				t.Fatalf("expected %s model", modelID)
+			}
+			if model.Name != name {
+				t.Fatalf("expected model name %q, got %q", name, model.Name)
+			}
+			if !model.Vision {
+				t.Fatal("expected image input")
+			}
+			if !model.Thinking.Supported || !model.Thinking.EnabledByDefault || model.Thinking.CanDisable {
+				t.Fatalf("expected reasoning that is always on, got %+v", model.Thinking)
+			}
+			if got := strings.Join(model.Thinking.SupportedEfforts, ","); got != "low,high,max" {
+				t.Fatalf("expected efforts low,high,max, got %s", got)
+			}
+
+			tests := []struct {
+				name       string
+				thinking   *domain.ThinkingConfig
+				wantEffort string
+			}{
+				{name: "not requested uses high", thinking: nil, wantEffort: "high"},
+				{name: "enabled with default effort", thinking: &domain.ThinkingConfig{Enabled: boolPtr(true)}, wantEffort: "high"},
+				{name: "low", thinking: &domain.ThinkingConfig{Effort: "low"}, wantEffort: "low"},
+				{name: "max", thinking: &domain.ThinkingConfig{Enabled: boolPtr(true), Effort: "max"}, wantEffort: "max"},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					body := buildChatRequest(aiprovider.StreamRequest{
+						Model:    model.ID,
+						Turns:    []domain.Turn{domain.NewTextTurn(domain.RoleUser, "hello")},
+						Thinking: tt.thinking,
+					}, model)
+					if got := body["reasoning_effort"]; got != tt.wantEffort {
+						t.Fatalf("expected reasoning_effort %q, got %v", tt.wantEffort, got)
+					}
+				})
+			}
+
+			err := domain.ValidateThinkingRequest(model, domain.ChatRequest{
+				Model:    model.ID,
+				Thinking: &domain.ThinkingConfig{Enabled: boolPtr(false)},
+			})
+			if !errors.Is(err, domain.ErrThinkingCannotBeDisabled) {
+				t.Fatalf("expected ErrThinkingCannotBeDisabled, got %v", err)
+			}
+		})
 	}
 }
 

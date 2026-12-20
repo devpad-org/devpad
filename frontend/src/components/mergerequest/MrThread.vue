@@ -214,7 +214,7 @@ function showLocation() {
   border: 0.5px solid var(--border-default);
   border-radius: var(--radius-md);
   overflow: hidden;
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
 }
 
 .thread-location {
@@ -264,7 +264,7 @@ function showLocation() {
   flex-wrap: wrap;
   gap: var(--space-2);
   margin-bottom: var(--space-1);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -287,7 +287,7 @@ function showLocation() {
   padding: 2px 7px;
   border-radius: var(--radius-sm);
   color: var(--text-muted);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   transition: all var(--transition-fast);
 }
 
@@ -324,7 +324,7 @@ function showLocation() {
   border-radius: var(--radius-sm);
   background: var(--bg-base);
   color: var(--text-muted);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   text-align: left;
   cursor: text;
   transition: border-color var(--transition-fast);
@@ -372,7 +372,7 @@ function showLocation() {
   min-width: 0;
   padding: 6px var(--space-3);
   color: var(--text-secondary);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   text-align: left;
   transition: background var(--transition-fast);
 }
@@ -416,7 +416,7 @@ function showLocation() {
 
 .folded-meta {
   flex: 0 1 auto;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .thread-folded > svg:last-child {

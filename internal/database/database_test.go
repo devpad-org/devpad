@@ -130,9 +130,8 @@ func TestMigrateAddsWaitingUserStatusToExistingAgentRuns(t *testing.T) {
 		t.Fatalf("insert agent run event: %v", err)
 	}
 
-	if err := db.Migrate(); err != nil {
-		t.Fatalf("migrate db: %v", err)
-	}
+	// The workspace is from before projects, so 091 would refuse it.
+	migrateUntil(t, db, "091")
 
 	if _, err := db.Conn().Exec(`UPDATE ai_agent_runs SET status = 'waiting_user' WHERE id = 1`); err != nil {
 		t.Fatalf("update waiting_user status: %v", err)
@@ -153,7 +152,9 @@ func createPreWaitingUserAgentRunSchema(t *testing.T, db *DB) {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			username TEXT NOT NULL,
 			email TEXT NOT NULL,
-			password TEXT NOT NULL
+			password TEXT NOT NULL,
+			-- From 002, which the tests mark applied.
+			is_admin BOOLEAN NOT NULL DEFAULT 0
 		);
 		CREATE TABLE user_preferences (
 			user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

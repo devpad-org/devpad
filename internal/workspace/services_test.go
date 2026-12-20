@@ -143,7 +143,7 @@ func TestCreateProjectWorkspaceKeepsGoingWithoutItsServices(t *testing.T) {
 	}
 }
 
-func TestStandaloneWorkspacesGetNoProjectServices(t *testing.T) {
+func TestWorkspaceWithoutAProjectGetsNoProjectServices(t *testing.T) {
 	s, _, sidecars := setupServicesTest(t)
 	if _, err := s.create(context.Background(), &Workspace{UserID: 1, Name: "old", Kind: KindInteractive}); err != nil {
 		t.Fatalf("create: %v", err)

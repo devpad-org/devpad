@@ -437,7 +437,7 @@ async function cancelRun(run: AgentRun): Promise<void> {
   gap: 6px;
   min-width: 0;
   height: var(--head-line);
-  font-size: 0.74rem;
+  font-size: var(--font-size-xs);
   white-space: nowrap;
 }
 
@@ -457,7 +457,7 @@ async function cancelRun(run: AgentRun): Promise<void> {
 .run-when {
   flex-shrink: 0;
   color: var(--text-tertiary);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -476,7 +476,7 @@ async function cancelRun(run: AgentRun): Promise<void> {
   -webkit-line-clamp: 2;
   line-clamp: 2;
   color: var(--text-secondary);
-  font-size: 0.79rem;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -488,7 +488,7 @@ async function cancelRun(run: AgentRun): Promise<void> {
 }
 
 .run-row--sub .run-text {
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
 }
 
 .run-row--cancelled .run-text {
@@ -502,7 +502,7 @@ async function cancelRun(run: AgentRun): Promise<void> {
   min-width: 0;
   margin-top: 3px;
   color: var(--text-tertiary);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   line-height: 1.3;
   white-space: nowrap;
 }
@@ -547,7 +547,7 @@ async function cancelRun(run: AgentRun): Promise<void> {
   border-radius: 999px;
   background: var(--warning-bg);
   color: var(--warning);
-  font-size: 0.62rem;
+  font-size: var(--font-size-2xs);
   line-height: 14px;
 }
 
@@ -564,7 +564,7 @@ async function cancelRun(run: AgentRun): Promise<void> {
   background: color-mix(in srgb, var(--error-bg) 70%, transparent);
   color: var(--error);
   font-family: var(--font-mono);
-  font-size: 0.65rem;
+  font-size: var(--font-size-2xs);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -578,7 +578,7 @@ async function cancelRun(run: AgentRun): Promise<void> {
   min-width: 0;
   padding: 1px var(--row-px) 3px calc(var(--row-px) + var(--mark-size) + var(--lead-gap));
   color: var(--text-tertiary);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   line-height: 16px;
   white-space: nowrap;
 }
@@ -663,11 +663,11 @@ async function cancelRun(run: AgentRun): Promise<void> {
     --head-line: 28px;
   }
 
-  .run-head { font-size: 0.82rem; }
-  .run-text { font-size: 0.88rem; }
-  .run-row--sub .run-text { font-size: 0.85rem; }
+  .run-head { font-size: var(--font-size-sm); }
+  .run-text { font-size: var(--font-size-md); }
+  .run-row--sub .run-text { font-size: var(--font-size-sm); }
   .run-meta,
-  .run-when { font-size: 0.76rem; }
+  .run-when { font-size: var(--font-size-xs); }
 
   .run-stop-button {
     border-color: var(--border-subtle);

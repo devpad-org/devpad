@@ -15,6 +15,10 @@ import {
   type GateConfirmation,
   type NewComment,
   type PipelineGateRefusal,
+  type PullRequestComment,
+  type PullRequestDraft,
+  type PullRequestText,
+  type PullRequestUpdate,
   type Push,
   type Review,
   type ReviewComment,
@@ -22,15 +26,17 @@ import {
 } from '@/api/mergeRequests'
 import type { MrIconName } from '@/components/project/MrIcon.vue'
 import type { SpentBudget } from '@/components/project/BudgetReached.vue'
-import { taskApi } from '@/api/tasks'
+import { taskApi, upstreamSyncRefusal, type UpstreamSyncRefusal } from '@/api/tasks'
 import { branchActionError } from '@/components/project/branchErrors'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useAiModelStore } from '@/stores/aiModels'
+import { useAttentionStore } from '@/stores/attention'
 import { useToastStore } from '@/stores/toasts'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import type { Pipeline } from '@/api/pipelines'
 import { PIPELINE_COPY } from '@/components/pipeline/pipelineCopy'
-import { STRATEGIES, authorName, autoMergeReason, dirName, errorText, plural, type Author, type Tone } from './format'
+import { sentence } from '@/components/pipeline/pipelineFormat'
+import { STRATEGIES, authorName, autoMergeReason, dirName, errorText, plural, tooLong, type Author, type Tone } from './format'
 import { createMrPipelines } from './useMrPipelines'
 
 // The key of the toast that says what an action here did, so only the
@@ -56,13 +62,30 @@ export interface PushEvent {
   commits: Commit[]
 }
 
+// A thread of the pull request's discussion on the forge: its first
+// comment and the replies to it, oldest first.
+export interface ForgeThread {
+  root: PullRequestComment
+  replies: PullRequestComment[]
+}
+
+// A review on the forge, with the threads its line comments start, and
+// those started elsewhere that it replied in, which show where they start.
+export interface ForgeReview {
+  review: PullRequestComment
+  threads: ForgeThread[]
+  repliedIn: ForgeThread[]
+}
+
 // An entry in the activity timeline: a review's verdict, a thread, a push,
-// or a pipeline.
+// a pipeline, or a review or thread of the pull request on the forge.
 export type TimelineItem =
   | { kind: 'review'; at: string; review: Review }
   | { kind: 'thread'; at: string; thread: Thread }
   | { kind: 'push'; at: string; event: PushEvent }
   | { kind: 'pipeline'; at: string; pipeline: Pipeline }
+  | { kind: 'forge-review'; at: string; forge: ForgeReview }
+  | { kind: 'forge-thread'; at: string; thread: ForgeThread }
 
 // What the activity shows: everything, or only the threads still open.
 export type ActivityFilter = 'all' | 'open'
@@ -91,6 +114,7 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   const projectStore = useActiveProjectStore()
   const git = useWorkspaceGitStore()
   const aiModelStore = useAiModelStore()
+  const attention = useAttentionStore()
   const toasts = useToastStore()
 
   const mr = ref<MergeRequestDetail | null>(null)
@@ -144,6 +168,43 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   const sendBackOpen = ref(false)
   const sendBackNote = ref('')
   const sendBackError = ref('')
+  // Asks the agent to rebase onto the latest of the target, and, where the
+  // sync from the upstream that waits for failed, why, for you to try again
+  // or send it anyway.
+  const sendBackRebase = ref(false)
+  const sendBackSync = ref<UpstreamSyncRefusal | null>(null)
+  // The pull request's reviews and threads picked to go back with the
+  // note, by the id of the review or of the thread's first comment: none
+  // until you pick them.
+  const sendBackPicks = ref<number[]>([])
+
+  // The Open pull request popover: where the pull request goes and what it
+  // starts from, read again each time it opens, the head it pushes, which
+  // is the merge request's as it was then, and what you make of it, kept
+  // while you look elsewhere in the merge request. pullRequestRead says
+  // the draft has been read since the popover last opened, so what it
+  // shows goes with the head it pushes.
+  const pullRequestOpen = ref(false)
+  const pullRequestDraft = ref<PullRequestDraft | null>(null)
+  const pullRequestLoading = ref(false)
+  const pullRequestRead = ref(false)
+  const pullRequestHead = ref('')
+  const pullRequestTitle = ref('')
+  const pullRequestBody = ref('')
+  const pullRequestAsDraft = ref(false)
+  const pullRequestError = ref('')
+
+  // The Update pull request popover, in the same way: the pull request's
+  // title and description as its forge has them, read again each time it
+  // opens, the head it pushes, and what you make of them.
+  const updateOpen = ref(false)
+  const updateText = ref<PullRequestText | null>(null)
+  const updateLoading = ref(false)
+  const updateRead = ref(false)
+  const updateHead = ref('')
+  const updateTitle = ref('')
+  const updateBody = ref('')
+  const updateError = ref('')
 
   // The project workspace's copy of the source branch against the project's,
   // or null when the workspace can't say, such as when it is stopped or has
@@ -189,6 +250,68 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
   })
   const openThreads = computed(() => threads.value.filter((t) => !t.root.resolvedBy))
 
+  // The pull request's discussion on the forge: each review with the
+  // threads its line comments start, and the threads left in none.
+  const forgeDiscussion = computed(() => {
+    const comments = mr.value?.pullRequestComments ?? []
+    const byThread = new Map<number, ForgeThread>()
+    for (const c of comments) {
+      if (c.kind !== 'review' && !c.replyTo) byThread.set(c.id, { root: c, replies: [] })
+    }
+    for (const c of comments) {
+      if (c.kind !== 'review' && c.replyTo) byThread.get(c.replyTo)?.replies.push(c)
+    }
+    const reviews: ForgeReview[] = comments.filter((c) => c.kind === 'review').map((review) => ({ review, threads: [], repliedIn: [] }))
+    const byReview = new Map(reviews.map((r) => [r.review.id, r]))
+    const loose: ForgeThread[] = []
+    for (const thread of byThread.values()) {
+      const review = thread.root.reviewId ? byReview.get(thread.root.reviewId) : undefined
+      if (review) review.threads.push(thread)
+      else loose.push(thread)
+      for (const r of thread.replies) {
+        const replied = r.reviewId && r.reviewId !== thread.root.reviewId ? byReview.get(r.reviewId) : undefined
+        if (replied && !replied.repliedIn.includes(thread)) replied.repliedIn.push(thread)
+      }
+    }
+    return { reviews, threads: loose }
+  })
+  // What can be picked to send back: the reviews, and every thread's first
+  // comment, by id.
+  const forgePickable = computed(() => {
+    const ids = new Set<number>()
+    for (const r of forgeDiscussion.value.reviews) {
+      ids.add(r.review.id)
+      for (const t of r.threads) ids.add(t.root.id)
+    }
+    for (const t of forgeDiscussion.value.threads) ids.add(t.root.id)
+    return ids
+  })
+  // The picks still on the pull request: a comment deleted on the forge
+  // since you picked it goes.
+  const sendBackPicked = computed(() => sendBackPicks.value.filter((id) => forgePickable.value.has(id)))
+  // Every review and thread Send back takes: the picks, and the threads of
+  // each review picked, those it started and those it replied in, which go
+  // with it.
+  const sendBackTaking = computed(() => {
+    const picked = new Set(sendBackPicked.value)
+    const ids = new Set(picked)
+    for (const r of forgeDiscussion.value.reviews) {
+      if (picked.has(r.review.id)) for (const t of [...r.threads, ...r.repliedIn]) ids.add(t.root.id)
+    }
+    return ids
+  })
+
+  // Picks a review or thread of the pull request for the task's agent, and
+  // opens Send back with it.
+  function pickForSendBack(id: number) {
+    if (!sendBackPicks.value.includes(id)) sendBackPicks.value = [...sendBackPicks.value, id]
+    sendBackOpen.value = true
+  }
+
+  function toggleSendBackPick(id: number) {
+    sendBackPicks.value = sendBackPicks.value.includes(id) ? sendBackPicks.value.filter((p) => p !== id) : [...sendBackPicks.value, id]
+  }
+
   // Which push added each commit still on the branch: each push takes the
   // commits its head reaches that its old head does not, newest push first
   // so a commit pushed again after a rewrite sits with its latest push. What
@@ -230,16 +353,78 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
       items.push({ kind: 'push', at: push.createdAt, event: { push, commits: commitGroups.value.byPush.get(push.id) ?? [] } })
     }
     for (const pipeline of pipelines.timelinePipelines.value) items.push({ kind: 'pipeline', at: pipeline.createdAt, pipeline })
+    for (const forge of forgeDiscussion.value.reviews) items.push({ kind: 'forge-review', at: forge.review.createdAt, forge })
+    for (const thread of forgeDiscussion.value.threads) items.push({ kind: 'forge-thread', at: thread.root.createdAt, thread })
     return items.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
   })
 
   const task = computed(() => mr.value?.task ?? null)
   const taskWorking = computed(() => task.value?.status === 'queued' || task.value?.status === 'in_progress')
+  // The task's agent has rounds still to come: the task isn't merged or
+  // cancelled.
+  const taskOpen = computed(() => !!task.value && task.value.status !== 'merged' && task.value.status !== 'cancelled')
   // The task's agent can be sent back while the change waits for review, or
   // after its last round failed.
   const canSendBack = computed(
     () => isOpen.value && ['in_review', 'changes_requested', 'failed'].includes(task.value?.status ?? ''),
   )
+  // The pull request's title or description, changed from what it started
+  // from, which closing the modal would lose.
+  const pullRequestEdited = computed(() => {
+    const d = pullRequestDraft.value
+    return d !== null && (pullRequestTitle.value !== d.title || pullRequestBody.value !== d.body)
+  })
+  // Why the forge wouldn't be sent the title or the description as it
+  // stands: longer than it takes, as one started from a long merge request's
+  // can be. Empty when it would.
+  const pullRequestTitleProblem = computed(() =>
+    tooLong('title', pullRequestTitle.value.trim(), pullRequestDraft.value?.target.titleMax ?? 0),
+  )
+  const pullRequestBodyProblem = computed(() =>
+    tooLong('description', pullRequestBody.value, pullRequestDraft.value?.target.bodyMax ?? 0),
+  )
+  // The title or description of the pull request, changed from what its
+  // forge has, which updating it sends and closing the modal would lose.
+  const updateEdited = computed(() => {
+    const t = updateText.value
+    return t !== null && !t.problem && (updateTitle.value !== t.title || updateBody.value !== t.body)
+  })
+  const updateTitleProblem = computed(() => tooLong('title', updateTitle.value.trim(), updateText.value?.titleMax ?? 0))
+  const updateBodyProblem = computed(() => tooLong('description', updateBody.value, updateText.value?.bodyMax ?? 0))
+  // An open merge request's pull request is brought up to date while it is
+  // open upstream.
+  const canUpdatePullRequest = computed(() => isOpen.value && mr.value?.pullRequest?.state === 'open')
+  // How the merge request's branch stands against its pull request's.
+  const pullRequestBranch = computed(() => (canUpdatePullRequest.value ? (mr.value?.pullRequestBranch ?? null) : null))
+  // Commits of the merge request wait to be pushed to its pull request.
+  const updateWaiting = computed(() => {
+    const b = pullRequestBranch.value
+    return !!b && b.ahead > 0 && b.behind === 0
+  })
+  // The merge request no longer has commits of its pull request's branch,
+  // as after a rebase, or devpad couldn't compare the two: the card and the
+  // form warn of it, and an update replaces the pull request's branch once
+  // devpad lists what that drops (updateReplaces).
+  const pullRequestRewritten = computed(() => {
+    const b = pullRequestBranch.value
+    return !!b && (b.behind > 0 || b.uncounted)
+  })
+  // An update replaces the pull request's branch only once devpad has
+  // counted and listed the commits that drops, for you to see as you agree.
+  // Where it couldn't compare the two, a plain update reads the pull
+  // request's branch first and replaces nothing, which lets it compare them
+  // next time.
+  const updateReplaces = computed(() => {
+    const b = pullRequestBranch.value
+    return !!b && b.behind > 0 && (b.dropped?.commits.length ?? 0) > 0
+  })
+  // An open merge request of a project with an upstream can become a pull
+  // request there, once.
+  const canOpenPullRequest = computed(() => isOpen.value && Boolean(project.value?.upstreamUrl) && !mr.value?.pullRequest)
+  // Whether merge requests merge in devpad. In a contribution project, whose
+  // changes land through pull requests, they don't: the merge card's main
+  // action is the pull request instead.
+  const mergesLocally = computed(() => !project.value?.landsThroughPullRequests)
   // The reviews of the current head sent back with the note: all but approvals.
   const sendBackReviews = computed(() =>
     timelineReviews.value.filter((r) => r.status === 'submitted' && r.verdict !== 'approve' && r.headSha === mr.value?.headSha),
@@ -331,6 +516,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
         drafts.value.length > 0 ||
         draftBody.value.trim() !== '' ||
         sendBackNote.value.trim() !== '' ||
+        pullRequestEdited.value ||
+        updateEdited.value ||
         newComment.value.trim() !== '' ||
         Object.values(replyDrafts.value).some((d) => d.trim() !== '')),
   )
@@ -494,6 +681,19 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     if (pipelineFile) {
       return { key: 'auto-merge', tone: 'warning', icon: 'warning', title: "Won't merge automatically", detail: PIPELINE_COPY.autoMergePipelineFile(pipelineFile) }
     }
+    // So is a change to the agents' instructions, which review agents read
+    // from the target: merged on one's approval, it would instruct every
+    // later reviewer.
+    const instructionsFile = diff.value?.instructionsFile
+    if (instructionsFile) {
+      return {
+        key: 'auto-merge',
+        tone: 'warning',
+        icon: 'warning',
+        title: "Won't merge automatically",
+        detail: `It changes ${instructionsFile}, part of what every agent is told, reviewers included, which devpad never merges by itself: merge it yourself once you've read what it tells them.`,
+      }
+    }
     if ((diff.value?.mergeBases ?? 1) > 1) {
       return {
         key: 'auto-merge',
@@ -576,7 +776,47 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     if (gen !== generation) return
     const headChanged = mr.value?.headSha !== res.mergeRequest.headSha || mr.value?.status !== res.mergeRequest.status
     mr.value = res.mergeRequest
+    void markPullRequestSeen()
     if (headChanged || !diff.value) await Promise.all([loadDiff(gen), loadCommits(gen)])
+  }
+
+  // You have the merge request in front of you, so what happened to its
+  // pull request no longer needs you: once for each thing that happened.
+  let seenNeed = ''
+  async function markPullRequestSeen() {
+    const m = mr.value
+    const need = m?.pullRequest?.needsYou ?? ''
+    if (!m || !need) {
+      seenNeed = ''
+      return
+    }
+    const key = `${m.id}:${need}`
+    if (seenNeed === key || document.visibilityState !== 'visible') return
+    seenNeed = key
+    try {
+      await mergeRequestApi.pullRequestSeen(projectId.value, m.id)
+      attention.sawPullRequest(m.id)
+    } catch {
+      // The next refresh tries again.
+      seenNeed = ''
+    }
+  }
+
+  // Merged upstream, the change reaches the project's branches when devpad
+  // syncs from the upstream, which takes your SSH key, so you start it.
+  const syncing = ref(false)
+  async function syncFromUpstream() {
+    const id = projectId.value
+    syncing.value = true
+    try {
+      const res = await projectApi.syncUpstream(id)
+      const moved = res.branches.filter((b) => b.fastForwarded).map((b) => b.branch)
+      showNotice(moved.length ? `Fast-forwarded ${moved.join(', ')} from the upstream.` : 'Synced from the upstream: no protected branch was behind it.')
+    } catch (e) {
+      showError(errorText(e, 'Sync failed'))
+    } finally {
+      syncing.value = false
+    }
   }
 
   // The commits only add to the timeline, so it shows without them when
@@ -701,6 +941,9 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
       if (!status || status === 'open') return
       reviewOpen.value = false
       sendBackOpen.value = false
+      pullRequestOpen.value = false
+      updateOpen.value = false
+      updateText.value = null
       reviewBody.value = ''
       drafts.value = []
       draftLine.value = null
@@ -727,6 +970,20 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     reviewOpen.value = false
     sendBackOpen.value = false
     sendBackNote.value = ''
+    sendBackPicks.value = []
+    sendBackRebase.value = false
+    sendBackSync.value = null
+    pullRequestOpen.value = false
+    pullRequestDraft.value = null
+    pullRequestRead.value = false
+    pullRequestTitle.value = ''
+    pullRequestBody.value = ''
+    pullRequestAsDraft.value = false
+    updateOpen.value = false
+    updateText.value = null
+    updateRead.value = false
+    updateTitle.value = ''
+    updateBody.value = ''
     newComment.value = ''
     replyDrafts.value = {}
     activityFilter.value = 'all'
@@ -946,18 +1203,214 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     })
   }
 
-  function sendBack() {
-    if (!sendBackNote.value.trim() && sendBackReviews.value.length === 0 && openThreads.value.length === 0) {
+  // Sends the merge request back with your note, the feedback on this
+  // commit and what you picked. Asking for a rebase in a contribution
+  // project waits for a sync from the upstream first: where that fails,
+  // sendBackSync says why, and withoutSync sends it anyway, for a rebase
+  // onto the target as devpad last synced it.
+  function sendBack(withoutSync = false) {
+    const picked = sendBackPicked.value
+    const rebase = sendBackRebase.value
+    if (!rebase && !sendBackNote.value.trim() && sendBackReviews.value.length === 0 && openThreads.value.length === 0 && picked.length === 0) {
       sendBackError.value = 'There is no feedback on this commit yet: tell the agent what to change'
       return
     }
+    sendBackSync.value = null
     void act(async () => {
-      await mergeRequestApi.sendBack(projectId.value, mrId.value, { message: sendBackNote.value.trim() })
+      try {
+        await mergeRequestApi.sendBack(projectId.value, mrId.value, {
+          message: sendBackNote.value.trim(),
+          pullRequestComments: picked,
+          ...(rebase ? { rebase, withoutSync } : {}),
+        })
+      } catch (e) {
+        sendBackSync.value = upstreamSyncRefusal(e)
+        if (sendBackSync.value) return
+        throw e
+      }
       sendBackNote.value = ''
+      sendBackPicks.value = []
+      sendBackRebase.value = false
       sendBackOpen.value = false
-      showNotice("Sent back to the task's agent.")
+      showNotice(rebase ? "Sent back to the task's agent to rebase." : "Sent back to the task's agent.")
       await refreshAll()
     }, sendBackError)
+  }
+
+  // What would hold a local merge back, which doesn't hold a pull request
+  // back but is worth knowing before the maintainers see it.
+  const pullRequestWarnings = computed(() => {
+    const warnings: string[] = []
+    const gate = pipelines.gate.value
+    if (gate && !gate.clear) warnings.push(`Its pipeline hasn't let it merge here: ${sentence(gate.reason)}`)
+    if ([...latestReviews.value.values()].some((r) => r.status === 'submitted' && r.verdict === 'request_changes')) {
+      warnings.push('A review asked for changes to it.')
+    }
+    return warnings
+  })
+
+  // Opening the popover reads where the pull request goes and what it
+  // starts from. A title or description you haven't changed follows the
+  // merge request's, which each round of its task rewrites, so it goes with
+  // the head the popover pushes; one you have changed is kept.
+  watch(pullRequestOpen, (open) => {
+    if (!open) return
+    pullRequestHead.value = mr.value?.headSha ?? ''
+    void loadPullRequestDraft()
+  })
+
+  async function loadPullRequestDraft() {
+    const gen = generation
+    pullRequestLoading.value = true
+    pullRequestRead.value = false
+    pullRequestError.value = ''
+    try {
+      const res = await mergeRequestApi.pullRequestDraft(projectId.value, mrId.value)
+      if (gen !== generation) return
+      const was = pullRequestDraft.value
+      if (!was || pullRequestTitle.value === was.title) pullRequestTitle.value = res.draft.title
+      if (!was || pullRequestBody.value === was.body) pullRequestBody.value = res.draft.body
+      pullRequestDraft.value = res.draft
+      pullRequestRead.value = true
+    } catch (e) {
+      if (gen === generation) pullRequestError.value = errorText(e, 'Failed to read where the pull request goes')
+    } finally {
+      if (gen === generation) pullRequestLoading.value = false
+    }
+  }
+
+  // Pushes the branch at the head the popover opened on and opens the pull
+  // request; the server refuses it if the merge request has moved since.
+  // Not before the draft is read for that head, nor with a title or
+  // description the forge wouldn't be sent, which would push the branch for
+  // a pull request that couldn't open.
+  function openPullRequest() {
+    if (!pullRequestRead.value) return
+    if (!pullRequestTitle.value.trim()) {
+      pullRequestError.value = 'Give the pull request a title'
+      return
+    }
+    if (pullRequestTitleProblem.value || pullRequestBodyProblem.value) return
+    void act(async () => {
+      const res = await mergeRequestApi.openPullRequest(projectId.value, mrId.value, {
+        title: pullRequestTitle.value.trim(),
+        body: pullRequestBody.value,
+        draft: pullRequestAsDraft.value,
+        headSha: pullRequestHead.value,
+      })
+      pullRequestOpen.value = false
+      pullRequestDraft.value = null
+      const pr = res.pullRequest
+      const named = `${pr.draft ? 'draft ' : ''}pull request #${pr.number} on ${pr.repo}`
+      showNotice(
+        res.existing
+          ? `Linked your ${named}, which was open from ${pr.headBranch} already. Its title and description are as they were.`
+          : `Opened ${named}.`,
+      )
+      await refreshAll()
+    }, pullRequestError)
+  }
+
+  // Opening the Update pull request popover reads the pull request's title
+  // and description from its forge. Ones you have changed since it last
+  // read them are kept; the rest follow the forge's, which a maintainer can
+  // edit too.
+  watch(updateOpen, (open) => {
+    if (!open) return
+    updateHead.value = mr.value?.headSha ?? ''
+    void loadPullRequestText()
+  })
+
+  async function loadPullRequestText() {
+    const gen = generation
+    updateLoading.value = true
+    updateRead.value = false
+    updateError.value = ''
+    try {
+      const res = await mergeRequestApi.pullRequestText(projectId.value, mrId.value)
+      if (gen !== generation) return
+      const was = updateText.value
+      if (!was || was.problem || updateTitle.value === was.title) updateTitle.value = res.text.title
+      if (!was || was.problem || updateBody.value === was.body) updateBody.value = res.text.body
+      updateText.value = res.text
+      updateRead.value = true
+    } catch (e) {
+      if (gen === generation) updateError.value = errorText(e, "Failed to read the pull request's title and description")
+    } finally {
+      if (gen === generation) updateLoading.value = false
+    }
+  }
+
+  // Fills in the merge request's title and description, as opening the pull
+  // request now would start from, for you to edit before sending.
+  function fillMergeRequestText() {
+    const t = updateText.value
+    if (!t) return
+    updateTitle.value = t.mergeRequestTitle
+    updateBody.value = t.mergeRequestBody
+  }
+
+  // Brings the pull request up to date at the head the popover opened on,
+  // sending its title and description only where you changed them; the
+  // server refuses it if the merge request has moved since.
+  function updatePullRequest() {
+    const pr = mr.value?.pullRequest
+    if (!pr || !updateRead.value) return
+    const sendText = updateEdited.value
+    if (sendText) {
+      if (!updateTitle.value.trim()) {
+        updateError.value = 'Give the pull request a title'
+        return
+      }
+      if (updateTitleProblem.value || updateBodyProblem.value) return
+    }
+    // Where the merge request no longer has commits devpad pushed, as after
+    // a rebase, the update replaces the pull request's branch, from the
+    // commit the popover showed it at, with what that drops listed.
+    const replace = updateReplaces.value ? pr.headSha : undefined
+    void act(async () => {
+      let res: PullRequestUpdate
+      try {
+        res = await mergeRequestApi.updatePullRequest(projectId.value, mrId.value, {
+          headSha: updateHead.value,
+          ...(sendText ? { title: updateTitle.value.trim(), body: updateBody.value } : {}),
+          ...(replace ? { replace } : {}),
+        })
+      } catch (e) {
+        // The update read the pull request's branch before it refused, so
+        // devpad may now compare the two, and list what replacing drops.
+        void refresh()
+        throw e
+      }
+      updateOpen.value = false
+      updateText.value = null
+      showNotice(updateSummary(res, pr.number))
+      await refreshAll()
+    }, updateError)
+  }
+
+  // What updating pull request number did, as a toast says it.
+  function updateSummary(res: PullRequestUpdate, number: number): string {
+    const { pushed, broughtIn, replaced, textUpdated } = res
+    const said: string[] = []
+    if (replaced) {
+      const branch = mr.value?.sourceBranch ?? 'the merge request'
+      // A branch that went back to an older commit pushes none of its own.
+      said.push(
+        pushed
+          ? `Replaced the branch of pull request #${number} with ${branch}'s: ${plural(pushed, 'commit')} in place of ${replaced}.`
+          : `Replaced the branch of pull request #${number} with ${branch}'s, dropping ${plural(replaced, 'commit')}.`,
+      )
+    } else if (pushed) said.push(`Pushed ${plural(pushed, 'commit')} to pull request #${number}.`)
+    if (broughtIn) {
+      const branch = mr.value?.sourceBranch ?? 'the branch'
+      said.push(
+        `Brought ${plural(broughtIn, 'commit')} pushed to pull request #${number} into ${branch}.` +
+          (taskOpen.value ? " The task's agent starts from them in its next round." : ''),
+      )
+    }
+    if (textUpdated) said.push(`Updated the title and description of pull request #${number}.`)
+    return said.length ? said.join(' ') : `Pull request #${number} has this merge request's commits already.`
   }
 
   // Merges the merge request. While its pipeline keeps it from merging,
@@ -1070,6 +1523,49 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     sendBackOpen,
     sendBackNote,
     sendBackError,
+    sendBackRebase,
+    sendBackSync,
+    sendBackPicks,
+    sendBackPicked,
+    sendBackTaking,
+    forgeDiscussion,
+    pickForSendBack,
+    toggleSendBackPick,
+    pullRequestOpen,
+    pullRequestDraft,
+    pullRequestLoading,
+    pullRequestRead,
+    pullRequestHead,
+    pullRequestTitle,
+    pullRequestBody,
+    pullRequestAsDraft,
+    pullRequestError,
+    pullRequestTitleProblem,
+    pullRequestBodyProblem,
+    pullRequestWarnings,
+    canOpenPullRequest,
+    mergesLocally,
+    openPullRequest,
+    updateOpen,
+    updateText,
+    updateLoading,
+    updateRead,
+    updateHead,
+    updateTitle,
+    updateBody,
+    updateError,
+    updateTitleProblem,
+    updateBodyProblem,
+    canUpdatePullRequest,
+    taskOpen,
+    pullRequestBranch,
+    updateWaiting,
+    pullRequestRewritten,
+    updateReplaces,
+    fillMergeRequestText,
+    updatePullRequest,
+    syncing,
+    syncFromUpstream,
     strategy,
     pushAfterMerge,
     conflicts,

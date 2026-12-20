@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"regexp"
 	"strings"
 	"testing"
@@ -188,6 +189,39 @@ func TestEmbeddedAssetsAreHashed(t *testing.T) {
 		}
 		if !hashed.MatchString(p) {
 			t.Errorf("%s has no content hash in its name, but %s is cached as immutable", p, hashedAssetDir)
+		}
+		return nil
+	})
+}
+
+// The app's page and stylesheets ask no other server for anything: the fonts
+// are in the build. A link to a font host put back in index.html, or a
+// stylesheet importing from one, would send every user's browser there on
+// each load and leave an install that can't reach it without its fonts.
+func TestEmbeddedPageLoadsNothingFromElsewhere(t *testing.T) {
+	sub, err := fs.Sub(distFS, "dist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := map[string]*regexp.Regexp{
+		".html": regexp.MustCompile(`(?i)\b(?:href|src)\s*=\s*["']?\s*(?:https?:)?//[^"'\s>]*`),
+		".css":  regexp.MustCompile(`(?i)(?:url\(|@import)\s*["']?\s*(?:https?:)?//[^"')\s]*`),
+	}
+	_ = fs.WalkDir(sub, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		pattern, ok := elsewhere[path.Ext(p)]
+		if !ok {
+			return nil
+		}
+		data, err := fs.ReadFile(sub, p)
+		if err != nil {
+			t.Errorf("read %s: %v", p, err)
+			return nil
+		}
+		if found := pattern.Find(data); found != nil {
+			t.Errorf("%s loads from another server: %s", p, found)
 		}
 		return nil
 	})

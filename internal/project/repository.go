@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
-
-	"github.com/devpad-org/devpad/internal/agent"
 )
 
 // Repository defines data access for projects.
@@ -19,18 +17,11 @@ type Repository interface {
 	Delete(ctx context.Context, id int64) error
 	Overviews(ctx context.Context, userID int64) ([]*Overview, error)
 	WorkspaceLinks(ctx context.Context, userID int64) ([]*WorkspaceLink, error)
-	// CreateConverting inserts a project being made from a workspace
-	// together with the record of its conversion.
-	CreateConverting(ctx context.Context, p *Project, c *Conversion) error
-	// GetConversion returns a project's conversion record, or nil.
+	// GetConversion returns the record of the conversion that made a
+	// project from a workspace, or nil.
 	GetConversion(ctx context.Context, projectID int64) (*Conversion, error)
-	UpdateConversion(ctx context.Context, c *Conversion) error
-	// UpdateWithConversion updates a project and its conversion record in
-	// one transaction, so a project is never ready while its record still
-	// says the conversion can be undone.
-	UpdateWithConversion(ctx context.Context, p *Project, c *Conversion) error
-	// UnfinishedConversions lists the conversions still to be finished.
-	UnfinishedConversions(ctx context.Context) ([]*Conversion, error)
+	// DismissConversion stops a project showing what its conversion did.
+	DismissConversion(ctx context.Context, projectID int64) error
 	// GetSetup returns the latest setup run in a workspace, or nil.
 	GetSetup(ctx context.Context, workspaceID int64) (*Setup, error)
 	// PutSetup records a new setup run in a workspace, replacing the last.
@@ -52,9 +43,22 @@ type Repository interface {
 	// SetPipelineConfig records the project's pipeline for commits without
 	// a pipeline file; Update never writes it, for the same reason.
 	SetPipelineConfig(ctx context.Context, projectID int64, config string) error
+	// SetFork records the project's fork, provided its upstream is still
+	// upstreamURL, and reports whether it was.
+	SetFork(ctx context.Context, projectID int64, upstreamURL, fork string) (bool, error)
 	// SetUpstreamURL records a project's upstream and counts the change;
 	// Update never writes it, for the same reason.
-	SetUpstreamURL(ctx context.Context, projectID int64, upstreamURL string) error
+	// it forgets the project's fork unless keepFork.
+	SetUpstreamURL(ctx context.Context, projectID int64, upstreamURL string, keepFork bool) error
+	// MoveUpstream records upstreamURL as a project's upstream, counting
+	// the change, and fork as its fork, provided its upstream is still
+	// from, and reports whether it was.
+	MoveUpstream(ctx context.Context, projectID int64, from, upstreamURL, fork string) (bool, error)
+	// SetLandsThroughPullRequests records whether the project's changes
+	// land through pull requests; turning it on drops every branch it
+	// merges into automatically. Update never writes it, for the same
+	// reason.
+	SetLandsThroughPullRequests(ctx context.Context, projectID int64, on bool) error
 	// ListWithEnvironment lists the projects that have an environment.
 	ListWithEnvironment(ctx context.Context) ([]*Project, error)
 	// ListWithPipelineBranches lists the ready projects that tick a branch
@@ -88,7 +92,7 @@ func NewRepository(db *sql.DB) Repository {
 	return &repository{db: db}
 }
 
-const projectColumns = `id, user_id, name, description, default_branch, protected_branches, auto_merge_branches, pipeline_branches, pipeline_config, upstream_url, upstream_version, setup_script, environment, environment_image, max_sandboxes, auto_review, status, error, repo_container_id, repo_volume_name, repo_network_name, repo_agent_token, created_at, updated_at`
+const projectColumns = `id, user_id, name, description, default_branch, protected_branches, auto_merge_branches, pipeline_branches, pipeline_config, upstream_url, upstream_version, fork_path, lands_through_pull_requests, setup_script, environment, environment_image, max_sandboxes, auto_review, status, error, repo_container_id, repo_volume_name, repo_network_name, repo_agent_token, created_at, updated_at`
 
 // execer is a database or a transaction.
 type execer interface {
@@ -193,7 +197,7 @@ type rowScanner interface {
 func scanProject(row rowScanner) (*Project, error) {
 	p := &Project{}
 	var protected, autoMerge, pipelines string
-	err := row.Scan(&p.ID, &p.UserID, &p.Name, &p.Description, &p.DefaultBranch, &protected, &autoMerge, &pipelines, &p.PipelineConfig, &p.UpstreamURL, &p.UpstreamVersion, &p.SetupScript, &p.Environment, &p.EnvironmentImage, &p.MaxSandboxes, &p.AutoReview, &p.Status, &p.Error, &p.RepoContainerID, &p.RepoVolumeName, &p.RepoNetworkName, &p.RepoAgentToken, &p.CreatedAt, &p.UpdatedAt)
+	err := row.Scan(&p.ID, &p.UserID, &p.Name, &p.Description, &p.DefaultBranch, &protected, &autoMerge, &pipelines, &p.PipelineConfig, &p.UpstreamURL, &p.UpstreamVersion, &p.ForkPath, &p.LandsThroughPullRequests, &p.SetupScript, &p.Environment, &p.EnvironmentImage, &p.MaxSandboxes, &p.AutoReview, &p.Status, &p.Error, &p.RepoContainerID, &p.RepoVolumeName, &p.RepoNetworkName, &p.RepoAgentToken, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -243,42 +247,51 @@ func (r *repository) SetPipelineConfig(ctx context.Context, projectID int64, con
 	return nil
 }
 
-func (r *repository) SetUpstreamURL(ctx context.Context, projectID int64, upstreamURL string) error {
-	if _, err := r.db.ExecContext(ctx, `UPDATE projects SET upstream_url = ?, upstream_version = upstream_version + 1, updated_at = ? WHERE id = ?`, upstreamURL, time.Now(), projectID); err != nil {
+func (r *repository) SetUpstreamURL(ctx context.Context, projectID int64, upstreamURL string, keepFork bool) error {
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE projects SET upstream_url = ?, upstream_version = upstream_version + 1, fork_path = CASE WHEN ? THEN fork_path ELSE '' END, updated_at = ? WHERE id = ?`,
+		upstreamURL, keepFork, time.Now(), projectID); err != nil {
 		return fmt.Errorf("recording upstream: %w", err)
 	}
 	return nil
 }
 
-func (r *repository) CreateConverting(ctx context.Context, p *Project, c *Conversion) error {
-	tx, err := r.db.BeginTx(ctx, nil)
+func (r *repository) MoveUpstream(ctx context.Context, projectID int64, from, upstreamURL, fork string) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE projects SET upstream_url = ?, upstream_version = upstream_version + 1, fork_path = ?, updated_at = ? WHERE id = ? AND upstream_url = ?`,
+		upstreamURL, fork, time.Now(), projectID, from)
 	if err != nil {
-		return fmt.Errorf("beginning transaction: %w", err)
+		return false, fmt.Errorf("recording upstream: %w", err)
 	}
-	defer tx.Rollback()
-	if err := insertProject(ctx, tx, p); err != nil {
-		return err
-	}
-	c.ProjectID, c.UserID = p.ID, p.UserID
-	stripped, sshKept, err := conversionLists(c)
+	n, err := res.RowsAffected()
 	if err != nil {
-		return err
+		return false, fmt.Errorf("recording upstream: %w", err)
 	}
-	now := time.Now()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO project_conversions (project_id, user_id, workspace_id, in_place, init_sha, state, stripped, ssh_kept, restart_pending, restart_error, rotation_pending, key_rotated, public_key, rotation_error, dismissed, old_key_fingerprint, progress_error, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ProjectID, c.UserID, c.WorkspaceID, c.InPlace, c.InitSHA, c.State, stripped, sshKept, c.RestartPending, c.RestartError, c.RotationPending, c.KeyRotated, c.PublicKey, c.RotationError, c.Dismissed, c.OldKeyFingerprint, c.ProgressError, now, now,
-	); err != nil {
-		return fmt.Errorf("inserting conversion: %w", err)
+	return n == 1, nil
+}
+
+func (r *repository) SetLandsThroughPullRequests(ctx context.Context, projectID int64, on bool) error {
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE projects SET lands_through_pull_requests = ?, auto_merge_branches = CASE WHEN ? THEN '[]' ELSE auto_merge_branches END, updated_at = ? WHERE id = ?`,
+		on, on, time.Now(), projectID); err != nil {
+		return fmt.Errorf("recording whether changes land through pull requests: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("committing project: %w", err)
-	}
-	c.CreatedAt, c.UpdatedAt = now, now
 	return nil
 }
 
-const conversionColumns = `project_id, user_id, workspace_id, in_place, init_sha, state, stripped, ssh_kept, restart_pending, restart_error, rotation_pending, key_rotated, public_key, rotation_error, dismissed, old_key_fingerprint, progress_error, created_at, updated_at`
+func (r *repository) SetFork(ctx context.Context, projectID int64, upstreamURL, fork string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE projects SET fork_path = ?, updated_at = ? WHERE id = ? AND upstream_url = ?`, fork, time.Now(), projectID, upstreamURL)
+	if err != nil {
+		return false, fmt.Errorf("recording fork: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("recording fork: %w", err)
+	}
+	return n == 1, nil
+}
+
+const conversionColumns = `project_id, user_id, workspace_id, in_place, stripped, ssh_kept, restart_error, key_rotated, public_key, rotation_error, dismissed, progress_error, created_at`
 
 func (r *repository) GetConversion(ctx context.Context, projectID int64) (*Conversion, error) {
 	c, err := scanConversion(r.db.QueryRowContext(ctx, `SELECT `+conversionColumns+` FROM project_conversions WHERE project_id = ?`, projectID))
@@ -291,92 +304,21 @@ func (r *repository) GetConversion(ctx context.Context, projectID int64) (*Conve
 	return c, nil
 }
 
-func (r *repository) UpdateConversion(ctx context.Context, c *Conversion) error {
-	return updateConversion(ctx, r.db, c)
-}
-
-func updateConversion(ctx context.Context, db execer, c *Conversion) error {
-	stripped, sshKept, err := conversionLists(c)
-	if err != nil {
-		return err
-	}
-	now := time.Now()
-	if _, err := db.ExecContext(ctx,
-		`UPDATE project_conversions SET init_sha = ?, state = ?, stripped = ?, ssh_kept = ?, restart_pending = ?, restart_error = ?, rotation_pending = ?, key_rotated = ?, public_key = ?, rotation_error = ?, dismissed = ?, old_key_fingerprint = ?, progress_error = ?, updated_at = ? WHERE project_id = ?`,
-		c.InitSHA, c.State, stripped, sshKept, c.RestartPending, c.RestartError, c.RotationPending, c.KeyRotated, c.PublicKey, c.RotationError, c.Dismissed, c.OldKeyFingerprint, c.ProgressError, now, c.ProjectID,
+func (r *repository) DismissConversion(ctx context.Context, projectID int64) error {
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE project_conversions SET dismissed = 1, updated_at = ? WHERE project_id = ?`,
+		time.Now(), projectID,
 	); err != nil {
-		return fmt.Errorf("updating conversion: %w", err)
-	}
-	c.UpdatedAt = now
-	return nil
-}
-
-func (r *repository) UpdateWithConversion(ctx context.Context, p *Project, c *Conversion) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("beginning transaction: %w", err)
-	}
-	defer tx.Rollback()
-	if err := updateProject(ctx, tx, p); err != nil {
-		return err
-	}
-	if err := updateConversion(ctx, tx, c); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("committing project and conversion: %w", err)
+		return fmt.Errorf("dismissing conversion: %w", err)
 	}
 	return nil
-}
-
-func (r *repository) UnfinishedConversions(ctx context.Context) ([]*Conversion, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+conversionColumns+` FROM project_conversions WHERE state != ? ORDER BY project_id`, ConversionDone)
-	if err != nil {
-		return nil, fmt.Errorf("listing conversions: %w", err)
-	}
-	defer rows.Close()
-	var conversions []*Conversion
-	for rows.Next() {
-		c, err := scanConversion(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scanning conversion: %w", err)
-		}
-		conversions = append(conversions, c)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating conversions: %w", err)
-	}
-	return conversions, nil
-}
-
-// conversionLists encodes a conversion's lists as JSON. Stripped
-// credentials keep their kind and location, never a value.
-func conversionLists(c *Conversion) (stripped, sshKept string, err error) {
-	items := c.Stripped
-	if items == nil {
-		items = []agent.CredentialItem{}
-	}
-	kept := c.SSHKept
-	if kept == nil {
-		kept = []string{}
-	}
-	a, err := json.Marshal(items)
-	if err != nil {
-		return "", "", fmt.Errorf("encoding stripped credentials: %w", err)
-	}
-	b, err := json.Marshal(kept)
-	if err != nil {
-		return "", "", fmt.Errorf("encoding kept SSH files: %w", err)
-	}
-	return string(a), string(b), nil
 }
 
 func scanConversion(row rowScanner) (*Conversion, error) {
 	c := &Conversion{}
 	var stripped, sshKept string
-	err := row.Scan(&c.ProjectID, &c.UserID, &c.WorkspaceID, &c.InPlace, &c.InitSHA, &c.State, &stripped, &sshKept,
-		&c.RestartPending, &c.RestartError, &c.RotationPending, &c.KeyRotated, &c.PublicKey, &c.RotationError, &c.Dismissed,
-		&c.OldKeyFingerprint, &c.ProgressError, &c.CreatedAt, &c.UpdatedAt)
+	err := row.Scan(&c.ProjectID, &c.UserID, &c.WorkspaceID, &c.InPlace, &stripped, &sshKept,
+		&c.RestartError, &c.KeyRotated, &c.PublicKey, &c.RotationError, &c.Dismissed, &c.ProgressError, &c.CreatedAt)
 	if err != nil {
 		return nil, err
 	}

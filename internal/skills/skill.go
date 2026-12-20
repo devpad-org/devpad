@@ -19,11 +19,13 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/devpad-org/devpad/internal/ai/domain"
+	"github.com/devpad-org/devpad/internal/project"
 )
 
 // Roots are the directories skills are found in, relative to the repo root.
-// A skill shadows one of the same name in a later root.
-var Roots = []string{".devpad/skills", ".claude/skills"}
+// A skill shadows one of the same name in a later root. The project owns
+// the list, since an automatic merge never takes a change to them.
+var Roots = project.SkillRoots()
 
 // skillFile is the file that makes a directory a skill.
 const skillFile = "SKILL.md"

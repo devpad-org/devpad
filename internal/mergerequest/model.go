@@ -39,6 +39,11 @@ const (
 	// agent approved it, into a branch the project merges into
 	// automatically.
 	MergedByAuto MergedBy = "auto"
+	// MergedByUpstream is the upstream merging the pull request the merge
+	// request became, as devpad read from its forge. Devpad merged nothing
+	// itself: the change reaches the project's branches when it syncs from
+	// the upstream.
+	MergedByUpstream MergedBy = "upstream"
 )
 
 // ReviewStatus tracks an agent review from start to submission.
@@ -128,6 +133,9 @@ type MergeRequest struct {
 	// AgentReviewing says a review agent is at work on the merge request.
 	// Only listing a project's merge requests sets it.
 	AgentReviewing bool
+	// PullRequest is the pull request it became on the project's upstream,
+	// nil for none. Only List and Get set it.
+	PullRequest *PullRequest
 }
 
 // PipelineOverride is the user merging a merge request although its
@@ -245,6 +253,10 @@ const (
 	// PushUpstream is devpad fast-forwarding the source branch, a protected
 	// branch, to commits that landed in the project's upstream.
 	PushUpstream PushSource = "upstream"
+	// PushPullRequest is devpad fast-forwarding the source branch, at the
+	// user's request, to commits pushed to its pull request's branch on the
+	// forge, as by the upstream's maintainers.
+	PushPullRequest PushSource = "pull_request"
 )
 
 // Push records an open merge request's source branch moving from BeforeSHA
@@ -272,6 +284,36 @@ type Detail struct {
 	// Ahead and Behind count commits relative to the target branch; they are
 	// only filled in for open merge requests.
 	Ahead, Behind int
+	// PullRequestBranch is how the merge request's branch stands against
+	// its pull request's, nil unless both are open.
+	PullRequestBranch *PullRequestBranch
+	// PullRequestComments are its pull request's reviews and comments, as
+	// devpad last read them from the forge, oldest first.
+	PullRequestComments []*PullRequestComment
+}
+
+// PullRequestBranch is how an open merge request's branch stands against
+// its open pull request's branch, as devpad last pushed it and read it.
+type PullRequestBranch struct {
+	// Ahead counts the merge request's commits devpad hasn't pushed to the
+	// pull request, and Behind those devpad pushed that the merge request
+	// no longer has, as after a rebase: an update is waiting where Ahead is
+	// more than 0 and Behind is 0.
+	Ahead  int
+	Behind int
+	// Uncounted says the merge request has moved from where devpad pushed
+	// it, but devpad couldn't count how.
+	Uncounted bool
+	// ForgeMoved says the pull request's branch was at a commit devpad
+	// didn't push when devpad last read it: someone pushed to it on the
+	// forge, as the upstream's maintainers can.
+	ForgeMoved bool
+	// Dropped lists, newest first, the commits of the pull request's branch
+	// the merge request no longer has where Behind is more than 0, which
+	// replacing the branch drops: those devpad pushed, and any it brought
+	// in from the pull request, a maintainer's among them. Nil otherwise, or
+	// where devpad couldn't list them.
+	Dropped *agent.RepoLog
 }
 
 // Change is what a merge request changes: the files of its diff, and the
@@ -283,6 +325,11 @@ type Change struct {
 	// deletes, "" when it touches none (project.ChangedPipelineFile, the
 	// rule by which an automatic merge never takes it).
 	PipelineFile string `json:"pipelineFile"`
+	// InstructionsFile is the first file of agent instructions, AGENTS.md
+	// or a skill's, the change adds, changes, renames or deletes, "" when
+	// it touches none (project.ChangedInstructions, the rule by which an
+	// automatic merge never takes it either).
+	InstructionsFile string `json:"instructionsFile"`
 }
 
 // CreateInput opens a merge request for a published branch.
@@ -352,6 +399,18 @@ type SendBackInput struct {
 	// Message is the user's note to the agent, kept on the merge request as
 	// a comment.
 	Message string
+	// PullRequestComments are the comments of the merge request's pull
+	// request the user picked for the agent, by devpad's ids: a review goes
+	// with the threads its line comments start, and any comment with its
+	// whole thread.
+	PullRequestComments []int64
+	// Rebase asks the agent to rebase its branch onto the latest of the
+	// merge request's target, as a pull request's maintainers may ask. In
+	// a contribution project devpad syncs from the upstream first, and
+	// refuses with project.UpstreamSyncError where it can't, unless
+	// WithoutSync, which rebases onto the target as devpad last synced it.
+	Rebase      bool
+	WithoutSync bool
 }
 
 // MergeInput merges an open merge request.

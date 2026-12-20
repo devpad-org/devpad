@@ -373,7 +373,7 @@ const byProject = computed(() => {
   .filter-select :deep(.select-menu) {
     min-height: 30px;
     padding-block: 4px;
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
   }
 }
 
@@ -406,17 +406,19 @@ const byProject = computed(() => {
 }
 
 .stat-label {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
 .stat-value {
-  font-size: 1.25rem;
+  font-size: var(--font-size-xl);
+  letter-spacing: var(--tracking-xl);
   font-weight: 600;
 }
 
 .stat-hero .stat-value {
   font-size: 2rem;
+  letter-spacing: var(--tracking-2xl);
   line-height: 1.2;
 }
 
@@ -430,7 +432,7 @@ const byProject = computed(() => {
   gap: var(--space-1) var(--space-4);
   list-style: none;
   margin-bottom: var(--space-3);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -455,7 +457,7 @@ const byProject = computed(() => {
 .usage-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .usage-table th,
@@ -467,7 +469,7 @@ const byProject = computed(() => {
 
 .usage-table thead th {
   font-weight: 500;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   border-bottom: 0.5px solid var(--border-default);
 }

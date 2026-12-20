@@ -453,9 +453,17 @@ func TestRepoBundleAndFetchSeveralBranchesAtOnce(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Branches) != 2 || got.Branches[0].Branch != "devpad/a" {
 		t.Fatalf("fetch-bases result %s: %v", rec.Body, err)
 	}
+	for _, res := range got.Branches {
+		if want := want[strings.TrimPrefix(res.Branch, "devpad/")]; res.SHA != want {
+			t.Fatalf("%s = %s, want %s", res.Branch, res.SHA, want)
+		}
+	}
+	// The commits arrive, and devpad/<branch> is left for the git fetch that
+	// asked to move: moving it here would fail that fetch.
 	for branch, sha := range want {
-		if ref := runGit(t, work, "rev-parse", "refs/remotes/devpad/"+branch); ref != sha {
-			t.Fatalf("devpad/%s = %s, want %s", branch, ref, sha)
+		runGit(t, work, "cat-file", "-e", sha+"^{commit}")
+		if _, err := gitIn(work, "rev-parse", "--verify", "--quiet", "refs/remotes/devpad/"+branch); err == nil {
+			t.Fatalf("devpad/%s was moved", branch)
 		}
 	}
 	// The local branches are untouched.

@@ -769,7 +769,8 @@ function isSelf(user: AdminUser): boolean {
 }
 
 .admin-title {
-  font-size: 1.5rem;
+  font-size: var(--font-size-2xl);
+  letter-spacing: var(--tracking-2xl);
   font-weight: 500;
   color: var(--text-primary);
   margin-bottom: var(--space-1);
@@ -777,7 +778,7 @@ function isSelf(user: AdminUser): boolean {
 
 .admin-subtitle {
   color: var(--text-tertiary);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .header-actions {
@@ -803,7 +804,7 @@ function isSelf(user: AdminUser): boolean {
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .invite-link:focus {
@@ -824,7 +825,7 @@ function isSelf(user: AdminUser): boolean {
   background: var(--accent);
   color: var(--text-on-accent);
   font-weight: 500;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   border-radius: var(--radius-lg);
   transition: opacity var(--transition-fast);
   white-space: nowrap;
@@ -838,7 +839,7 @@ function isSelf(user: AdminUser): boolean {
   padding: var(--space-3);
   margin-bottom: var(--space-4);
   border-radius: var(--radius-md);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .alert-error {
@@ -868,10 +869,8 @@ function isSelf(user: AdminUser): boolean {
 .users-table th {
   text-align: left;
   padding: var(--space-3) var(--space-4);
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-size: var(--font-size-xs);
+  font-weight: 500;
   color: var(--text-tertiary);
   background: var(--bg-raised);
   border-bottom: 0.5px solid var(--border-subtle);
@@ -879,7 +878,7 @@ function isSelf(user: AdminUser): boolean {
 
 .users-table td {
   padding: var(--space-3) var(--space-4);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   border-bottom: 0.5px solid var(--border-subtle);
 }
@@ -898,12 +897,11 @@ function isSelf(user: AdminUser): boolean {
 }
 
 .cell-email {
-  font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .cell-date {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-tertiary);
 }
 
@@ -912,10 +910,10 @@ function isSelf(user: AdminUser): boolean {
   margin-left: var(--space-2);
   vertical-align: middle;
   padding: 1px 6px;
-  font-size: 0.72rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--tracking-caps);
   border-radius: var(--radius-sm);
   background: var(--accent-glow);
   color: var(--accent);
@@ -925,7 +923,7 @@ function isSelf(user: AdminUser): boolean {
 .badge-role {
   display: inline-block;
   padding: 2px 8px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   border-radius: var(--radius-sm);
 }
@@ -949,7 +947,7 @@ function isSelf(user: AdminUser): boolean {
 
 .btn-action {
   padding: var(--space-1) var(--space-2);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-sm);
@@ -978,7 +976,7 @@ function isSelf(user: AdminUser): boolean {
   text-align: center;
   padding: var(--space-8);
   color: var(--text-tertiary);
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
 }
 
 /* Modal styles */
@@ -997,7 +995,8 @@ function isSelf(user: AdminUser): boolean {
 }
 
 .modal-title {
-  font-size: 1.1rem;
+  font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
   font-weight: 600;
   color: var(--text-primary);
   margin-bottom: var(--space-2);
@@ -1005,7 +1004,7 @@ function isSelf(user: AdminUser): boolean {
 
 .modal-subtitle {
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   margin-bottom: var(--space-4);
   line-height: 1.5;
 }
@@ -1021,7 +1020,7 @@ function isSelf(user: AdminUser): boolean {
 .form-field label {
   display: block;
   margin-bottom: var(--space-1);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -1036,7 +1035,7 @@ function isSelf(user: AdminUser): boolean {
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   transition: border-color var(--transition-fast);
 }
 
@@ -1065,13 +1064,13 @@ function isSelf(user: AdminUser): boolean {
 }
 
 .form-checkbox span {
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
 }
 
 .field-hint {
   margin-top: var(--space-1);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
 }
 
@@ -1089,7 +1088,7 @@ function isSelf(user: AdminUser): boolean {
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   color: var(--error);
   overflow-wrap: anywhere;
@@ -1100,7 +1099,7 @@ function isSelf(user: AdminUser): boolean {
   background: var(--accent);
   color: var(--text-on-accent);
   font-weight: 500;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   border-radius: var(--radius-lg);
   transition: opacity var(--transition-fast);
 }
@@ -1116,7 +1115,7 @@ function isSelf(user: AdminUser): boolean {
 
 .btn-secondary {
   padding: var(--space-2) var(--space-4);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -1132,7 +1131,7 @@ function isSelf(user: AdminUser): boolean {
 .btn-delete {
   padding: var(--space-2) var(--space-4);
   font-weight: 600;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   border-radius: var(--radius-md);
   background: var(--error-bg);
   color: var(--error);
@@ -1152,7 +1151,7 @@ function isSelf(user: AdminUser): boolean {
 .badge-status {
   display: inline-block;
   padding: 2px 8px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   border-radius: var(--radius-sm);
   text-transform: capitalize;
@@ -1178,7 +1177,7 @@ function isSelf(user: AdminUser): boolean {
 
 .cell-limit {
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
 }
 
@@ -1190,7 +1189,7 @@ function isSelf(user: AdminUser): boolean {
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   transition: border-color var(--transition-fast);
 }
 

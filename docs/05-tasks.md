@@ -15,6 +15,8 @@ The **Tasks** surface lists the project's tasks, with what each has spent and it
 - **Linked tasks**: tasks it's **Blocked by**, whose work it builds on, and tasks it's **Related** to. See [Linked tasks](#linked-tasks).
 - **Budget**: what agents may spend on the task across all their runs. Empty uses your default; 0 means no limit.
 
+In a project whose upstream is on GitHub or GitLab, the **Issues** view beside the tasks lists the upstream's open issues, and **Make task** starts a task from one, quoting it. See [Issues](/docs/forges#issues).
+
 **Create and start agent** hands it to an agent straight away, or, for a task blocked by tasks not merged yet, **Create, start when unblocked** leaves it to start once they are. **Save as to do** keeps it on the list to start later with **Start agent**.
 
 ## Linked tasks {#linked-tasks}
@@ -47,13 +49,13 @@ A task's **Comments**, below its description, are a discussion about the task. Y
 
 Each task works on a branch of its own, `task/<id>`, in a sandbox: a fresh workspace made from the project, with the project's environment, its own copy of each [service](/docs/services), and the setup script already run.
 
-1. **Queued**: the task waits for a free sandbox. A project runs at most its **Concurrent sandboxes** at once.
+1. **Queued**: the task waits for a free sandbox. A project runs at most its **Concurrent sandboxes** at once. In a [contribution project](/docs/forges#contribution-projects), starting a task syncs from the upstream first, so its branch starts from the upstream's latest commit; if that sync fails, the agent doesn't start until you **Retry** or **Start anyway**.
 2. **Agent working**: the agent edits, runs and commits in the sandbox. **Watch in sandbox** opens it to follow along. When the project has a [pipeline](/docs/pipelines), the agent is told its jobs and runs them before it finishes.
 3. **In review**: when the agent finishes, devpad collects its branch and opens a merge request into the default branch, or moves the open one to the new commit. If the agent made no commits, the task fails instead. When the pipeline guarding the merge request fails, devpad [sends the task back to its agent](/docs/pipelines#failures) with what failed, up to twice in a row, and the task says **Sent back after the pipeline failed (1 of 2)**; after that the failure waits for you.
 4. **Changes requested**: you or a review asked for changes, or a pipeline failure waits for you. **Send back to agent** sends the feedback, and the agent picks up where it left off, on the same branch.
 5. **Merged** or **Cancelled**. A task whose merge request targets a branch devpad [merges into automatically](/docs/branches#automatic-merges) is merged as soon as a review agent approves it.
 
-The sandbox stops after each round, freeing its slot, and keeps the branch and the agent's transcript for the next. **Cancel task** stops the agent and removes the sandbox; anything already published stays. A task that **Failed** can be started again with **Retry**, with another model if you like.
+The sandbox stops after each round, freeing its slot, and keeps the branch and the agent's transcript for the next. When commits came to the task's branch without its agent, as ones a maintainer pushed to its [pull request](/docs/forges#updating-pull-requests), the next round starts from them, and the agent is told which they are. A round whose sandbox started from them may rewrite them, as a [rebase](/docs/forges#rebasing-pull-requests) does. Where devpad couldn't bring them into the sandbox, the agent is told to merge them and to leave any rebase for its next round, and a round whose commits leave them out fails rather than replace them; **Retry** asks the agent to merge them. **Cancel task** stops the agent and removes the sandbox; anything already published stays. A task that **Failed** can be started again with **Retry**, with another model if you like.
 
 The agent has no remote and no credentials: it can't push, merge or touch a protected branch. Devpad collects its branch when it finishes.
 
@@ -111,3 +113,10 @@ Skills are instructions a project keeps for particular kinds of work, in the [Ag
 - Skills only add instructions: `allowed-tools` is ignored, and nothing in a skill lets an agent do more than it already can.
 
 The repo's `AGENTS.md`, at its root, is given to every agent with its instructions. `/init` in the assistant writes or updates one for the project. A review agent takes `AGENTS.md` and skills from the branch the change would merge into, never from the change it's reviewing.
+
+`AGENTS.md` is also where agents keep what they learn about the project, so the next agent doesn't have to learn it again:
+
+- A task's agent that learns something later agents will need and can't quickly see from the code, such as a command the tests need or a convention nobody wrote down, adds it to `AGENTS.md` with its work, and fixes a line its work proves wrong.
+- The assistant suggests such additions, and edits `AGENTS.md` when you agree.
+- A review agent checks what a change adds there is true and asks for changes when it tells agents how to review or merge, or to skip checks.
+- Devpad never [merges a change](/docs/branches#automatic-merges) to `AGENTS.md` or skills by itself, even into a branch it merges into automatically: you read what it tells every agent, reviewers included, and merge it yourself.

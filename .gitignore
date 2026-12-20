@@ -16,6 +16,10 @@ web/dist/
 frontend/dist/
 dist/
 
+# Screenshots (npm run shots) and browser libraries unpacked for them
+frontend/shots/out/
+frontend/shots/.libs/
+
 # Go build cache
 *.test
 *.out

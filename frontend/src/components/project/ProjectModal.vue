@@ -336,7 +336,7 @@ USER root</pre>
 
 .modal-subtitle {
   margin-top: 2px;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
@@ -391,7 +391,7 @@ USER root</pre>
 .name-input {
   padding-top: 10px;
   padding-bottom: 10px;
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   font-weight: 500;
 }
 
@@ -402,7 +402,7 @@ USER root</pre>
 
 .details-col .notice {
   margin: var(--space-2) 0 0;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 /* A label with its control at the end of the row. */
@@ -428,7 +428,7 @@ USER root</pre>
   background: var(--bg-neutral);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
@@ -474,7 +474,7 @@ USER root</pre>
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   text-align: center;
   -moz-appearance: textfield;
   appearance: textfield;
@@ -568,7 +568,7 @@ USER root</pre>
   background: var(--bg-neutral);
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
 }
 
 .code-frame {
@@ -594,7 +594,7 @@ USER root</pre>
 .code-locked,
 .code-input {
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   tab-size: 4;
 }
@@ -635,7 +635,7 @@ USER root</pre>
   min-width: 0;
   margin-right: auto;
   color: var(--error);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
 }
 

@@ -95,7 +95,7 @@ onUnmounted(() => {
   border-radius: 999px;
   background: var(--bg-primary);
   color: var(--accent-blue);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
 }
 
@@ -124,7 +124,7 @@ onUnmounted(() => {
 }
 
 .pop-title {
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   font-weight: 500;
 }
 
@@ -170,12 +170,12 @@ onUnmounted(() => {
 }
 
 .verdict-label {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
 }
 
 .verdict-hint {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 
@@ -224,7 +224,7 @@ onUnmounted(() => {
   border: 0.5px solid var(--border-default);
   color: var(--accent-blue);
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
 }
 
 .location-chip:hover {

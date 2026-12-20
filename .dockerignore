@@ -14,6 +14,10 @@ internal/dockerfile/Dockerfile
 node_modules/
 frontend/node_modules/
 
+# Screenshots (npm run shots) and browser libraries unpacked for them
+frontend/shots/out/
+frontend/shots/.libs/
+
 # Local data / secrets
 *.db
 *.db-shm

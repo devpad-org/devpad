@@ -15,8 +15,9 @@ func TestMigration065KeepsOneServiceOfEachTypePerWorkspace(t *testing.T) {
 
 	for _, stmt := range []string{
 		`INSERT INTO users (id, username, email, password) VALUES (1, 'owner', 'owner@example.com', 'x')`,
-		`INSERT INTO workspaces (id, user_id, name) VALUES (1, 1, 'one')`,
-		`INSERT INTO workspaces (id, user_id, name) VALUES (2, 1, 'two')`,
+		`INSERT INTO projects (id, user_id, name, status) VALUES (1, 1, 'shop', 'ready')`,
+		`INSERT INTO workspaces (id, user_id, name, project_id, kind) VALUES (1, 1, 'one', 1, 'interactive')`,
+		`INSERT INTO workspaces (id, user_id, name, project_id, kind, branch) VALUES (2, 1, 'two', 1, 'task', 'two')`,
 		// A race left two Postgres records on workspace 1; only the later
 		// one got the container.
 		`INSERT INTO workspace_services (id, workspace_id, service_type, container_id, volume_name, status, config) VALUES (3, 1, 'postgres', '', 'devpad-svc-1-postgres', 'stopped', '{}')`,

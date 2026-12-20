@@ -17,7 +17,9 @@ type Scope struct {
 	UserID      int64
 	WorkspaceID int64
 	Kind        workspace.Kind
-	// ProjectID is 0 for a standalone workspace.
+	// ProjectID is the workspace's project. Devpad makes no workspace
+	// without one; 0 is a run that has none all the same, which gets no
+	// project tools.
 	ProjectID int64
 	// Branch is the branch a sandbox owns, empty otherwise.
 	Branch string
@@ -56,7 +58,7 @@ type TaskScope struct {
 }
 
 // ProjectWorkspace reports whether this is the user's own workspace for a
-// project, as opposed to a sandbox or a standalone workspace.
+// project, as opposed to a sandbox.
 func (s Scope) ProjectWorkspace() bool {
 	return s.Kind == workspace.KindInteractive && s.ProjectID != 0
 }

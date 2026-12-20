@@ -3,9 +3,9 @@ import { ref } from 'vue'
 import type { ConversionNotice } from '@/api/projects'
 import { credentialKind, REVOKE_REMINDER } from './credentials'
 
-// What converting a workspace into the project did, and what the user still
-// has to do upstream. It stays until dismissed, so nothing is lost if the
-// conversion's own response never reached the browser.
+// What converting a workspace into the project did, back when devpad had
+// workspaces without a project, and what the user still has to do upstream.
+// It stays until dismissed.
 const props = defineProps<{
   conversion: ConversionNotice
 }>()
@@ -30,8 +30,6 @@ async function copyKey() {
   <div class="side-section conversion">
     <div class="side-section-title">Converted from a workspace</div>
 
-    <p v-if="!conversion.finished" class="notice notice-warning">Devpad is finishing the conversion...</p>
-
     <template v-if="conversion.keyRotated">
       <p class="hint">
         Your devpad SSH key was replaced, because the workspace held it where the IDE assistant could read it. Add
@@ -40,7 +38,6 @@ async function copyKey() {
       <textarea class="key mono" rows="3" readonly :value="conversion.publicKey" />
       <button type="button" class="btn btn-secondary btn-sm" @click="copyKey">{{ copied ? 'Copied' : 'Copy key' }}</button>
     </template>
-    <p v-else-if="conversion.rotationPending" class="hint">Replacing your devpad SSH key...</p>
     <p v-else-if="conversion.rotationError" class="notice notice-error">
       Devpad couldn't replace your SSH key ({{ conversion.rotationError }}). The workspace held it, so generate a new
       one in Settings, add it upstream, and remove the old one there.
@@ -70,7 +67,7 @@ async function copyKey() {
       <span class="mono">{{ conversion.sshKept.join(', ') }}</span>.
     </p>
 
-    <button type="button" class="btn btn-secondary btn-sm" :disabled="!conversion.finished" @click="emit('dismiss')">
+    <button type="button" class="btn btn-secondary btn-sm" @click="emit('dismiss')">
       Done, dismiss
     </button>
   </div>
@@ -86,7 +83,7 @@ async function copyKey() {
 }
 
 .hint {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -94,7 +91,7 @@ async function copyKey() {
   width: 100%;
   resize: vertical;
   padding: var(--space-2);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-primary);
   background: var(--bg-void);
   border: 0.5px solid var(--border-default);

@@ -164,7 +164,7 @@ function dotState(i: number): string {
 }
 
 .label {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--tone);
   overflow: hidden;
   text-overflow: ellipsis;

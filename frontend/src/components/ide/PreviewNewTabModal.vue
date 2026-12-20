@@ -129,7 +129,8 @@ function handleSubmit() {
 }
 
 .modal-title {
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
   font-weight: 600;
 }
 
@@ -139,7 +140,7 @@ function handleSubmit() {
 
 .modal-description {
   color: var(--text-secondary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   margin-bottom: var(--space-4);
 }
@@ -150,7 +151,7 @@ function handleSubmit() {
 
 .form-label {
   display: block;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   color: var(--text-secondary);
   margin-bottom: var(--space-1);
@@ -164,7 +165,7 @@ function handleSubmit() {
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   transition: border-color var(--transition-fast);
 }
 
@@ -180,7 +181,7 @@ function handleSubmit() {
 
 .form-error {
   color: var(--accent-rose);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   margin-bottom: var(--space-3);
 }
 
@@ -199,7 +200,7 @@ function handleSubmit() {
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-4);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   border-radius: var(--radius-md);
   transition: all var(--transition-fast);

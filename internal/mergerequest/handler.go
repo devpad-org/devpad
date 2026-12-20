@@ -91,12 +91,214 @@ func (h *Handler) HandleGet(w http.ResponseWriter, r *http.Request) {
 		pushes = append(pushes, pushResponse(p))
 	}
 	body["reviews"], body["comments"], body["pushes"] = reviews, comments, pushes
+	// Its pull request's reviews and comments, as devpad last read them
+	// from the forge.
+	forgeComments := make([]map[string]any, 0, len(d.PullRequestComments))
+	for _, c := range d.PullRequestComments {
+		forgeComments = append(forgeComments, pullRequestCommentResponse(c))
+	}
+	body["pullRequestComments"] = forgeComments
 	body["ahead"], body["behind"] = d.Ahead, d.Behind
+	// How the branch stands against its pull request's, null unless both
+	// are open.
+	body["pullRequestBranch"] = nil
+	if b := d.PullRequestBranch; b != nil {
+		// The commits replacing the pull request's branch would drop, as
+		// the commits route lists them.
+		var dropped any
+		if b.Dropped != nil {
+			dropped = b.Dropped
+		}
+		body["pullRequestBranch"] = map[string]any{
+			"ahead":      b.Ahead,
+			"behind":     b.Behind,
+			"uncounted":  b.Uncounted,
+			"forgeMoved": b.ForgeMoved,
+			"dropped":    dropped,
+		}
+	}
 	body["task"] = nil
 	if d.Task != nil {
 		body["task"] = taskSummaryResponse(d.Task)
 	}
+	if d.MergeRequest.PullRequest != nil {
+		// The page reads its merge request every few seconds while it
+		// shows, so devpad reads the pull request more often meanwhile.
+		h.service.WatchPullRequest(r.Context(), user.ID, projectID, mrID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"mergeRequest": body})
+}
+
+// HandlePullRequestSeen records that the user has seen what happened to a
+// merge request's pull request, which then no longer needs them.
+func (h *Handler) HandlePullRequestSeen(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	if err := h.service.PullRequestSeen(r.Context(), user.ID, projectID, mrID); err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// HandlePullRequestAttention lists the user's merge requests, in every
+// project, whose pull request needs them.
+func (h *Handler) HandlePullRequestAttention(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	mrs, err := h.service.PullRequestsNeedingYou(r.Context(), user.ID)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	items := make([]map[string]any, 0, len(mrs))
+	for _, mr := range mrs {
+		items = append(items, map[string]any{
+			"projectId":      mr.ProjectID,
+			"mergeRequestId": mr.ID,
+			"taskId":         mr.TaskID,
+			"title":          mr.Title,
+			"status":         mr.Status,
+			"pullRequest":    pullRequestResponse(mr.PullRequest),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// HandlePullRequestDraft says where a pull request from a merge request
+// goes, whether one can open, and the title and description it starts from.
+func (h *Handler) HandlePullRequestDraft(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	d, err := h.service.PullRequestDraft(r.Context(), user.ID, projectID, mrID)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	t := d.Target
+	var issue any
+	if d.Issue != 0 {
+		issue = d.Issue
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"draft": map[string]any{
+		"title": d.Title,
+		"body":  d.Body,
+		// The upstream's issue the description says the pull request fixes.
+		"issue": issue,
+		"target": map[string]any{
+			"ready":       t.Ready,
+			"problem":     t.Problem,
+			"host":        t.Host,
+			"label":       t.Label,
+			"repo":        t.Repo,
+			"repoUrl":     t.RepoURL,
+			"headRepo":    t.HeadRepo,
+			"headRepoUrl": t.HeadRepoURL,
+			"viaFork":     t.ViaFork,
+			"login":       t.Login,
+			// The most characters of a title and of a description devpad
+			// sends the forge, 0 where it reaches none.
+			"titleMax": t.TitleMax,
+			"bodyMax":  t.BodyMax,
+		},
+	}})
+}
+
+// HandleOpenPullRequest pushes a merge request's branch and opens a pull
+// request from it on the project's upstream: 201 for one the forge opened,
+// 200 with existing set for the user's own that was open from the branch
+// already, which the merge request keeps as it is.
+func (h *Handler) HandleOpenPullRequest(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Title   string `json:"title"`
+		Body    string `json:"body"`
+		Draft   bool   `json:"draft"`
+		HeadSHA string `json:"headSha"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	pr, err := h.service.OpenPullRequest(r.Context(), user.ID, projectID, mrID, OpenPullRequestInput(req))
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if pr.Existing {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{"pullRequest": pullRequestResponse(pr), "existing": pr.Existing})
+}
+
+// HandlePullRequestText reads the title and description of a merge
+// request's open pull request as its forge has them, for the user to edit.
+func (h *Handler) HandlePullRequestText(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	t, err := h.service.PullRequestText(r.Context(), user.ID, projectID, mrID)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"text": map[string]any{
+		// Why devpad couldn't read them, as a sentence; the rest is empty
+		// then.
+		"problem": t.Problem,
+		"title":   t.Title,
+		"body":    t.Body,
+		// The description was cut to the most devpad sends.
+		"bodyCut":  t.BodyCut,
+		"draft":    t.Draft,
+		"titleMax": t.TitleMax,
+		"bodyMax":  t.BodyMax,
+		// The merge request's title and description, as opening the pull
+		// request now would start from.
+		"mergeRequestTitle": t.MergeRequestTitle,
+		"mergeRequestBody":  t.MergeRequestBody,
+	}})
+}
+
+// HandleUpdatePullRequest brings a merge request's open pull request up to
+// date: it pushes the merge request's new commits to the pull request's
+// branch, brings in commits pushed there that only add to the merge
+// request's, or, where the request names the commit it replaces, replaces
+// the branch with the merge request's rewritten one, and replaces the pull
+// request's title and description where the request names them.
+func (h *Handler) HandleUpdatePullRequest(w http.ResponseWriter, r *http.Request) {
+	user, projectID, mrID, ok := params(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		HeadSHA string  `json:"headSha"`
+		Title   *string `json:"title"`
+		Body    *string `json:"body"`
+		Replace string  `json:"replace"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	u, err := h.service.UpdatePullRequest(r.Context(), user.ID, projectID, mrID, UpdatePullRequestInput(req))
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pullRequest": pullRequestResponse(u.PullRequest),
+		"pushed":      u.Pushed,
+		"broughtIn":   u.BroughtIn,
+		"replaced":    u.Replaced,
+		"textUpdated": u.TextUpdated,
+	})
 }
 
 // HandleDiff lists the files a merge request changes, and those of them
@@ -338,6 +540,13 @@ func (h *Handler) HandleSendBack(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Message string `json:"message"`
+		// PullRequestComments are the comments of the merge request's pull
+		// request the user picked for the agent.
+		PullRequestComments []int64 `json:"pullRequestComments"`
+		// Rebase asks the agent to rebase onto the latest of the target,
+		// after a sync from the upstream unless WithoutSync.
+		Rebase      bool `json:"rebase"`
+		WithoutSync bool `json:"withoutSync"`
 	}
 	if r.ContentLength != 0 && !decode(w, r, &req) {
 		return
@@ -382,7 +591,16 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 func handleServiceError(w http.ResponseWriter, err error) {
 	var agentErr *agent.AgentError
 	var gateErr *GateError
+	var syncErr *project.UpstreamSyncError
 	switch {
+	case errors.As(err, &syncErr):
+		// Sending back for a rebase waited for a sync that failed or is
+		// still running, for the user to try again or send it without one
+		// (withoutSync), as starting a task does.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "upstreamSync": map[string]any{
+			"running": syncErr.Running,
+			"reason":  syncErr.Reason,
+		}})
 	case errors.As(err, &gateErr):
 		// How the gate stands, for the merge card to ask the user again.
 		g := gateErr.Gate
@@ -405,6 +623,12 @@ func handleServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "access denied")
 	case errors.Is(err, ErrInvalidInput), errors.Is(err, project.ErrInvalidInput), errors.Is(err, task.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrPullRequestRefused), errors.Is(err, project.ErrNoLocalMerges):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrPullRequestUnrecorded):
+		// Devpad's failure, which the service logged, but the pull request
+		// is open: the message names it and says what to do.
+		writeError(w, http.StatusInternalServerError, err.Error())
 	case errors.Is(err, ErrInvalidState), errors.Is(err, task.ErrInvalidState),
 		errors.Is(err, project.ErrNotReady), errors.Is(err, project.ErrSandboxLimit),
 		errors.Is(err, project.ErrBranchInUse), errors.Is(err, project.ErrBranchPublishing), errors.Is(err, project.ErrDeleting):
@@ -444,6 +668,49 @@ func mergeRequestResponse(mr *MergeRequest) map[string]any {
 		// The files of its change devpad marks for a closer look, null
 		// while it hasn't worked them out for the head.
 		"lookClosely": mr.LookClosely,
+		// The pull request it became on the project's upstream, null for
+		// none.
+		"pullRequest": pullRequestResponse(mr.PullRequest),
+	}
+}
+
+func pullRequestResponse(pr *PullRequest) map[string]any {
+	if pr == nil {
+		return nil
+	}
+	return map[string]any{
+		"host":       pr.Host,
+		"repo":       pr.Repo,
+		"number":     pr.Number,
+		"url":        pr.URL,
+		"headRepo":   pr.HeadRepo,
+		"headBranch": pr.HeadBranch,
+		"headSha":    pr.HeadSHA,
+		"baseBranch": pr.BaseBranch,
+		"draft":      pr.Draft,
+		"openedAt":   pr.OpenedAt,
+		// What follows is as devpad last read it from the forge.
+		"state":        pr.State,
+		"forgeHeadSha": pr.ForgeHeadSHA,
+		"mergeSha":     pr.MergeSHA,
+		"merger":       pr.Merger,
+		"endedAt":      pr.EndedAt,
+		"review":       pr.Review,
+		"checks": map[string]any{
+			"state":   pr.Checks.State,
+			"total":   pr.Checks.Total,
+			"failed":  pr.Checks.Failed,
+			"pending": pr.Checks.Pending,
+			"url":     pr.Checks.URL,
+		},
+		"checkedAt": pr.CheckedAt,
+		// Why devpad couldn't read it last time it tried, as a sentence.
+		"followProblem": pr.FollowProblem,
+		// The merge request's commits it merged without.
+		"unmergedCommits": pr.UnmergedCommits,
+		// What happened to it that needs the user, until they open the
+		// merge request.
+		"needsYou": pr.NeedsYou,
 	}
 }
 
@@ -498,6 +765,40 @@ func commentResponse(c *Comment) map[string]any {
 		"createdAt":  c.CreatedAt,
 		"resolvedBy": c.ResolvedBy,
 		"resolvedAt": c.ResolvedAt,
+	}
+}
+
+// pullRequestCommentResponse is a review or comment of a merge request's
+// pull request, as devpad last read it from the forge. Everything in it but
+// its ids, kind, flags and times was written by someone on the forge, so
+// the browser shows it only as text.
+func pullRequestCommentResponse(c *PullRequestComment) map[string]any {
+	return map[string]any{
+		"id":          c.ID,
+		"kind":        c.Kind,
+		"reviewState": c.ReviewState,
+		// The review a line comment was left in, and the first comment of
+		// the thread a reply answers, by devpad's ids; 0 for none.
+		"reviewId":   c.ReviewID,
+		"replyTo":    c.ReplyTo,
+		"author":     c.Author,
+		"maintainer": c.Maintainer,
+		"own":        c.Own,
+		"bot":        c.Bot,
+		"body":       c.Body,
+		"bodyCut":    c.BodyCut,
+		"path":       c.Path,
+		"line":       c.Line,
+		"oldSide":    c.OldSide,
+		"outdated":   c.Outdated,
+		"resolved":   c.Resolved,
+		"commitSha":  c.CommitSHA,
+		"url":        c.URL,
+		"createdAt":  c.CreatedAt,
+		"updatedAt":  c.UpdatedAt,
+		"readAt":     c.ReadAt,
+		// When the user last sent it to the task's agent, null before.
+		"sentAt": c.SentAt,
 	}
 }
 

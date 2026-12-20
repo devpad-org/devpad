@@ -156,7 +156,7 @@ async function handleLogout() {
 
 .header-brand {
   font-weight: 500;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
 }
 
@@ -168,7 +168,7 @@ async function handleLogout() {
 
 .nav-link {
   padding: var(--space-1) var(--space-3);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   border: 0.5px solid transparent;
   border-radius: var(--radius-md);
@@ -207,15 +207,15 @@ async function handleLogout() {
   position: absolute;
   top: 1px;
   right: 0;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
   border-radius: 999px;
   background: var(--attention);
   color: var(--text-on-accent);
-  font-size: 0.6rem;
+  font-size: var(--font-size-2xs);
   font-weight: 700;
-  line-height: 14px;
+  line-height: 16px;
   text-align: center;
 }
 
@@ -234,13 +234,13 @@ async function handleLogout() {
 
 .header-username {
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .btn-logout {
   padding: var(--space-1) var(--space-3);
   white-space: nowrap;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -292,22 +292,48 @@ async function handleLogout() {
     min-width: 0;
   }
 
+  /* Links a narrow screen has no room for scroll: none is drawn under the inbox. */
+  .header-nav {
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .header-brand,
+  .nav-link {
+    flex-shrink: 0;
+  }
+
   .nav-link,
   .btn-logout {
     padding: var(--space-2) var(--space-3);
   }
 }
 
+/* An admin's header (the brand, four links, the inbox and Sign out) fits a
+   375px screen at these gaps. */
 @media (max-width: 480px) {
+  .app-header {
+    padding: var(--space-2);
+  }
+
   .header-username {
     display: none;
+  }
+
+  .header-left,
+  .header-user {
+    gap: var(--space-1);
   }
 
   .header-nav {
     gap: 0;
   }
 
-  .nav-link,
+  .nav-link {
+    padding: var(--space-2) var(--space-1);
+  }
+
   .btn-logout {
     padding: var(--space-2);
   }

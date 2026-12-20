@@ -98,14 +98,6 @@ func (ws *Workspace) IsProjectWorkspace() bool {
 	return ws.Kind == KindInteractive && ws.ProjectID != 0
 }
 
-// ReceivesUserCredentials reports whether devpad may put the user's SSH keys
-// in the workspace. Anything tied to a project is untrusted, including the
-// project workspace, whose IDE assistant can act on its own: the project repo
-// is only reachable through devpad.
-func (ws *Workspace) ReceivesUserCredentials() bool {
-	return ws.Kind == KindInteractive && ws.ProjectID == 0
-}
-
 // ProjectWorkspaceSpec describes a project workspace to create. An empty
 // Image means container.WorkspaceImage.
 type ProjectWorkspaceSpec struct {

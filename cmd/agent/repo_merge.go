@@ -378,8 +378,9 @@ type repoMergeRequest struct {
 	// ExpectedTree, when set, is the tree the merge must land: the one the
 	// pipeline that let it through tested.
 	ExpectedTree string `json:"expectedTree"`
-	// UnchangedPaths are paths the merge must land as the target has them:
-	// devpad names the pipeline files for a merge it makes by itself.
+	// UnchangedPaths are paths the merge must land as the target has them,
+	// a directory with everything inside it: devpad names the pipeline
+	// files and the agents' instructions for a merge it makes by itself.
 	UnchangedPaths []string `json:"unchangedPaths,omitempty"`
 	Name           string   `json:"name"`
 	Email          string   `json:"email"`
@@ -682,6 +683,120 @@ func handleRepoPush(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, repoBranchResult{Branch: branch, SHA: sha})
 }
 
+// handleRepoPushBranch pushes one branch of the canonical repo, at the
+// commit devpad names, so a pull request can be opened from it: to the URL
+// devpad gives, the project's fork, or to origin, the upstream, where it
+// gives none. The branch must still be at that commit. Without a lease it
+// never forces, so a branch that has commits there it lacks is refused with
+// 409. With one, the commit devpad last pushed or read the branch at there,
+// it replaces the branch, as after a rebase, only while the branch is still
+// at that commit there (git push --force-with-lease), and is refused with
+// 409 where someone has pushed to it since.
+func handleRepoPushBranch(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxGitRequestBody)
+	var req struct {
+		Branch string `json:"branch"`
+		SHA    string `json:"sha"`
+		URL    string `json:"url"`
+		Lease  string `json:"lease"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if !isFullHash(req.SHA) {
+		writeErr(w, http.StatusBadRequest, "sha must be the full commit hash the branch is pushed at")
+		return
+	}
+	if req.Lease != "" && !isFullHash(req.Lease) {
+		writeErr(w, http.StatusBadRequest, "lease must be the full commit hash the branch is at where it goes")
+		return
+	}
+	if req.URL != "" && !pushURLAllowed(req.URL) {
+		writeErr(w, http.StatusBadRequest, "url must be an SSH URL")
+		return
+	}
+	// Under devpad's agent client timeout, so devpad hears why a slow push
+	// failed.
+	ctx, cancel := context.WithTimeout(r.Context(), upstreamFetchTimeout)
+	defer cancel()
+
+	sha, err := resolveBranch(ctx, req.Branch, "branch")
+	if err != nil {
+		writeRevError(w, err)
+		return
+	}
+	if sha != req.SHA {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("%s has moved since devpad looked at it; look at its new commits and try again", req.Branch))
+		return
+	}
+	remote, where := req.URL, "the fork"
+	if remote == "" {
+		// As a push of a protected branch does, this waits for a fetch, so
+		// origin and the record of the upstream's branches hold still.
+		select {
+		case upstreamBusy <- struct{}{}:
+			defer func() { <-upstreamBusy }()
+		case <-ctx.Done():
+			writeErr(w, http.StatusServiceUnavailable, "a fetch from the upstream is still running")
+			return
+		}
+		if !checkUpstream(ctx, w, r) {
+			return
+		}
+		remote, where = "origin", "the upstream"
+	}
+	ref := "refs/heads/" + req.Branch
+	args := []string{"push", "--porcelain"}
+	if req.Lease != "" {
+		args = append(args, "--force-with-lease="+ref+":"+req.Lease)
+	}
+	if out, err := gitOutput(ctx, append(args, remote, sha+":"+ref)...); err != nil {
+		msg := strings.TrimSpace(out)
+		switch {
+		case req.Lease != "" && pushRejected(out, ref):
+			writeErr(w, http.StatusConflict, fmt.Sprintf("%s on %s has moved since devpad last pushed or read it there, so devpad won't replace it", req.Branch, where))
+		case pushRejected(out, ref):
+			writeErr(w, http.StatusConflict, fmt.Sprintf("%s on %s has commits devpad's %s lacks, so devpad won't push over them", req.Branch, where, req.Branch))
+		case isSSHHostKeyVerificationFailure(msg):
+			writeErr(w, http.StatusBadGateway, fmt.Sprintf("pushing to %s: its SSH host key is not one devpad trusts: %s", where, msg))
+		default:
+			writeErr(w, http.StatusBadGateway, fmt.Sprintf("pushing to %s: %s", where, msg))
+		}
+		return
+	}
+	if req.URL == "" {
+		// The upstream now has the branch at sha, as the next fetch will
+		// say; recording it now keeps the record in step meanwhile.
+		if out, err := gitOutput(ctx, "update-ref", upstreamRefPrefix+req.Branch, sha); err != nil {
+			log.Printf("recording the upstream's %s after pushing: %s", req.Branch, strings.TrimSpace(out))
+		}
+	}
+	// The pull request's branch is at sha there now, as reading it would
+	// say: keeping it keeps the commits devpad pushed after a rebase
+	// rewrites the branch here, so devpad can still count them.
+	if out, err := gitOutput(ctx, "update-ref", pullHeadRefPrefix+req.Branch, sha); err != nil {
+		log.Printf("keeping %s as pushed: %s", req.Branch, strings.TrimSpace(out))
+	}
+	writeJSON(w, http.StatusOK, repoBranchResult{Branch: req.Branch, SHA: sha})
+}
+
+// pushURLAllowed is validPushURL, but where a test pushes to a local repo.
+var pushURLAllowed = validPushURL
+
+// validPushURL reports whether u is an SSH URL git can push to and read no
+// option or other transport from: ssh://... or the scp-like user@host:path.
+func validPushURL(u string) bool {
+	if strings.HasPrefix(u, "-") || strings.Contains(u, "::") || strings.ContainsFunc(u, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return false
+	}
+	if strings.HasPrefix(u, "ssh://") {
+		return len(u) > len("ssh://")
+	}
+	at, colon := strings.Index(u, "@"), strings.Index(u, ":")
+	return at > 0 && colon > at+1 && colon < len(u)-1 && !strings.Contains(u[:colon], "/")
+}
+
 // pushRejected reports whether git push --porcelain output says git refused
 // to update ref because the upstream has commits it lacks, as opposed to the
 // upstream refusing it or the push failing. Porcelain status lines are
@@ -788,10 +903,14 @@ func handleRepoFetchBase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, repoBranchResult{Branch: sandboxBaseRemote + "/" + branch, SHA: strings.TrimSpace(sha)})
 }
 
-// handleRepoFetchBases refreshes devpad/<branch> for each named branch from
-// one bundle of them, for git fetch through the devpad remote. With
-// source=upstream the bundle holds the upstream's branches and they land as
-// origin/<branch>, for git fetch through the origin remote.
+// handleRepoFetchBases brings the commits of each named branch into the repo
+// from one bundle of them, for git fetch through the devpad remote, and
+// returns the commit the bundle holds for each. It moves no ref: the git
+// fetch that asked for them moves devpad/<branch> itself once its helper
+// returns, and only from the commit it read before asking, so a ref moved
+// here would fail that fetch ("cannot lock ref"). With source=upstream the
+// bundle holds the upstream's branches, for git fetch through the origin
+// remote, which moves origin/<branch>.
 func handleRepoFetchBases(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), repoTimeout)
 	defer cancel()
@@ -810,7 +929,7 @@ func handleRepoFetchBases(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("fetch between 1 and %d branches", maxBundleBranches))
 		return
 	}
-	var unique, refspecs []string
+	var unique, sources []string
 	seen := make(map[string]bool, len(branches))
 	for _, branch := range branches {
 		if err := validateBranchName(ctx, branch, "branch"); err != nil {
@@ -820,7 +939,7 @@ func handleRepoFetchBases(w http.ResponseWriter, r *http.Request) {
 		if !seen[branch] {
 			seen[branch] = true
 			unique = append(unique, branch)
-			refspecs = append(refspecs, srcPrefix+branch+":refs/remotes/"+remote+"/"+branch)
+			sources = append(sources, srcPrefix+branch)
 		}
 	}
 	if gitExec(ctx, "rev-parse", "--git-dir") != nil {
@@ -834,20 +953,31 @@ func handleRepoFetchBases(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 
-	args := append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--force", "--", bundle}, refspecs...)
+	// Source refs with no destination bring their commits and update nothing.
+	args := append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--", bundle}, sources...)
 	if out, err := gitOutput(ctx, args...); err != nil {
 		writeErr(w, http.StatusBadRequest, "fetching bundle: "+strings.TrimSpace(out))
 		return
 	}
+	heads, err := gitStdout(ctx, "bundle", "list-heads", bundle)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "reading the bundle's branches: "+err.Error())
+		return
+	}
+	bundled := make(map[string]string)
+	for _, line := range strings.Split(heads, "\n") {
+		if sha, ref, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			bundled[ref] = sha
+		}
+	}
 	results := make([]repoBranchResult, 0, len(unique))
-	for _, branch := range unique {
-		ref := "refs/remotes/" + remote + "/" + branch
-		sha, err := gitOutput(ctx, "rev-parse", ref)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "resolving "+ref)
+	for i, branch := range unique {
+		sha, ok := bundled[sources[i]]
+		if !ok {
+			writeErr(w, http.StatusInternalServerError, "the bundle has no "+sources[i])
 			return
 		}
-		results = append(results, repoBranchResult{Branch: remote + "/" + branch, SHA: strings.TrimSpace(sha)})
+		results = append(results, repoBranchResult{Branch: remote + "/" + branch, SHA: sha})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"branches": results})
 }

@@ -14,7 +14,7 @@
   align-items: center;
   padding: 3px var(--space-3);
   border-radius: var(--radius-sm);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
   transition: all var(--transition-fast);
 }

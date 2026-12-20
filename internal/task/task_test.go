@@ -1,6 +1,7 @@
 package task
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -238,6 +239,60 @@ type fakeSandboxes struct {
 	// is open it waits.
 	environment     *project.Environment
 	environmentGate chan struct{}
+	// upstreamSyncs counts the syncs a task's start asked for, each failing
+	// with syncErr when it is set.
+	upstreamSyncs int
+	syncErr       error
+	// branchSHAs overrides where Branches says a branch is; catchUp is what
+	// catching a sandbox up reports, caughtUp each sandbox caught up, and
+	// log what a log of the canonical repo lists. fastForwards records each
+	// branch moved forward, failing with fastForwardErr when it is set.
+	branchSHAs     map[string]string
+	catchUp        agent.RepoCatchUp
+	caughtUp       []int64
+	log            agent.RepoLog
+	fastForwards   []project.FastForwardInput
+	fastForwardErr error
+	// publishedFF records each sandbox published fast-forward only, failing
+	// with publishFFErr when it is set.
+	publishedFF  []int64
+	publishFFErr error
+	// publishedOver records the lease of each publish over one, which
+	// counts in published too, failing with publishOverErr when it is set.
+	publishedOver  []string
+	publishOverErr error
+}
+
+func (f *fakeSandboxes) Log(_ context.Context, _, _ int64, base, head string) (*agent.RepoLog, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	l := f.log
+	return &l, nil
+}
+
+func (f *fakeSandboxes) FastForwardBranch(_ context.Context, _, _ int64, in project.FastForwardInput) (*agent.RepoBranch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fastForwardErr != nil {
+		return nil, f.fastForwardErr
+	}
+	f.fastForwards = append(f.fastForwards, in)
+	return &agent.RepoBranch{Branch: in.Branch, SHA: in.To}, nil
+}
+
+func (f *fakeSandboxes) CatchUpSandbox(_ context.Context, _, _, workspaceID int64) (*agent.RepoCatchUp, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.caughtUp = append(f.caughtUp, workspaceID)
+	res := f.catchUp
+	return &res, nil
+}
+
+func (f *fakeSandboxes) SyncBeforeTask(context.Context, int64, int64, time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.upstreamSyncs++
+	return f.syncErr
 }
 
 func (f *fakeSandboxes) ProjectEnvironment(context.Context, int64, int64) (*project.Environment, error) {
@@ -290,7 +345,7 @@ func (f *fakeSandboxes) Branches(_ context.Context, _, _ int64) (*agent.RepoRefs
 	defer f.mu.Unlock()
 	refs := &agent.RepoRefs{DefaultBranch: f.project.DefaultBranch, Branches: []agent.RepoRef{{Name: f.project.DefaultBranch, SHA: "0001"}}}
 	for _, b := range f.branches {
-		refs.Branches = append(refs.Branches, agent.RepoRef{Name: b, SHA: "0002"})
+		refs.Branches = append(refs.Branches, agent.RepoRef{Name: b, SHA: cmp.Or(f.branchSHAs[b], "0002")})
 	}
 	return refs, nil
 }
@@ -411,6 +466,27 @@ func (f *fakeSandboxes) PublishSandbox(_ context.Context, _, _, workspaceID int6
 	f.published = append(f.published, workspaceID)
 	if f.publishErr != nil {
 		return nil, f.publishErr
+	}
+	return &agent.RepoBranch{Branch: f.lookup(workspaceID).Branch, SHA: "f00d"}, nil
+}
+
+func (f *fakeSandboxes) PublishSandboxFastForward(_ context.Context, _, _, workspaceID int64) (*agent.RepoBranch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.publishedFF = append(f.publishedFF, workspaceID)
+	if f.publishFFErr != nil {
+		return nil, f.publishFFErr
+	}
+	return &agent.RepoBranch{Branch: f.lookup(workspaceID).Branch, SHA: "beef"}, nil
+}
+
+func (f *fakeSandboxes) PublishSandboxOver(_ context.Context, _, _, workspaceID int64, lease string) (*agent.RepoBranch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.published = append(f.published, workspaceID)
+	f.publishedOver = append(f.publishedOver, lease)
+	if f.publishOverErr != nil {
+		return nil, f.publishOverErr
 	}
 	return &agent.RepoBranch{Branch: f.lookup(workspaceID).Branch, SHA: "f00d"}, nil
 }
@@ -2103,6 +2179,21 @@ func TestPromptWithoutSetupHasNoSetupSection(t *testing.T) {
 	e.waitTask(t, task.ID, hasRun)
 	if prompt := e.runs.startedRequests()[0].Message.Text(); strings.Contains(prompt, "## Setup") {
 		t.Fatalf("unexpected setup section:\n%s", prompt)
+	}
+}
+
+// A task's agent is told to keep what it learns about the project in
+// AGENTS.md, and that doing so leaves its work for the user to merge.
+func TestPromptAsksForLastingFactsInAGENTS(t *testing.T) {
+	e := setup(t)
+	task := e.createTask(t)
+	e.start(t, task.ID, StartInput{})
+	e.waitTask(t, task.ID, hasRun)
+	prompt := e.runs.startedRequests()[0].Message.Text()
+	for _, want := range []string{"`AGENTS.md` at the repo root", "never notes on this task", "Devpad never merges a change to `AGENTS.md` by itself"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt missing %q:\n%s", want, prompt)
+		}
 	}
 }
 

@@ -221,7 +221,7 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
   flex: 1;
   min-width: 0;
   color: var(--text-primary);
-  font-size: 0.93rem;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   line-height: 1.4;
 }
@@ -229,7 +229,7 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
 .question-card-status {
   flex-shrink: 0;
   color: var(--text-tertiary);
-  font-size: 0.786rem;
+  font-size: var(--font-size-2xs);
   white-space: nowrap;
 }
 
@@ -252,7 +252,7 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
 
 .question-prompt {
   color: var(--text-primary);
-  font-size: 0.93rem;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
 }
 
@@ -272,7 +272,7 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
   border-radius: var(--radius-md);
   background: var(--bg-base);
   color: var(--text-secondary);
-  font-size: 0.857rem;
+  font-size: var(--font-size-xs);
   line-height: 1.35;
   text-align: left;
   transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
@@ -319,7 +319,7 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
   background: var(--bg-base);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 0.857rem;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
   resize: vertical;
   outline: none;
@@ -343,14 +343,14 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
 
 .question-answer dt {
   color: var(--text-tertiary);
-  font-size: 0.857rem;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
 }
 
 .question-answer dd {
   margin: 2px 0 0;
   color: var(--text-primary);
-  font-size: 0.93rem;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -373,7 +373,7 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
   border-radius: var(--radius-md);
   background: var(--accent);
   color: var(--text-on-accent);
-  font-size: 0.857rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   transition: background var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
 }
@@ -390,7 +390,7 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
 
 .question-error {
   color: var(--error);
-  font-size: 0.857rem;
+  font-size: var(--font-size-xs);
 }
 
 /* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts: touch-sized choices. */
@@ -398,13 +398,13 @@ function statusLabel(status: 'pending' | UserQuestionResult['status']): string {
   .question-option {
     min-height: 44px;
     padding: var(--space-2) var(--space-3);
-    font-size: 0.9rem;
+    font-size: var(--font-size-sm);
   }
 
   .question-submit {
     flex: 1;
     min-height: 44px;
-    font-size: 0.9rem;
+    font-size: var(--font-size-sm);
   }
 }
 </style>

@@ -167,6 +167,29 @@ func (h *Handler) HandleSetBranches(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"project": Response(p)})
 }
 
+// HandleSetLandsThroughPullRequests turns the project's "Changes land
+// through pull requests" setting on or off.
+func (h *Handler) HandleSetLandsThroughPullRequests(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		LandsThroughPullRequests *bool `json:"landsThroughPullRequests"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.LandsThroughPullRequests == nil {
+		writeError(w, http.StatusBadRequest, "landsThroughPullRequests is required")
+		return
+	}
+	p, err := h.service.SetLandsThroughPullRequests(r.Context(), user.ID, id, *req.LandsThroughPullRequests)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"project": Response(p)})
+}
+
 // HandleDeleteBranch deletes a branch of the project, only while it points
 // at the commit the sha query names.
 func (h *Handler) HandleDeleteBranch(w http.ResponseWriter, r *http.Request) {
@@ -518,14 +541,33 @@ func (h *Handler) HandleWorkspaceBranchStatus(w http.ResponseWriter, r *http.Req
 }
 
 // HandlePublishWorkspaceBranch copies a branch of the project workspace into
-// the canonical repo.
+// the canonical repo. With replace, naming the commit to publish and the
+// one of the project's copy the user agreed to replace, it replaces the
+// project's copy, as after a rebase.
 func (h *Handler) HandlePublishWorkspaceBranch(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
-	id, branch, ok := workspaceBranchRequest(w, r)
+	id, ok := pathID(w, r, "id")
 	if !ok {
 		return
 	}
-	result, err := h.service.PublishWorkspaceBranch(r.Context(), user.ID, id, branch)
+	var req struct {
+		Branch  string `json:"branch"`
+		Replace *struct {
+			SHA   string `json:"sha"`
+			Lease string `json:"lease"`
+		} `json:"replace"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	var result *agent.RepoBranch
+	var err error
+	if req.Replace != nil {
+		result, err = h.service.ReplaceWorkspaceBranch(r.Context(), user.ID, id, ReplaceBranchInput{Branch: req.Branch, SHA: req.Replace.SHA, Lease: req.Replace.Lease})
+	} else {
+		result, err = h.service.PublishWorkspaceBranch(r.Context(), user.ID, id, req.Branch)
+	}
 	if err != nil {
 		handleServiceError(w, err)
 		return
@@ -671,21 +713,6 @@ func setupResponse(st *Setup) map[string]any {
 	}
 }
 
-func workspaceBranchRequest(w http.ResponseWriter, r *http.Request) (int64, string, bool) {
-	id, ok := pathID(w, r, "id")
-	if !ok {
-		return 0, "", false
-	}
-	var req struct {
-		Branch string `json:"branch"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return 0, "", false
-	}
-	return id, req.Branch, true
-}
-
 func pathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue(name), 10, 64)
 	if err != nil {
@@ -696,19 +723,7 @@ func pathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
 }
 
 func handleServiceError(w http.ResponseWriter, err error) {
-	var credErr *workspace.CredentialsError
 	switch {
-	case errors.As(err, &credErr):
-		// The client lists them again, for the user to agree to strip, and
-		// those that could not be stripped, with why.
-		items, failed := credErr.Items, credErr.Failed
-		if items == nil {
-			items = []agent.CredentialItem{}
-		}
-		if failed == nil {
-			failed = []workspace.CredentialFailure{}
-		}
-		writeJSON(w, http.StatusConflict, map[string]any{"error": credErr.Error(), "credentials": items, "failed": failed})
 	case errors.Is(err, ErrNoWorkspace):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrNotFound), errors.Is(err, workspace.ErrNotFound):
@@ -722,13 +737,12 @@ func handleServiceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, workspace.ErrGitJobStopped):
 		// Says why, as the agent does of a job stopped before git ran.
 		writeJSON(w, http.StatusConflict, map[string]any{"error": workspace.GitJobStoppedText, "reason": workspace.GitJobStoppedReason})
-	case errors.Is(err, workspace.ErrNotStandalone), errors.Is(err, workspace.ErrConverting), errors.Is(err, workspace.ErrRebuilding),
-		errors.Is(err, workspace.ErrAgentOutdated), errors.Is(err, workspace.ErrLifecycleBusy):
+	case errors.Is(err, workspace.ErrRebuilding), errors.Is(err, workspace.ErrAgentOutdated), errors.Is(err, workspace.ErrLifecycleBusy):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrNotReady), errors.Is(err, workspace.ErrNotRunning),
 		errors.Is(err, ErrSandboxLimit), errors.Is(err, ErrBranchInUse), errors.Is(err, ErrBranchPublishing),
 		errors.Is(err, ErrDeleting), errors.Is(err, ErrBusy), errors.Is(err, ErrSetupRunning), errors.Is(err, ErrBranchHasMergeRequest),
-		errors.Is(err, ErrBranchHasTask):
+		errors.Is(err, ErrBranchHasTask), errors.Is(err, ErrNoLocalMerges), errors.Is(err, ErrUpstreamChanged):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		var agentErr *agent.AgentError
@@ -783,14 +797,21 @@ func Response(p *Project) map[string]any {
 		// The pipeline for commits without a pipeline file.
 		"pipelineConfig": p.PipelineConfig,
 		"upstreamUrl":    p.UpstreamURL,
-		"setupScript":    p.SetupScript,
-		"environment":    p.Environment,
-		"maxSandboxes":   p.MaxSandboxes,
-		"autoReview":     p.AutoReview,
-		"status":         p.Status,
-		"error":          p.Error,
-		"createdAt":      p.CreatedAt,
-		"updatedAt":      p.UpdatedAt,
+		// The path of the user's fork of the upstream, on its forge host,
+		// which pull requests push their branches to; empty for none.
+		"forkPath": p.ForkPath,
+		// Whether changes land on the upstream only through pull requests,
+		// so nothing merges into the protected branches in devpad and
+		// devpad never pushes them upstream.
+		"landsThroughPullRequests": p.LandsThroughPullRequests,
+		"setupScript":              p.SetupScript,
+		"environment":              p.Environment,
+		"maxSandboxes":             p.MaxSandboxes,
+		"autoReview":               p.AutoReview,
+		"status":                   p.Status,
+		"error":                    p.Error,
+		"createdAt":                p.CreatedAt,
+		"updatedAt":                p.UpdatedAt,
 	}
 }
 
@@ -827,73 +848,8 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
 }
 
-// HandleDiscoverConversion lists the repos in a standalone workspace that
-// could become a project, or previews a repo made from its files.
-func (h *Handler) HandleDiscoverConversion(w http.ResponseWriter, r *http.Request) {
-	user := auth.UserFromContext(r.Context())
-	id, ok := pathID(w, r, "id")
-	if !ok {
-		return
-	}
-	found, err := h.service.DiscoverConversion(r.Context(), user.ID, id)
-	if err != nil {
-		handleServiceError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, found)
-}
-
-// HandleConvertWorkspace makes a project from a standalone workspace.
-func (h *Handler) HandleConvertWorkspace(w http.ResponseWriter, r *http.Request) {
-	user := auth.UserFromContext(r.Context())
-	id, ok := pathID(w, r, "id")
-	if !ok {
-		return
-	}
-	var req struct {
-		RepoPath         string   `json:"repoPath"`
-		IncludeSensitive bool     `json:"includeSensitive"`
-		StripCredentials []string `json:"stripCredentials"`
-		Name             string   `json:"name"`
-		Description      string   `json:"description"`
-		DefaultBranch    string   `json:"defaultBranch"`
-		UpstreamURL      string   `json:"upstreamUrl"`
-		SetupScript      string   `json:"setupScript"`
-		MaxSandboxes     int      `json:"maxSandboxes"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	result, err := h.service.ConvertWorkspace(r.Context(), user.ID, id, ConvertInput(req))
-	if err != nil {
-		handleServiceError(w, err)
-		return
-	}
-	stripped := result.Stripped
-	if stripped == nil {
-		stripped = []agent.CredentialItem{}
-	}
-	body := map[string]any{
-		"project":       Response(result.Project),
-		"inPlace":       result.InPlace,
-		"workspace":     nil,
-		"ssh":           result.SSH,
-		"stripped":      stripped,
-		"restartError":  result.RestartError,
-		"keyRotated":    result.KeyRotated,
-		"publicKey":     result.PublicKey,
-		"rotationError": result.RotationError,
-		"progressError": result.ProgressError,
-	}
-	if result.Workspace != nil {
-		body["workspace"] = sandboxResponse(result.Workspace)
-	}
-	writeJSON(w, http.StatusCreated, body)
-}
-
 // HandleConversionNotice returns what converting a workspace into the
-// project did, until the user dismisses it.
+// project did, back when devpad did that, until the user dismisses it.
 func (h *Handler) HandleConversionNotice(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	id, ok := pathID(w, r, "id")
@@ -918,17 +874,14 @@ func (h *Handler) HandleConversionNotice(w http.ResponseWriter, r *http.Request)
 		sshKept = []string{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"conversion": map[string]any{
-		"finished":        conv.State == ConversionDone,
-		"stripped":        stripped,
-		"sshKept":         sshKept,
-		"restartPending":  conv.RestartPending,
-		"restartError":    conv.RestartError,
-		"rotationPending": conv.RotationPending,
-		"keyRotated":      conv.KeyRotated,
-		"publicKey":       conv.PublicKey,
-		"rotationError":   conv.RotationError,
-		"progressError":   conv.ProgressError,
-		"createdAt":       conv.CreatedAt,
+		"stripped":      stripped,
+		"sshKept":       sshKept,
+		"restartError":  conv.RestartError,
+		"keyRotated":    conv.KeyRotated,
+		"publicKey":     conv.PublicKey,
+		"rotationError": conv.RotationError,
+		"progressError": conv.ProgressError,
+		"createdAt":     conv.CreatedAt,
 	}})
 }
 

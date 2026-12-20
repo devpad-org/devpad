@@ -250,7 +250,7 @@ async function createRunFile() {
   height: 100%;
   padding: 0 var(--space-2);
   border-radius: var(--radius-sm);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   transition: background var(--transition-fast), color var(--transition-fast);
 }
@@ -328,7 +328,7 @@ async function createRunFile() {
 .run-menu-note {
   margin: 0;
   padding: var(--space-2) var(--space-3);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   line-height: 1.45;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
@@ -350,7 +350,7 @@ async function createRunFile() {
   gap: var(--space-2);
   min-height: 28px;
   padding: 0 var(--space-3);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
   text-align: left;
   transition: background var(--transition-fast);
@@ -374,12 +374,12 @@ async function createRunFile() {
 
 .run-menu-port {
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 
 .run-menu-state {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 
@@ -392,7 +392,7 @@ async function createRunFile() {
 .run-menu-item {
   min-height: 28px;
   padding: 0 var(--space-3);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   text-align: left;
 }

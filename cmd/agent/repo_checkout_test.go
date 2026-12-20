@@ -346,3 +346,60 @@ func TestRepoBranchStatusCountsAheadAndBehind(t *testing.T) {
 		t.Fatalf("expected 400 for a flag, got %d", code)
 	}
 }
+
+func TestRepoImportWithALease(t *testing.T) {
+	canonical := initCanonical(t)
+	work := seedSandbox(t, canonical, "feature")
+	first := commitFile(t, work, "a.txt", "a")
+	second := commitFile(t, work, "b.txt", "b")
+	if rec := publishFF(t, canonical, "feature", bundleFrom(t, work, "feature")); rec.Code != http.StatusOK {
+		t.Fatalf("first publish status %d: %s", rec.Code, rec.Body)
+	}
+	importWith := func(query string) *httptest.ResponseRecorder {
+		t.Helper()
+		return repoRequest(t, canonical, handleRepoImport, http.MethodPost, "/api/repo/import?branch=feature"+query, bytes.NewReader(bundleFrom(t, work, "feature")))
+	}
+
+	// A rebase rewrites the branch.
+	runGit(t, work, "reset", "--hard", first)
+	rewritten := commitFile(t, work, "c.txt", "c")
+
+	// The lease names a commit the branch isn't at: nothing moves.
+	if rec := importWith("&lease=" + first); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "has moved since devpad looked at it") {
+		t.Fatalf("a stale lease: %d %s", rec.Code, rec.Body)
+	}
+	// The bundle's branch isn't at the commit devpad was asked to publish.
+	if rec := importWith("&lease=" + second + "&sha=" + second); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "look at it again") {
+		t.Fatalf("another commit to publish: %d %s", rec.Code, rec.Body)
+	}
+	// Fast-forward only still refuses the rewrite, lease or not.
+	if rec := importWith("&ffOnly=true&lease=" + second); rec.Code != http.StatusConflict {
+		t.Fatalf("a lease with ffOnly: %d %s", rec.Code, rec.Body)
+	}
+	if got := runGit(t, canonical, "rev-parse", "feature"); got != second {
+		t.Fatalf("a refused import moved feature to %s", got)
+	}
+
+	// The lease and the commit are right: the branch is replaced.
+	if rec := importWith("&lease=" + second + "&sha=" + rewritten); rec.Code != http.StatusOK {
+		t.Fatalf("replacing: %d %s", rec.Code, rec.Body)
+	}
+	if got := runGit(t, canonical, "rev-parse", "feature"); got != rewritten {
+		t.Fatalf("canonical feature = %s, want %s", got, rewritten)
+	}
+
+	// A lease names a branch that is there: one that isn't is refused.
+	runGit(t, work, "branch", "other")
+	rec := repoRequest(t, canonical, handleRepoImport, http.MethodPost, "/api/repo/import?branch=other&lease="+second, bytes.NewReader(bundleFrom(t, work, "other")))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("a lease on a new branch: %d %s", rec.Code, rec.Body)
+	}
+	for _, bad := range []string{"&lease=" + second[:12], "&sha=HEAD"} {
+		if rec := importWith(bad); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d %s", bad, rec.Code, rec.Body)
+		}
+	}
+	if got := runGit(t, canonical, "for-each-ref", quarantineRefPrefix); got != "" {
+		t.Fatalf("quarantine refs left behind: %s", got)
+	}
+}

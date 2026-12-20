@@ -145,7 +145,7 @@ const fields = computed(() => [
 .card-name-row h3 {
   overflow: hidden;
   color: var(--text-primary);
-  font-size: 0.86rem;
+  font-size: var(--font-size-md);
   font-weight: 600;
   line-height: 1.3;
   white-space: nowrap;
@@ -156,7 +156,7 @@ const fields = computed(() => [
   overflow: hidden;
   color: var(--text-tertiary);
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -172,7 +172,7 @@ const fields = computed(() => [
   border-radius: 999px;
   background: var(--bg-neutral);
   color: var(--text-tertiary);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
 }
 
@@ -219,7 +219,7 @@ const fields = computed(() => [
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
   color: var(--text-secondary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
 }
@@ -282,7 +282,7 @@ const fields = computed(() => [
 
 .card-field dt {
   color: var(--text-tertiary);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   line-height: 1.5;
 }
@@ -300,7 +300,7 @@ const fields = computed(() => [
   min-width: 0;
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.74rem;
+  font-size: var(--font-size-xs);
   line-height: 22px;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -325,7 +325,7 @@ const fields = computed(() => [
 .card-connection-label {
   flex-shrink: 0;
   color: var(--text-tertiary);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   line-height: 22px;
 }
@@ -336,7 +336,7 @@ const fields = computed(() => [
   min-width: 0;
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 22px;
   white-space: nowrap;
   text-overflow: ellipsis;

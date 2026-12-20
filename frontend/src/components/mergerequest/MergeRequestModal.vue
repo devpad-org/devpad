@@ -41,6 +41,7 @@ const {
   unpublishedCommits,
   reviewOpen,
   sendBackOpen,
+  pullRequestOpen,
   refresh,
 } = state
 
@@ -55,6 +56,7 @@ function onKeydown(e: KeyboardEvent) {
   e.preventDefault()
   if (reviewOpen.value) reviewOpen.value = false
   else if (sendBackOpen.value) sendBackOpen.value = false
+  else if (pullRequestOpen.value) pullRequestOpen.value = false
   else emit('close')
 }
 
@@ -190,7 +192,7 @@ onUnmounted(() => {
   align-items: center;
   gap: var(--space-2);
   color: var(--text-muted);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .tabbar {
@@ -214,7 +216,7 @@ onUnmounted(() => {
   gap: 6px;
   padding: var(--space-2) var(--space-3);
   margin-bottom: -0.5px;
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
   color: var(--text-muted);
   border-bottom: 2px solid transparent;
   border-radius: var(--radius-md) var(--radius-md) 0 0;
@@ -237,7 +239,7 @@ onUnmounted(() => {
   border-radius: 999px;
   background: var(--bg-neutral);
   color: var(--text-secondary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   text-align: center;
 }
 
@@ -258,7 +260,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 
 /* Notices sit above both sections, flush with the hairline under the tabs. */

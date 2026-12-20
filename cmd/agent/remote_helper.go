@@ -207,8 +207,10 @@ func (h *remoteHelper) list(forPush bool) error {
 	return nil
 }
 
-// fetch asks devpad to bring the listed branches into the repo as
-// devpad/<branch>, then checks the commits git asked for arrived.
+// fetch asks devpad to bring the listed branches' commits into the repo,
+// then checks the commits git asked for arrived. git moves devpad/<branch>
+// itself once this returns, and only from the commit it read before, so
+// devpad brings commits and moves no ref.
 func (h *remoteHelper) fetch(first string, in *bufio.Reader) error {
 	lines, err := batch(first, in)
 	if err != nil {
@@ -292,7 +294,7 @@ func (h *remoteHelper) pushOne(spec string) (dst, why string) {
 	case src == "":
 		return dst, "devpad does not delete branches from git; delete it in the project's Branches dialog"
 	case force:
-		return dst, "devpad refuses force pushes; it only fast-forwards"
+		return dst, "devpad refuses force pushes; replace the project's copy of a branch you rewrote from Source Control"
 	}
 	srcSHA, err := exec.Command("git", "rev-parse", "--verify", "--quiet", src+"^{commit}").Output()
 	if err != nil {

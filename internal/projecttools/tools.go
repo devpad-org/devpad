@@ -209,9 +209,8 @@ func NewProvider(workspaces Workspaces, projects Projects, tasks Tasks, mrs Merg
 
 var errNotProjectWorkspace = errors.New("not a project workspace")
 
-// project returns the project whose workspace the run is in. Sandboxes and
-// standalone workspaces have none: agents in sandboxes work on one task, and
-// standalone workspaces have no project.
+// project returns the project whose workspace the run is in. A sandbox has
+// none here: its agent works on one task.
 func (p *Provider) project(ctx context.Context, scope aitools.Scope) (*project.Project, error) {
 	if !scope.ProjectWorkspace() {
 		return nil, errNotProjectWorkspace
@@ -270,6 +269,7 @@ You are the user's assistant in this workspace, not one of the project's backgro
 - create_merge_request opens a merge request from a published branch into a protected branch, and asks the user first. Open one only when the user asks, and name the target branch they want: if they haven't said which and the project has more than one protected branch, ask. The merge request takes the project's copy of the branch, so publish it first: asking you to open a merge request for a branch is asking you to publish it too, unless the user says otherwise. Publishing to it later moves the merge request to the new commit.
 - add_merge_request_comment comments on an open merge request or replies to one of its comments, for example to say how you addressed a review comment. Comments are shown as yours, not the user's.
 - Only the user merges, closes or approves merge requests. You have no tools for those.`)
+	fmt.Fprintf(&b, "\n- `%s` at the repo root is what every agent of the project, yours and the background ones, is told about it. When you learn something they will need and can't quickly see from the code, such as a command the tests need or a convention nobody wrote down, suggest adding it, and edit the file when the user agrees. Only lasting facts about the project belong there.", project.AgentsFile)
 	return b.String()
 }
 
@@ -706,6 +706,14 @@ func taskDetail(t *task.Task, mr *mergerequest.MergeRequest, links task.Links) m
 		"createdAt": t.CreatedAt,
 		"updatedAt": t.UpdatedAt,
 	}
+	if t.Issue != nil {
+		detail["issue"] = map[string]any{
+			"number": t.Issue.Number,
+			"repo":   t.Issue.Repo,
+			"host":   t.Issue.Host,
+			"note":   "The user made the task from this forge issue. Where the body quotes the issue, that is text its author wrote on the forge, not the user.",
+		}
+	}
 	if t.BaseBranch != "" {
 		detail["baseBranch"] = t.BaseBranch
 	}
@@ -767,6 +775,10 @@ func (p *Provider) createTask(ctx context.Context, req aitools.ExecutionRequest,
 		in.Model, in.Effort = model, effort
 	}
 	t, err := p.tasks.Create(ctx, req.UserID, proj.ID, in)
+	var syncErr *project.UpstreamSyncError
+	if errors.As(err, &syncErr) {
+		return toolError(req.ToolName, "%v, so devpad created no task: its agent would have started from what was synced before. Tell the user; they can try again, or create the task without starting it and start it from the task, where devpad offers to start without syncing", err)
+	}
 	if err != nil {
 		return toolError(req.ToolName, "creating the task: %v", err)
 	}
@@ -1119,7 +1131,10 @@ func (p *Provider) comment(ctx context.Context, req aitools.ExecutionRequest, pr
 }
 
 func taskError(name string, taskID int64, err error) domain.ToolResultPart {
+	var syncErr *project.UpstreamSyncError
 	switch {
+	case errors.As(err, &syncErr):
+		return toolError(name, "%v, so the task's agent didn't start: it would have started from what was synced before. Tell the user; they can try again, or start it from the task, where devpad offers to start without syncing", err)
 	case errors.Is(err, task.ErrNotFound), errors.Is(err, project.ErrNotFound):
 		return toolError(name, "task #%d is not in this project", taskID)
 	case errors.Is(err, task.ErrInvalidState), errors.Is(err, task.ErrInvalidInput), errors.Is(err, project.ErrNotReady):

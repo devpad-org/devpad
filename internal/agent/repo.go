@@ -145,6 +145,18 @@ func (c *Client) RepoImportFastForward(ctx context.Context, branch string, bundl
 	return c.repoImport(ctx, url.Values{"branch": {branch}, "ffOnly": {"true"}}, bundle)
 }
 
+// RepoImportLease is RepoImport, except that the branch must be at lease,
+// the commit devpad looked at, as it moves, and the bundle's branch at sha
+// where sha isn't empty: it replaces the branch, rewritten or not, only
+// where nothing has moved it since. Either refused is a 409 *AgentError.
+func (c *Client) RepoImportLease(ctx context.Context, branch, lease, sha string, bundle io.Reader) (*RepoBranch, error) {
+	q := url.Values{"branch": {branch}, "lease": {lease}}
+	if sha != "" {
+		q.Set("sha", sha)
+	}
+	return c.repoImport(ctx, q, bundle)
+}
+
 func (c *Client) repoImport(ctx context.Context, q url.Values, bundle io.Reader) (*RepoBranch, error) {
 	u := c.baseURL + "/api/repo/import?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bundle)
@@ -404,6 +416,40 @@ func (c *Client) RepoPush(ctx context.Context, upstreamURL, branch string) (*Rep
 	return &result, nil
 }
 
+// RepoPushBranchRequest pushes Branch, which must be at SHA, to URL, or to
+// the canonical repo's origin where URL is empty. Lease, where set, is the
+// commit the branch must be at there, which the push then replaces.
+type RepoPushBranchRequest struct {
+	Branch string `json:"branch"`
+	SHA    string `json:"sha"`
+	URL    string `json:"url,omitempty"`
+	Lease  string `json:"lease,omitempty"`
+}
+
+// RepoPushBranch pushes a branch of the canonical repo, at the commit it
+// must be at, to a URL, such as the project's fork, or to upstreamURL, the
+// repo's origin, where in.URL is empty. Without a lease it never forces: a
+// branch that moved, or that has commits there it lacks, is refused with
+// 409. With one it replaces the branch there, as after a rebase, only while
+// it is still at the lease, and is refused with 409 otherwise.
+func (c *Client) RepoPushBranch(ctx context.Context, upstreamURL string, in RepoPushBranchRequest) (*RepoBranch, error) {
+	payload, err := json.Marshal(in)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/repo/push-branch", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(UpstreamHeader, upstreamURL)
+	var result RepoBranch
+	if err := c.doRepoJSON(req, "repo push branch", &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // RepoSetHead makes an existing branch the canonical repo's default branch.
 func (c *Client) RepoSetHead(ctx context.Context, branch string) error {
 	u := fmt.Sprintf("%s/api/repo/head?branch=%s", c.baseURL, url.QueryEscape(branch))
@@ -447,8 +493,10 @@ func (c *Client) RepoFetchBase(ctx context.Context, branch string, bundle io.Rea
 	return &result, nil
 }
 
-// RepoFetchBases refreshes devpad/<branch> for each branch from one bundle of
-// them.
+// RepoFetchBases brings each branch's commits into a project workspace from
+// one bundle of them, for the git fetch through the devpad remote that
+// asked, which moves devpad/<branch> itself; it returns the bundle's
+// commits.
 func (c *Client) RepoFetchBases(ctx context.Context, branches []string, bundle io.Reader) ([]RepoBranch, error) {
 	return c.repoFetchBases(ctx, url.Values{"branch": branches}, bundle)
 }

@@ -35,6 +35,8 @@ Opening a project opens its IDE. The activity bar on the left switches between:
 - **Database Services**: the workspace's [services](/docs/services).
 - **Project**: a page of its own with the project's open tasks, merge requests and sandboxes at a glance, its protected branches and upstream, how new workspaces are made: its environment, services and setup script, in that order, and its [pipeline setting](/docs/pipelines#project-setting), the jobs a commit without a pipeline file runs.
 
+Files you open from the Explorer or Source Control open as tabs in the editor. The wrap button at the end of its tab bar, or Alt+Z, wraps long lines to the editor's width rather than scrolling sideways to show them; devpad remembers your choice for every project and browser.
+
 The terminal is at the bottom, beside the [Run panel](#run-configurations) under its own tab, and the agents' runs are on the right. The panels sit a small gap apart: where a gap shows a grip, drag it to resize the panels on either side of it. On a phone, the same panels are in the tab bar and its **More** menu.
 
 **AI**, **Explorer**, **Source Control**, **Workspace Info** and **Database Services** need your workspace running. If the project has no workspace yet, or it's stopped, each of them is a single page offering to create or start it, with **Create workspace** or **Start workspace**. Tasks, merge requests, pipelines, agents and the **Project** page work without it. Starting, stopping or restarting the workspace carries on to its end, its services with it, if you close the tab or lose the connection meanwhile.
@@ -83,12 +85,14 @@ The setup script runs once in each newly made workspace, in `/workspace`, after 
 
 A project's upstream is the repository on GitHub, GitLab or elsewhere that it was cloned from. Devpad reaches it from the project's repo container with your SSH key; workspaces never do.
 
-- **Syncing** fetches the upstream and fast-forwards the project's protected branches that are strictly behind it. It never creates, deletes or force-moves a branch. Sync with **Sync from upstream** in the **Protected branches** card on the Project page, or with `git fetch origin` in your workspace; `git fetch devpad` syncs too when the last sync is over a minute old.
-- **Pushing** sends a protected branch upstream: tick **Push … upstream** when merging, or press **Push** beside the branch in the Protected branches card. Only protected branches are ever pushed.
+- **Syncing** fetches the upstream and fast-forwards the project's protected branches that are strictly behind it. It never creates, deletes or force-moves a branch. Sync with **Sync from upstream** in the **Protected branches** card on the Project page, or with `git fetch origin` in your workspace; `git fetch devpad` syncs too when the last sync is over a minute old, and so does starting a task in a [contribution project](/docs/forges#contribution-projects).
+- **Pushing** sends a protected branch upstream: tick **Push … upstream** when merging, or press **Push** beside the branch in the Protected branches card. Any other branch is pushed only when you [open a pull request](/docs/forges#pull-requests) from its merge request, to your fork or to the upstream. A [contribution project](/docs/forges#contribution-projects), whose changes land through pull requests, pushes no protected branch: they move only by syncing.
 - In your workspace, `origin` shows the upstream's branches as `origin/<branch>`. Pushing to it is refused: publish to `devpad` and let devpad push upstream.
 - If a protected branch has diverged from the upstream, merge `origin/<branch>` into a branch in your workspace and open a merge request into it.
 
-You can add, change or remove the upstream with **Edit project**. Changing it forgets what was synced from the old one; removing it makes the project local only.
+You can add, change or remove the upstream with **Edit project**. Changing it forgets what was synced from the old one, and the project's [fork](/docs/forges#fork) unless the new URL names the same repository; removing it makes the project local only. A contribution project keeps an upstream on github.com or gitlab.com until you turn its setting off. If the upstream is your fork, the **Forge repository** card can make the repository it's a fork of the upstream instead: see [Contributing from your fork](/docs/forges#contributing-from-your-fork).
+
+For an upstream on github.com or gitlab.com, the **Forge repository** card on the Project page shows it as the forge has it, such as whether it's a fork and whether you can push to it, once you've connected that forge. The same card sets your fork of it, which [pull requests](/docs/forges#pull-requests) push their branches to. See [Forges](/docs/forges#project-repository).
 
 ## Run configurations {#run-configurations}
 
@@ -130,9 +134,11 @@ A preview is the way to reach a port from your browser: workspaces publish no po
 - **A frontend and an API on different ports**: open a preview of the frontend, and have its dev server proxy API calls to the API's port on `localhost` (`server.proxy` in Vite; other dev servers have an equivalent). The browser then sees one address, so you need no CORS settings and no second sign-in.
 - **Other previews**: each preview stands alone. A page in one can't call, embed or load anything from another, even one on another port of the same workspace. A link to one still opens.
 
-## Standalone workspaces {#standalone-workspaces}
+## Projects converted from a workspace {#standalone-workspaces}
 
-Workspaces made before projects existed are listed on the dashboard under **Workspaces to convert**. You can still open and use them, but devpad no longer makes new ones. **Convert to project** turns one into a project, so you get a board, agents and merge requests:
+Devpad once had workspaces that belonged to no project, and could turn one into a project. It has neither now: every workspace is a project's own or one of its agents' sandboxes.
 
-- **Repository at `/workspace`, or no repository yet**: the workspace is converted in place and becomes the project's workspace. Devpad removes your SSH key from it, offers to strip other credentials it finds, restarts it, and replaces your SSH key, since an AI may have read the old one. Add the new public key to your Git host and remove the old one.
-- **Repository in a subdirectory**: its branches seed a new project with a fresh workspace, and the original workspace is left as it was. Delete it once you've moved what you need.
+A project made that way, whose workspace was converted where it stood, shows **Converted from a workspace** on its **Project** page until you choose **Done, dismiss**. It lists what the conversion took out of the workspace, which is yours to finish:
+
+- **Your SSH key was replaced**, since an AI could read the one the workspace held. Add the new public key to your Git host and remove the old one. Where devpad couldn't replace it, generate a new key under **Settings > Git** yourself.
+- **Credentials stripped from the workspace**, such as a token in a git remote or a `.netrc`: revoke each where it was issued, and any other token or key you used in that workspace.

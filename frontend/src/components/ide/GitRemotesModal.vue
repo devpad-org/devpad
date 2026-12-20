@@ -404,7 +404,8 @@ async function saveRename(oldName: string) {
 }
 
 .modal-title {
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
   font-weight: 600;
   flex: 1;
 }
@@ -439,7 +440,7 @@ async function saveRename(oldName: string) {
   justify-content: center;
   padding: var(--space-6);
   color: var(--text-muted);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .loading-spinner {
@@ -463,11 +464,11 @@ async function saveRename(oldName: string) {
 
 .remotes-empty p {
   color: var(--text-muted);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .remotes-empty-hint {
-  font-size: 0.75rem !important;
+  font-size: var(--font-size-xs) !important;
   color: var(--text-muted);
   opacity: 0.7;
 }
@@ -500,7 +501,7 @@ async function saveRename(oldName: string) {
 
 .remote-name {
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--accent-purple);
 }
@@ -560,18 +561,18 @@ async function saveRename(oldName: string) {
 }
 
 .remote-url-label {
-  font-size: 0.72rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--text-muted);
+  letter-spacing: var(--tracking-caps);
+  color: var(--text-tertiary);
   width: 36px;
   flex-shrink: 0;
 }
 
 .remote-url-value {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -607,7 +608,7 @@ async function saveRename(oldName: string) {
   border-radius: var(--radius-sm);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   outline: none;
   transition: border-color var(--transition-fast);
   min-width: 0;
@@ -623,7 +624,7 @@ async function saveRename(oldName: string) {
 
 /* Messages */
 .remotes-message {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   margin-top: var(--space-3);
@@ -658,7 +659,7 @@ async function saveRename(oldName: string) {
 }
 
 .form-label {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -679,7 +680,7 @@ async function saveRename(oldName: string) {
   align-items: center;
   gap: 6px;
   padding: var(--space-2) var(--space-4);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   border-radius: var(--radius-md);
   transition: all var(--transition-fast);

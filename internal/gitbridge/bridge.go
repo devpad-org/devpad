@@ -240,9 +240,9 @@ func (b *Bridge) Run(ctx context.Context) {
 }
 
 // reconcile starts pollers for running project workspaces and stops those
-// whose workspace stopped, went away or got a new container. Sandboxes and
-// standalone workspaces are never polled. It also forgets the pushes and
-// log limits of projects and workspaces that are gone.
+// whose workspace stopped, went away or got a new container. Sandboxes are
+// never polled. It also forgets the pushes and log limits of projects and
+// workspaces that are gone.
 func (b *Bridge) reconcile(ctx context.Context) {
 	all, err := b.workspaces.ListAll(ctx)
 	if err != nil {
@@ -647,7 +647,7 @@ func (b *Bridge) handle(ctx context.Context, ws *workspace.Workspace, req agent.
 			return agent.GitBridgeResult{Error: "invalid branch name"}
 		}
 		if req.Force {
-			return agent.GitBridgeResult{Error: "devpad refuses force pushes; it only fast-forwards"}
+			return agent.GitBridgeResult{Error: "devpad refuses force pushes; replace the project's copy of a branch you rewrote from Source Control"}
 		}
 		ctx, cancel := context.WithTimeout(ctx, transferTimeout)
 		defer cancel()

@@ -57,6 +57,7 @@ func setupTestDB(t *testing.T) *sql.DB {
 	CREATE TABLE user_preferences (
 		user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 		diff_view_side_by_side BOOLEAN NOT NULL DEFAULT 1,
+		editor_word_wrap BOOLEAN NOT NULL DEFAULT 0,
 		theme TEXT,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -371,6 +372,9 @@ func TestService_UserPreferences_DefaultAndUpdate(t *testing.T) {
 	if !preferences.DiffViewSideBySide {
 		t.Fatal("expected side-by-side diff view to be enabled by default")
 	}
+	if preferences.EditorWordWrap {
+		t.Fatal("expected editor word wrap to be off by default")
+	}
 
 	updated, err := settingsSvc.UpdatePreferences(ctx, user.ID, PreferencesUpdate{DiffViewSideBySide: new(false)})
 	if err != nil {
@@ -454,8 +458,10 @@ func TestHandler_UserPreferences_Theme(t *testing.T) {
 		{"theme alone keeps the diff view", `{"theme":"modern-light"}`, http.StatusOK, UserPreferences{DiffViewSideBySide: true, Theme: "modern-light"}},
 		{"diff view alone keeps the theme", `{"diffViewSideBySide":false}`, http.StatusOK, UserPreferences{DiffViewSideBySide: false, Theme: "modern-light"}},
 		{"both", `{"diffViewSideBySide":true,"theme":"gruvbox-light"}`, http.StatusOK, UserPreferences{DiffViewSideBySide: true, Theme: "gruvbox-light"}},
-		{"unknown theme", `{"theme":"solarized"}`, http.StatusBadRequest, UserPreferences{DiffViewSideBySide: true, Theme: "gruvbox-light"}},
-		{"nothing to update", `{}`, http.StatusBadRequest, UserPreferences{DiffViewSideBySide: true, Theme: "gruvbox-light"}},
+		{"word wrap alone keeps the rest", `{"editorWordWrap":true}`, http.StatusOK, UserPreferences{DiffViewSideBySide: true, EditorWordWrap: true, Theme: "gruvbox-light"}},
+		{"theme alone keeps word wrap", `{"theme":"nord-dark"}`, http.StatusOK, UserPreferences{DiffViewSideBySide: true, EditorWordWrap: true, Theme: "nord-dark"}},
+		{"unknown theme", `{"theme":"solarized"}`, http.StatusBadRequest, UserPreferences{DiffViewSideBySide: true, EditorWordWrap: true, Theme: "nord-dark"}},
+		{"nothing to update", `{}`, http.StatusBadRequest, UserPreferences{DiffViewSideBySide: true, EditorWordWrap: true, Theme: "nord-dark"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -117,7 +117,7 @@ const broken = ref<Record<string, boolean>>({})
 .image-attachment-missing {
   padding: 0 var(--space-2);
   color: var(--text-muted);
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   text-align: center;
 }
 
@@ -137,7 +137,7 @@ const broken = ref<Record<string, boolean>>({})
   border-radius: var(--radius-sm);
   background: var(--error-bg);
   color: var(--accent-rose);
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
 }
 

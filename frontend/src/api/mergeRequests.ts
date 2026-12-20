@@ -23,9 +23,9 @@ export interface MergeRequest {
   baseSha: string
   mergeSha: string
   mergedAt: string | null
-  // Who merged it: the user, or devpad once a review agent approved it.
-  // Empty until it is merged.
-  mergedBy: 'user' | 'auto' | ''
+  // Who merged it: the user, devpad once a review agent approved it, or
+  // the upstream, where its pull request merged. Empty until it is merged.
+  mergedBy: 'user' | 'auto' | 'upstream' | ''
   // You merged it although its pipeline hadn't let it through: how the
   // merge gate stood then, and the pipeline that stood. Null otherwise.
   pipelineOverride: PipelineOverride | null
@@ -39,6 +39,212 @@ export interface MergeRequest {
   updatedAt: string
   // A review agent is at work on it. Only the list sets it.
   agentReviewing: boolean
+  // The pull request it became on the project's upstream, null for none.
+  pullRequest: PullRequest | null
+}
+
+// The pull request a merge request became on the project's upstream, which
+// you opened from it.
+export interface PullRequest {
+  // The upstream's forge host and path.
+  host: string
+  repo: string
+  number: number
+  // Built by devpad from the forge's own address.
+  url: string
+  // Where devpad pushed its branch: your fork, or the upstream itself; the
+  // branch, and the commit it pushed.
+  headRepo: string
+  headBranch: string
+  headSha: string
+  // The upstream's branch it goes into.
+  baseBranch: string
+  draft: boolean
+  openedAt: string
+  // What follows is as devpad last read it from the forge, which it does
+  // every few minutes while the pull request is open, and more often while
+  // its merge request is on screen.
+  state: PullRequestState
+  // The commit its branch is at on the forge, which a maintainer's push can
+  // move past headSha.
+  forgeHeadSha: string
+  // Once it merged: the commit the forge merged it as, and who merged it.
+  mergeSha: string
+  merger: string
+  // When it merged or closed.
+  endedAt: string | null
+  review: PullRequestReview
+  checks: PullRequestChecks
+  // When devpad last read it, null before it has.
+  checkedAt: string | null
+  // Why devpad couldn't read it last time it tried, as a sentence.
+  followProblem: string
+  // The merge request's commits it merged without: they came after devpad
+  // pushed it, so the merge request stayed open.
+  unmergedCommits: number
+  // What happened to it that you haven't seen, until you open the merge
+  // request.
+  needsYou: PullRequestNeed
+}
+
+export type PullRequestState = 'open' | 'closed' | 'merged'
+// What the upstream's maintainers decided of it, '' for neither.
+export type PullRequestReview = '' | 'approved' | 'changes_requested'
+// What happened to it that needs you: a maintainer approved it, asked for
+// changes or left new comments, or it closed, or merged without commits of
+// its merge request.
+export type PullRequestNeed = '' | 'approved' | 'changes_requested' | 'commented' | 'closed' | 'merged'
+
+// A review or comment of a pull request, as devpad last read it from the
+// forge. Everything in it but its ids, kind, flags and times was written by
+// someone on the forge, so it shows only as text, and reaches the task's
+// agent only where you send it back.
+export interface PullRequestComment {
+  id: number
+  // A review's verdict and summary (GitHub's), a comment on a line or file
+  // of the change, or one on the pull request as a whole.
+  kind: 'review' | 'line' | 'conversation'
+  // A review's verdict, '' for other comments.
+  reviewState: '' | 'approved' | 'changes_requested' | 'commented' | 'dismissed'
+  // The review a line comment was left in, and the first comment of the
+  // thread a reply answers; 0 for none.
+  reviewId: number
+  replyTo: number
+  // Who wrote it, as a login; empty where the forge gave none.
+  author: string
+  // One of the upstream's own people, your own account (which opened the
+  // pull request), or an app's account.
+  maintainer: boolean
+  own: boolean
+  bot: boolean
+  body: string
+  // Its body goes on past what devpad keeps.
+  bodyCut: boolean
+  // Where a line comment is: line counts in the old version of the file
+  // where oldSide says so, and is 0 for a whole file.
+  path: string
+  line: number
+  oldSide: boolean
+  // The lines it was left on have changed since.
+  outdated: boolean
+  // Its thread is resolved, where the forge says so (GitLab).
+  resolved: boolean
+  commitSha: string
+  // Its place on the forge, built by devpad from the forge's own address.
+  url: string
+  createdAt: string
+  updatedAt: string
+  // When devpad first read it.
+  readAt: string
+  // When you last sent it to the task's agent, null before.
+  sentAt: string | null
+}
+
+// What a pull request's checks came to: never their output, which is on
+// the forge. '' where it has none; waiting where they wait for a
+// maintainer to let them run.
+export interface PullRequestChecks {
+  state: '' | 'pending' | 'waiting' | 'passed' | 'failed'
+  total: number
+  failed: number
+  pending: number
+  // The forge's page of them.
+  url: string
+}
+
+// A merge request, in any project, whose pull request needs you.
+export interface PullRequestAttention {
+  projectId: number
+  mergeRequestId: number
+  taskId: number
+  title: string
+  status: MergeRequestStatus
+  pullRequest: PullRequest
+}
+
+// Where a pull request from the project goes, and whether one can open.
+export interface PullRequestTarget {
+  ready: boolean
+  // Why one can't open, as a sentence; empty when it can.
+  problem: string
+  host: string
+  // The forge's name.
+  label: string
+  // The upstream's path, as its URL has it, and its page.
+  repo: string
+  repoUrl: string
+  // Where the branch is pushed: your fork, or the upstream itself.
+  headRepo: string
+  headRepoUrl: string
+  viaFork: boolean
+  // Your account on the forge, whose token opens it.
+  login: string
+  // The most characters of a title and of a description devpad sends the
+  // forge; 0 where it reaches none.
+  titleMax: number
+  bodyMax: number
+}
+
+// How an open merge request's branch stands against its open pull
+// request's, as devpad last pushed it and read it.
+export interface PullRequestBranch {
+  // The merge request's commits devpad hasn't pushed to the pull request,
+  // and those of the pull request's branch, as devpad last pushed or read
+  // it, that the merge request no longer has, as after a rebase: an update
+  // is waiting where ahead is more than 0 and behind is 0.
+  ahead: number
+  behind: number
+  // The merge request has moved from where devpad pushed it, but devpad
+  // couldn't count how.
+  uncounted: boolean
+  // Someone pushed to the pull request's branch on the forge, as the
+  // upstream's maintainers can, as devpad last read it.
+  forgeMoved: boolean
+  // Where behind is more than 0, the commits of the pull request's branch
+  // the merge request no longer has, which replacing the branch drops,
+  // whoever made them; null otherwise or where devpad couldn't list them.
+  dropped: CommitLog | null
+}
+
+// A pull request's title and description as its forge has them now, for
+// you to edit when updating it.
+export interface PullRequestText {
+  // Why devpad couldn't read them, as a sentence; the rest is empty then.
+  problem: string
+  title: string
+  body: string
+  // The description was cut to the most devpad sends.
+  bodyCut: boolean
+  draft: boolean
+  // The most characters of a title and of a description devpad sends.
+  titleMax: number
+  bodyMax: number
+  // The merge request's title and description, as opening the pull request
+  // now would start from.
+  mergeRequestTitle: string
+  mergeRequestBody: string
+}
+
+// What bringing a pull request up to date did.
+export interface PullRequestUpdate {
+  pullRequest: PullRequest
+  // The merge request's commits devpad pushed to the pull request's branch,
+  // and those of the pull request's branch it brought into the merge
+  // request's. Replaced counts the pull request's commits a rewritten
+  // branch, as after a rebase, replaced.
+  pushed: number
+  broughtIn: number
+  replaced: number
+  textUpdated: boolean
+}
+
+// What opening a pull request from a merge request starts from.
+export interface PullRequestDraft {
+  title: string
+  body: string
+  // The upstream's issue the description says it fixes, from the task.
+  issue: number | null
+  target: PullRequestTarget
 }
 
 // Why devpad marks a file of a change for a closer look: it deletes a test,
@@ -81,6 +287,10 @@ export interface MergeRequestChange extends RepoDiff {
   // The pipeline file the change adds, changes, renames or deletes, empty
   // when it touches none: devpad never merges such a change by itself.
   pipelineFile: string
+  // The first file of agent instructions (AGENTS.md or a skill's) the
+  // change adds, changes, renames or deletes, empty when it touches none:
+  // devpad never merges such a change by itself either.
+  instructionsFile: string
 }
 
 export interface PipelineOverride {
@@ -149,8 +359,10 @@ export interface ReviewComment {
 }
 
 // What moved a merge request's source branch: a task's agent finishing a
-// round, a publish from the project workspace, or a merge into the branch.
-export type PushSource = 'task' | 'workspace' | 'merge' | 'upstream'
+// round, a publish from the project workspace, a merge into the branch, a
+// sync from the upstream, or commits brought in from its pull request's
+// branch.
+export type PushSource = 'task' | 'workspace' | 'merge' | 'upstream' | 'pull_request'
 
 // The source branch moving from beforeSha to headSha, at the time devpad
 // saw it.
@@ -199,6 +411,12 @@ export interface MergeRequestDetail extends MergeRequest {
   pushes: Push[]
   ahead: number
   behind: number
+  // How the branch stands against its pull request's, null unless both are
+  // open.
+  pullRequestBranch: PullRequestBranch | null
+  // Its pull request's reviews and comments, as devpad last read them from
+  // the forge, oldest first.
+  pullRequestComments: PullRequestComment[]
   task: MergeRequestTask | null
 }
 
@@ -299,8 +517,68 @@ export const mergeRequestApi = {
     return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/resolve-conflicts`, { files })
   },
 
-  // Starts the task's agent again on the feedback, with an optional note.
-  sendBack(projectId: number, id: number, input: { message: string }): Promise<{ task: MergeRequestTask }> {
+  // Where a pull request from the merge request goes, whether one can
+  // open, and the title and description it starts from.
+  pullRequestDraft(projectId: number, id: number): Promise<{ draft: PullRequestDraft }> {
+    return apiClient.get(`/api/projects/${projectId}/merge-requests/${id}/pull-request`)
+  },
+
+  // Pushes the branch, at headSha, which must still be the merge request's
+  // head, to your fork or the upstream, and opens a pull request from it on
+  // the upstream. Where your own pull request was open from the branch
+  // already, the merge request keeps that one as it is, and existing says
+  // so: its title, description and draft state are the forge's, not input's.
+  openPullRequest(
+    projectId: number,
+    id: number,
+    input: { title: string; body: string; draft: boolean; headSha: string },
+  ): Promise<{ pullRequest: PullRequest; existing: boolean }> {
+    return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/pull-request`, input)
+  },
+
+  // The title and description of the merge request's open pull request as
+  // its forge has them, for you to edit.
+  pullRequestText(projectId: number, id: number): Promise<{ text: PullRequestText }> {
+    return apiClient.get(`/api/projects/${projectId}/merge-requests/${id}/pull-request/text`)
+  },
+
+  // Brings the merge request's open pull request up to date: pushes the
+  // merge request's new commits, at headSha, which must still be its head,
+  // or brings in commits pushed to the pull request's branch that only add
+  // to the merge request's; with replace, the commit the pull request's
+  // branch is at that you agreed to replace, replaces it with the merge
+  // request's rewritten branch, as after a rebase; and replaces the pull
+  // request's title and description where both are given.
+  updatePullRequest(
+    projectId: number,
+    id: number,
+    input: { headSha: string; title?: string; body?: string; replace?: string },
+  ): Promise<PullRequestUpdate> {
+    return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/pull-request/update`, input)
+  },
+
+  // Says you've seen what happened to the merge request's pull request,
+  // which then no longer needs you.
+  pullRequestSeen(projectId: number, id: number): Promise<void> {
+    return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/pull-request/seen`, {})
+  },
+
+  // Your merge requests, in every project, whose pull request needs you.
+  pullRequestAttention(): Promise<{ items: PullRequestAttention[] }> {
+    return apiClient.get('/api/pull-requests/attention')
+  },
+
+  // Starts the task's agent on the feedback for the current commit, with
+  // your note and the pull request's comments you picked, by id. With
+  // rebase, it asks the agent to rebase onto the latest of the target, which
+  // in a contribution project devpad syncs from the upstream first: a sync
+  // that fails or is still running refuses it (upstreamSyncRefusal),
+  // unless withoutSync.
+  sendBack(
+    projectId: number,
+    id: number,
+    input: { message: string; pullRequestComments?: number[]; rebase?: boolean; withoutSync?: boolean },
+  ): Promise<{ task: MergeRequestTask }> {
     return apiClient.post(`/api/projects/${projectId}/merge-requests/${id}/send-back`, input)
   },
 }

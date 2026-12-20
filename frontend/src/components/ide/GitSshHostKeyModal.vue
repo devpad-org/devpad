@@ -98,7 +98,8 @@ const emit = defineEmits<{
 }
 
 .modal-title {
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
   font-weight: 600;
 }
 
@@ -108,7 +109,7 @@ const emit = defineEmits<{
 
 .modal-description {
   color: var(--text-secondary);
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   margin-bottom: var(--space-4);
 }
@@ -128,16 +129,16 @@ const emit = defineEmits<{
 }
 
 .fingerprint-row dt {
-  color: var(--text-muted);
-  font-size: 0.72rem;
+  color: var(--text-tertiary);
+  font-size: var(--font-size-2xs);
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
 }
 
 .fingerprint-row dd {
   color: var(--text-primary);
-  font-size: 0.84rem;
+  font-size: var(--font-size-sm);
   word-break: break-word;
 }
 
@@ -147,7 +148,7 @@ const emit = defineEmits<{
 
 .modal-error {
   color: var(--accent-rose);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   margin-top: var(--space-3);
 }
 
@@ -162,7 +163,7 @@ const emit = defineEmits<{
 
 .btn {
   padding: var(--space-2) var(--space-4);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   border-radius: var(--radius-md);
   transition: all var(--transition-fast);

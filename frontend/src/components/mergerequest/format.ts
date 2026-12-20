@@ -1,5 +1,16 @@
 import type { RepoDiffFile } from '@/api/projects'
-import type { CommentAuthor, LookClosely, LookCloselyReason, LookCloselySummary, MarkedFile, MergeStrategy, Push, Review, Verdict } from '@/api/mergeRequests'
+import type {
+  CommentAuthor,
+  LookClosely,
+  LookCloselyReason,
+  LookCloselySummary,
+  MarkedFile,
+  MergeStrategy,
+  PullRequestComment,
+  Push,
+  Review,
+  Verdict,
+} from '@/api/mergeRequests'
 import type { MrIconName } from '@/components/project/MrIcon.vue'
 
 // Presentation helpers shared by the merge request components.
@@ -99,6 +110,10 @@ export function pushSummary(push: Push, commits: number, branch: string): string
       return commits ? `Published ${plural(commits, 'commit')} from the project workspace` : `Published ${head} from the project workspace`
     case 'upstream':
       return commits ? `Fast-forwarded ${branch} by ${plural(commits, 'commit')} from the upstream` : `Fast-forwarded ${branch} to ${head} from the upstream`
+    case 'pull_request':
+      return commits
+        ? `Brought in ${plural(commits, 'commit')} pushed to the pull request`
+        : `Brought ${branch} to ${head} from the pull request`
     default:
       return commits ? `A merge into ${branch} added ${plural(commits, 'commit')}` : `A merge into ${branch} moved it to ${head}`
   }
@@ -151,4 +166,83 @@ export function fileStatusLabel(file: RepoDiffFile): string {
 
 export function errorText(e: unknown, fallback: string): string {
   return e instanceof Error ? e.message : fallback
+}
+
+// Says that text is longer than max characters, counted as the server
+// counts them (a character outside the basic plane is one, not two); empty
+// when it isn't, or when there is no limit (0).
+export function tooLong(what: string, text: string, max: number): string {
+  // No text has more characters than UTF-16 units, so most need no count.
+  if (!max || text.length <= max) return ''
+  let count = 0
+  for (const _ of text) count++
+  if (count <= max) return ''
+  return `The ${what} is ${count.toLocaleString('en-US')} characters long. It can be ${max.toLocaleString('en-US')} at most.`
+}
+
+// How a review or comment of the pull request on the forge is worded.
+
+// Who wrote it, as the forge names them.
+export function forgeAuthor(c: PullRequestComment): string {
+  return c.author ? `@${c.author}` : 'Someone'
+}
+
+// What a review on the forge did, after its author's name.
+export function forgeReviewAction(c: PullRequestComment): string {
+  switch (c.reviewState) {
+    case 'approved':
+      return 'approved the pull request'
+    case 'changes_requested':
+      return 'requested changes on the pull request'
+    case 'dismissed':
+      return 'reviewed the pull request, since dismissed'
+    default:
+      return 'reviewed the pull request'
+  }
+}
+
+export function forgeReviewTone(c: PullRequestComment): Tone {
+  switch (c.reviewState) {
+    case 'approved':
+      return 'success'
+    case 'changes_requested':
+      return 'attention'
+    case 'dismissed':
+      return 'neutral'
+    default:
+      return 'review'
+  }
+}
+
+export function forgeReviewIcon(c: PullRequestComment): MrIconName {
+  switch (c.reviewState) {
+    case 'approved':
+      return 'check-circle'
+    case 'changes_requested':
+      return 'alert'
+    case 'dismissed':
+      return 'ban'
+    default:
+      return 'comment'
+  }
+}
+
+// Where a thread of the pull request is, in a few words: a line of a file,
+// a whole file, or the pull request as a whole.
+export function forgePlace(c: PullRequestComment): string {
+  if (c.kind !== 'line') return 'on the pull request'
+  if (!c.path) return 'on the change'
+  if (!c.line) return `on ${baseName(c.path)}`
+  return `on ${baseName(c.path)}:${c.line}${c.oldSide ? ' (old)' : ''}`
+}
+
+// The first line of a comment with words in it, without Markdown's marks.
+export function excerptOf(body: string): string {
+  return (
+    body
+      .split('\n')
+      .find((line) => line.trim())
+      ?.replace(/[#>*_`]/g, '')
+      .trim() ?? ''
+  )
 }

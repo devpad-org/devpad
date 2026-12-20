@@ -118,6 +118,6 @@ function openRegenerateConfirm() {
 <style scoped>
 .ssh-key {
   margin-bottom: var(--space-4);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
 }
 </style>

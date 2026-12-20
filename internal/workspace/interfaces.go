@@ -133,6 +133,10 @@ type SandboxService interface {
 	SeedSandboxRepo(ctx context.Context, userID, workspaceID int64, base string, bundle io.Reader) (*agent.RepoBranch, error)
 	BundleSandboxBranch(ctx context.Context, userID, workspaceID int64) (branch string, bundle io.ReadCloser, err error)
 	FetchSandboxBase(ctx context.Context, userID, workspaceID int64, branch string, bundle io.Reader) (*agent.RepoBranch, error)
+	// CatchUpSandbox brings the commits of a bundle of the sandbox's own
+	// branch into it, as devpad/<branch>, and fast-forwards its checkout
+	// of the branch to them where it can.
+	CatchUpSandbox(ctx context.Context, userID, workspaceID int64, bundle io.Reader) (*agent.RepoCatchUp, error)
 	StartSandbox(ctx context.Context, userID, workspaceID int64) (*Workspace, error)
 }
 
@@ -151,8 +155,9 @@ type ProjectWorkspaceService interface {
 	BundleProjectBranch(ctx context.Context, userID, workspaceID int64, branch string) (io.ReadCloser, error)
 	ProjectBranchStatus(ctx context.Context, userID, workspaceID int64, branch string) (*agent.RepoBranchStatus, error)
 	FetchProjectBranches(ctx context.Context, userID, workspaceID int64, branches []string, bundle io.Reader) ([]agent.RepoBranch, error)
-	// FetchProjectUpstreamBranches refreshes origin/<branch> in a project
-	// workspace for each branch, from one bundle of the upstream's copies.
+	// FetchProjectUpstreamBranches brings each branch's commits into a
+	// project workspace from one bundle of the upstream's copies, for git
+	// fetch through the origin remote, which moves origin/<branch> itself.
 	FetchProjectUpstreamBranches(ctx context.Context, userID, workspaceID int64, branches []string, bundle io.Reader) ([]agent.RepoBranch, error)
 	// RebuildProjectContainer replaces the workspace's container with one
 	// made from image, keeping /workspace.
@@ -163,20 +168,6 @@ type ProjectWorkspaceService interface {
 // workspace for devpad to answer. Only a project's own workspace is served.
 type GitBridgeService interface {
 	GitBridgeAgent(ctx context.Context, userID, workspaceID int64) (*Workspace, GitBridgeAgent, error)
-}
-
-// ConversionService turns a standalone workspace into a project's
-// workspace. The project service drives it: it reads the workspace's repos,
-// moves their branches into a new canonical repo, then attaches the
-// workspace to the project.
-type ConversionService interface {
-	DiscoverRepos(ctx context.Context, userID, workspaceID int64) (*agent.RepoDiscovery, error)
-	BeginConversion(ctx context.Context, userID, workspaceID int64) (release func(), err error)
-	InitRepoFromContents(ctx context.Context, userID, workspaceID int64, branch string, includeSensitive bool) (*agent.RepoContentsInit, error)
-	UndoInitRepoFromContents(ctx context.Context, userID, workspaceID int64, sha string) error
-	BundleAllBranches(ctx context.Context, userID, workspaceID int64, dir string) (io.ReadCloser, error)
-	AttachToProject(ctx context.Context, userID, workspaceID, projectID int64, strip []string) (*AttachResult, error)
-	RestartConverted(ctx context.Context, userID, workspaceID int64) error
 }
 
 // ServiceEnvSyncer sends a running workspace's agent the variables of the
@@ -232,7 +223,6 @@ type Service interface {
 	SandboxService
 	ProjectWorkspaceService
 	GitBridgeService
-	ConversionService
 	ServiceEnvSyncer
 	GitIdentitySyncer
 	ProjectServiceProvisioner

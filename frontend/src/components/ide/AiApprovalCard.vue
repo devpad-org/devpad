@@ -171,7 +171,6 @@ const resolved = computed(() => {
   .approval-btn {
     flex: 1;
     min-height: 44px;
-    font-size: 0.9rem;
   }
 }
 </style>

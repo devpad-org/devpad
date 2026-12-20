@@ -184,12 +184,12 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: baseline;
   gap: var(--space-2);
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   font-weight: 500;
 }
 
 .inbox-count {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   font-weight: 400;
   color: var(--attention);
 }

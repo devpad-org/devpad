@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { taskApi, type Task } from '@/api/tasks'
+import { forgesApi, reachProblem, type ProjectIssue } from '@/api/forges'
+import { taskApi, upstreamSyncRefusal, type Task, type UpstreamSyncRefusal } from '@/api/tasks'
 import type { MergeRequest } from '@/api/mergeRequests'
 import DocLink from '@/components/DocLink.vue'
 import MarkdownMessage from '@/components/ide/MarkdownMessage.vue'
@@ -12,6 +13,7 @@ import { branchActionError } from './branchErrors'
 import AgentModelPicker from './AgentModelPicker.vue'
 import BudgetReached, { type SpentBudget } from './BudgetReached.vue'
 import MrIcon, { type MrIconName } from './MrIcon.vue'
+import StartSyncRefusal from './StartSyncRefusal.vue'
 import StatusBadge from './StatusBadge.vue'
 import TaskComments from './TaskComments.vue'
 import TaskLinks from './TaskLinks.vue'
@@ -57,6 +59,9 @@ const busy = ref(false)
 const confirmingDelete = ref(false)
 const composerOpen = ref(true)
 const error = ref('')
+// Why the last start was refused, when the sync from the upstream it waits
+// for failed, for the user to retry or start without it.
+const syncRefusal = ref<UpstreamSyncRefusal | null>(null)
 const titleInput = ref<HTMLInputElement | null>(null)
 
 const projectStore = useActiveProjectStore()
@@ -73,6 +78,30 @@ watch(() => props.task?.id, (id) => {
     projectStore.refreshBranches().catch(() => {
       // Keep the last known branches; checking out reports a missing one.
     })
+  }
+}, { immediate: true })
+
+// The issue the task was made from as the forge has it now, read when the
+// task opens: whether it's still open.
+const issueNow = ref<ProjectIssue | null>(null)
+const issueLoading = ref(false)
+let issueSeq = 0
+
+watch([() => props.task?.id, () => props.task?.issue?.number], async ([id, number]) => {
+  const mine = ++issueSeq
+  issueNow.value = null
+  if (id === undefined || !number) {
+    issueLoading.value = false
+    return
+  }
+  issueLoading.value = true
+  try {
+    const res = await forgesApi.taskIssue(props.projectId, id)
+    if (mine === issueSeq) issueNow.value = res.forge
+  } catch {
+    // The link is there to follow either way.
+  } finally {
+    if (mine === issueSeq) issueLoading.value = false
   }
 }, { immediate: true })
 
@@ -239,6 +268,7 @@ watch(
     editing.value = false
     confirmingDelete.value = false
     error.value = ''
+    syncRefusal.value = null
     message.value = ''
     title.value = t?.title ?? ''
     body.value = t?.body ?? ''
@@ -261,10 +291,12 @@ watch(
 async function run(action: () => Promise<void>) {
   busy.value = true
   error.value = ''
+  syncRefusal.value = null
   try {
     await action()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Request failed'
+    syncRefusal.value = upstreamSyncRefusal(e)
+    if (!syncRefusal.value) error.value = e instanceof Error ? e.message : 'Request failed'
   } finally {
     busy.value = false
   }
@@ -319,7 +351,7 @@ function raiseBudget(raised: Record<string, number>) {
   })
 }
 
-function start() {
+function start(withoutSync = false) {
   if (!props.task || busy.value || !model.value || overBudget.value) return
   const id = props.task.id
   void run(async () => {
@@ -327,6 +359,7 @@ function start() {
       message: message.value.trim() || undefined,
       model: model.value || undefined,
       effort: effort.value || undefined,
+      withoutSync: withoutSync || undefined,
     })
     message.value = ''
     emit('changed', res.task)
@@ -561,12 +594,12 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                   :placeholder="task.pendingMessage
                     ? `${composer.label} (optional). Replaces the feedback above.`
                     : `${composer.label} (optional)`"
-                  @keydown.meta.enter.prevent="start"
-                  @keydown.ctrl.enter.prevent="start"
+                  @keydown.meta.enter.prevent="start()"
+                  @keydown.ctrl.enter.prevent="start()"
                 />
                 <div class="composer-footer">
                   <AgentModelPicker v-model:model="model" v-model:effort="effort" :agent-id="task.agentId || undefined" />
-                  <button class="btn btn-primary" :disabled="busy || !model || overBudget" @click="start">
+                  <button class="btn btn-primary" :disabled="busy || !model || overBudget" @click="start()">
                     <span v-if="busy" class="spinner spinner-sm spinner-on-accent" />
                     <MrIcon v-else :name="composer.icon" :size="13" />
                     {{ composer.action }}
@@ -579,6 +612,14 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
               <MrIcon name="alert" :size="14" />
               {{ error }}
             </p>
+            <StartSyncRefusal
+              v-if="syncRefusal"
+              :refusal="syncRefusal"
+              :base="task.baseBranch || projectStore.project?.defaultBranch || 'the default branch'"
+              :busy="busy"
+              @retry="start()"
+              @start-anyway="start(true)"
+            />
 
             <TaskComments v-show="!editing" :task="task" :project-id="projectId" />
           </div>
@@ -597,6 +638,25 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                 <template v-if="task.baseBranch">
                   <dt>From</dt>
                   <dd><span class="mono ellipsis" :title="task.baseBranch">{{ task.baseBranch }}</span></dd>
+                </template>
+                <template v-if="task.issue">
+                  <dt>Issue</dt>
+                  <dd class="issue-detail">
+                    <a
+                      class="issue-link mono"
+                      :href="task.issue.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      :title="`Issue #${task.issue.number} of ${task.issue.repo}: ${task.issue.title}`"
+                    >#{{ task.issue.number }}</a>
+                    <span v-if="issueNow?.issue" class="issue-state" :class="`issue-${issueNow.issue.state}`">
+                      <MrIcon :name="issueNow.issue.state === 'open' ? 'issue' : 'issue-closed'" :size="12" />
+                      {{ issueNow.issue.state === 'open' ? 'Open' : 'Closed' }}
+                    </span>
+                    <span v-else-if="issueLoading" class="muted">Reading…</span>
+                    <span v-else-if="issueNow" class="muted" :title="reachProblem(issueNow)">State unknown</span>
+                    <DocLink topic="issues" label="Issues" />
+                  </dd>
                 </template>
                 <template v-if="task.headSha">
                   <dt>Head</dt>
@@ -711,7 +771,8 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 .modal-title {
   margin: var(--space-1) 0 var(--space-2);
-  font-size: 1.1rem;
+  font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
 }
 
 .summary {
@@ -719,7 +780,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-3);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
 
@@ -744,7 +805,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   border: 0.5px solid var(--border-subtle);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -840,7 +901,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .step-number {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   font-family: var(--font-mono);
 }
@@ -868,7 +929,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 .step-label {
   max-width: 100%;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -902,7 +963,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .banner-text {
   flex: 1;
   min-width: 180px;
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
@@ -931,7 +992,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .description {
   max-height: 45vh;
   overflow-y: auto;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .empty-description {
@@ -939,12 +1000,12 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   flex-direction: column;
   align-items: flex-start;
   gap: var(--space-1);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .text-button {
   color: var(--accent);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .text-button:hover {
@@ -981,7 +1042,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 .feedback {
   padding: var(--space-1) 0 var(--space-1) var(--space-3);
   border-left: 2px solid var(--attention-border);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 /* Agent composer, set off from the task above by a hairline. */
@@ -1020,13 +1081,13 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   flex-direction: column;
   flex: 1;
   min-width: 0;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
 }
 
 .composer-head-text strong,
 .composer-toggle-text strong {
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
 }
 
@@ -1062,7 +1123,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: var(--space-2) var(--space-3);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .details dt {
@@ -1092,6 +1153,36 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.issue-detail {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.issue-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.issue-link:hover {
+  text-decoration: underline;
+}
+
+.issue-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--font-size-xs);
+}
+
+.issue-open {
+  color: var(--hue-green);
+}
+
+.issue-closed {
+  color: var(--hue-purple);
 }
 
 .links {
@@ -1157,12 +1248,12 @@ button.link-row:disabled {
 }
 
 .link-title {
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
 }
 
 .link-sub {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1192,7 +1283,7 @@ button.link-row:disabled {
   gap: var(--space-2);
   padding: 6px var(--space-2);
   border-radius: var(--radius-md);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   text-align: left;
   transition: all var(--transition-fast);
@@ -1228,7 +1319,7 @@ button.link-row:disabled {
 }
 
 .confirm-text {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
 }
 

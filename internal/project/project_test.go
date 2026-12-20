@@ -25,6 +25,7 @@ import (
 	"github.com/devpad-org/devpad/internal/auth"
 	"github.com/devpad-org/devpad/internal/container"
 	appdb "github.com/devpad-org/devpad/internal/database"
+	"github.com/devpad-org/devpad/internal/encrypt"
 	"github.com/devpad-org/devpad/internal/pipelineid"
 	"github.com/devpad-org/devpad/internal/workspace"
 	"github.com/mattn/go-sqlite3"
@@ -221,26 +222,34 @@ func (f *fakeContainers) DaemonArch(context.Context) (string, error) {
 
 // fakeRepoAgent stands in for the agent in a project's repo container.
 type fakeRepoAgent struct {
-	mu        sync.Mutex
-	version   string // reported agent version; empty means current
-	token     string
-	initErr   string
-	initReq   map[string]any
-	branches  []agent.RepoRef
-	ahead     map[string]int // head branch -> commits ahead of base
-	merges    []agent.RepoMergeRequest
-	mergeErr  map[string]any // error body returned with 409 when set
-	pushed    []string
-	bundled   []string // branches requested as bundles
-	imported  map[string][]byte
-	importErr string
+	mu       sync.Mutex
+	version  string // reported agent version; empty means current
+	token    string
+	initErr  string
+	initReq  map[string]any
+	branches []agent.RepoRef
+	ahead    map[string]int // head branch -> commits ahead of base
+	merges   []agent.RepoMergeRequest
+	mergeErr map[string]any // error body returned with 409 when set
+	pushed   []string
+	// branchPushes records each branch pushed for a pull request.
+	branchPushes []agent.RepoPushBranchRequest
+	// branchFetches records each pull request's branch read, and
+	// fetchedSHAs is the commit each branch is at where it is read.
+	branchFetches []agent.RepoFetchBranchRequest
+	fetchedSHAs   map[string]string
+	// fastForwards records each branch moved forward.
+	fastForwards []agent.RepoFastForwardRequest
+	bundled      []string // branches requested as bundles
+	imported     map[string][]byte
+	importErr    string
 	// importStatus is the status returned with importErr; 400 when unset.
 	importStatus int
 	// importedFF lists branches imported fast-forward only.
 	importedFF []string
-	// initialImports records each initial import's default branch and bundle.
-	initialImports []string
-	initialErr     string
+	// importedLeases lists imports with a lease, as branch@lease, with
+	// ->sha where the import named the commit to publish.
+	importedLeases []string
 	// commands records commands run in the repo container, such as writing
 	// SSH keys before a push.
 	commands []string
@@ -421,6 +430,32 @@ func (a *fakeRepoAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		json.NewEncoder(w).Encode(agent.RepoBranch{Branch: r.URL.Query().Get("branch"), SHA: "pushed"})
+	case "/api/repo/push-branch":
+		var req agent.RepoPushBranchRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		if req.URL == "" && !a.expectsOrigin(w, r) {
+			return
+		}
+		a.branchPushes = append(a.branchPushes, req)
+		if a.pushErr != "" {
+			w.WriteHeader(cmp.Or(a.pushStatus, http.StatusBadGateway))
+			json.NewEncoder(w).Encode(map[string]string{"error": a.pushErr})
+			return
+		}
+		json.NewEncoder(w).Encode(agent.RepoBranch{Branch: req.Branch, SHA: req.SHA})
+	case "/api/repo/fetch-branch":
+		var req agent.RepoFetchBranchRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		if req.URL == "" && !a.expectsOrigin(w, r) {
+			return
+		}
+		a.branchFetches = append(a.branchFetches, req)
+		json.NewEncoder(w).Encode(agent.RepoBranch{Branch: req.Branch, SHA: a.fetchedSHAs[req.Branch]})
+	case "/api/repo/fast-forward":
+		var req agent.RepoFastForwardRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		a.fastForwards = append(a.fastForwards, req)
+		json.NewEncoder(w).Encode(agent.RepoBranch{Branch: req.Branch, SHA: req.To})
 	case "/api/repo/compare":
 		q := r.URL.Query()
 		json.NewEncoder(w).Encode(agent.RepoComparison{Base: q.Get("base"), Head: q.Get("head"), Ahead: a.ahead[q.Get("head")]})
@@ -436,16 +471,6 @@ func (a *fakeRepoAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(agent.PipelinePinResult{Ref: pipelineid.Ref(pin.ID), SHA: strings.Repeat("e", 40)})
 	case "/api/repo/pipeline-bundle":
 		w.Write([]byte("bundle-of-pipeline-" + r.URL.Query().Get("id")))
-	case "/api/repo/import-initial":
-		if a.initialErr != "" {
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]string{"error": a.initialErr})
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		branch := r.URL.Query().Get("defaultBranch")
-		a.initialImports = append(a.initialImports, branch+" <- "+string(body))
-		json.NewEncoder(w).Encode(agent.RepoRefs{DefaultBranch: branch, Branches: []agent.RepoRef{{Name: branch, SHA: "abc"}}})
 	case "/api/repo/import":
 		if a.importErr != "" {
 			status := a.importStatus
@@ -461,6 +486,13 @@ func (a *fakeRepoAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.imported[branch] = body
 		if r.URL.Query().Get("ffOnly") == "true" {
 			a.importedFF = append(a.importedFF, branch)
+		}
+		if lease := r.URL.Query().Get("lease"); lease != "" {
+			entry := branch + "@" + lease
+			if sha := r.URL.Query().Get("sha"); sha != "" {
+				entry += "->" + sha
+			}
+			a.importedLeases = append(a.importedLeases, entry)
 		}
 		json.NewEncoder(w).Encode(agent.RepoBranch{Branch: branch, SHA: "abc123"})
 	default:
@@ -498,26 +530,11 @@ type fakeWorkspaces struct {
 	// fetch of the branch moves its devpad/ copy to fetchedSHA.
 	branchStatus map[string]agent.RepoBranchStatus
 	fetchedSHA   map[string]string
-
-	// Conversion of standalone workspaces.
-	converting  map[int64]bool
-	convertErr  map[string]error // by step: init, bundle, attach
-	discovery   *agent.RepoDiscovery
-	initCalls   []string
-	bundledAll  []string
-	undone      []string
-	onBundleAll func()
-	stripped    [][]string
-	restarted   []int64
-	restartErr  error
-	// steps records the conversion steps in order.
-	steps []string
 }
 
 func newFakeWorkspaces() *fakeWorkspaces {
 	return &fakeWorkspaces{
 		nextID: 100, byID: map[int64]*workspace.Workspace{}, seeds: map[int64]string{}, commands: map[int64]string{},
-		converting: map[int64]bool{}, convertErr: map[string]error{},
 	}
 }
 
@@ -655,6 +672,14 @@ func (f *fakeWorkspaces) BundleSandboxBranch(_ context.Context, _, id int64) (st
 	return f.byID[id].Branch, io.NopCloser(strings.NewReader(f.sandboxBundle)), nil
 }
 
+func (f *fakeWorkspaces) CatchUpSandbox(_ context.Context, _, id int64, bundle io.Reader) (*agent.RepoCatchUp, error) {
+	body, _ := io.ReadAll(bundle)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seeds[id] = "catch-up <- " + string(body)
+	return &agent.RepoCatchUp{}, nil
+}
+
 func (f *fakeWorkspaces) FetchSandboxBase(_ context.Context, _, id int64, branch string, bundle io.Reader) (*agent.RepoBranch, error) {
 	body, _ := io.ReadAll(bundle)
 	f.mu.Lock()
@@ -776,34 +801,8 @@ type testEnv struct {
 	containers *fakeContainers
 	repoAgent  *fakeRepoAgent
 	workspaces *fakeWorkspaces
-	keys       *fakeKeys
 	userID     int64
 	otherID    int64
-}
-
-// fakeKeys stands in for the settings service that rotates SSH keys.
-type fakeKeys struct {
-	mu      sync.Mutex
-	rotated []int64
-	err     error
-	// onRotate runs before rotating, to observe the conversion's state.
-	onRotate func()
-}
-
-func (k *fakeKeys) GenerateSSHKey(_ context.Context, userID int64) (string, error) {
-	k.mu.Lock()
-	hook := k.onRotate
-	k.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.err != nil {
-		return "", k.err
-	}
-	k.rotated = append(k.rotated, userID)
-	return "ssh-ed25519 NEWKEY devpad-owner", nil
 }
 
 func setupTest(t *testing.T) *testEnv {
@@ -825,9 +824,8 @@ func setupTest(t *testing.T) *testEnv {
 
 	containers := newFakeContainers(host)
 	workspaces := newFakeWorkspaces()
-	keys := &fakeKeys{}
 	workspaces.db = db.Conn()
-	svc := NewService(NewRepository(db.Conn()), containers, workspaces, auth.NewUserRepository(db.Conn()), nil, keys).(*service)
+	svc := NewService(NewRepository(db.Conn()), containers, workspaces, auth.NewUserRepository(db.Conn()), nil).(*service)
 	svc.agentPort = port
 	svc.setupPoll = time.Millisecond
 	// Setup runs are followed in the background; let them finish before
@@ -835,7 +833,7 @@ func setupTest(t *testing.T) *testEnv {
 	t.Cleanup(svc.background.Wait)
 
 	return &testEnv{
-		svc: svc, db: db, containers: containers, repoAgent: ra, workspaces: workspaces, keys: keys,
+		svc: svc, db: db, containers: containers, repoAgent: ra, workspaces: workspaces,
 		userID: insertUser(t, db, "owner"), otherID: insertUser(t, db, "other"),
 	}
 }
@@ -891,13 +889,6 @@ func (r *tokenCapturingRepo) PutSetup(ctx context.Context, st *Setup) error {
 func ensureWorkspaceRow(ctx context.Context, db *sql.DB, id, userID int64) error {
 	_, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO workspaces (id, user_id, name) VALUES (?, ?, 'test')`, id, userID)
 	return err
-}
-
-func (r *tokenCapturingRepo) CreateConverting(ctx context.Context, p *Project, c *Conversion) error {
-	r.agent.mu.Lock()
-	r.agent.token = p.RepoAgentToken
-	r.agent.mu.Unlock()
-	return r.Repository.CreateConverting(ctx, p, c)
 }
 
 func TestCreateProvisionsIsolatedRepoContainer(t *testing.T) {
@@ -1218,6 +1209,30 @@ func TestPublishSandboxImportsOnlyItsOwnBranch(t *testing.T) {
 	if result.Branch != "feature" || string(e.repoAgent.imported["feature"]) != "sandbox-bundle" || len(e.repoAgent.imported) != 1 {
 		t.Fatalf("unexpected import: %+v %v", result, e.repoAgent.imported)
 	}
+	if len(e.repoAgent.importedFF) != 0 {
+		t.Fatalf("a publish moved the branch only forward: %v", e.repoAgent.importedFF)
+	}
+
+	// Where commits came to the branch without the sandbox, it only moves
+	// forward.
+	if _, err := e.svc.PublishSandboxFastForward(context.Background(), e.userID, p.ID, ws.ID); err != nil {
+		t.Fatalf("publish fast-forward: %v", err)
+	}
+	if len(e.repoAgent.importedFF) != 1 || e.repoAgent.importedFF[0] != "feature" {
+		t.Fatalf("expected a fast-forward-only import, got %v", e.repoAgent.importedFF)
+	}
+
+	// Over a lease, the branch is replaced only from that commit.
+	lease := strings.Repeat("a", 40)
+	if _, err := e.svc.PublishSandboxOver(context.Background(), e.userID, p.ID, ws.ID, lease); err != nil {
+		t.Fatalf("publish over a lease: %v", err)
+	}
+	if len(e.repoAgent.importedLeases) != 1 || e.repoAgent.importedLeases[0] != "feature@"+lease || len(e.repoAgent.importedFF) != 1 {
+		t.Fatalf("expected an import over the lease, got %v (fast-forward %v)", e.repoAgent.importedLeases, e.repoAgent.importedFF)
+	}
+	if _, err := e.svc.PublishSandboxOver(context.Background(), e.userID, p.ID, ws.ID, "abc"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("an abbreviated lease: %v", err)
+	}
 }
 
 func TestPublishSandboxRejections(t *testing.T) {
@@ -1302,6 +1317,26 @@ func TestSyncSandboxBaseFetchesDefaultBranch(t *testing.T) {
 	}
 }
 
+func TestCatchUpSandboxBringsInItsOwnBranch(t *testing.T) {
+	e := setupTest(t)
+	p := e.createProject(t, CreateInput{Name: "proj"})
+	ctx := context.Background()
+	ws, err := e.svc.CreateSandbox(ctx, e.userID, p.ID, SandboxInput{Branch: "task/1", Kind: string(workspace.KindTask)})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := e.svc.CatchUpSandbox(ctx, e.userID, p.ID, ws.ID); err != nil || e.workspaces.seeds[ws.ID] != "catch-up <- bundle-of-task/1" {
+		t.Fatalf("catch-up: %v seed=%q", err, e.workspaces.seeds[ws.ID])
+	}
+	review, err := e.svc.CreateSandbox(ctx, e.userID, p.ID, SandboxInput{Branch: "review/2", Kind: string(workspace.KindReview)})
+	if err != nil {
+		t.Fatalf("create review: %v", err)
+	}
+	if _, err := e.svc.CatchUpSandbox(ctx, e.userID, p.ID, review.ID); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("a review sandbox: %v", err)
+	}
+}
+
 func TestMergeCommitsAsUserIntoDefaultBranch(t *testing.T) {
 	e := setupTest(t)
 	p := e.createProject(t, CreateInput{Name: "proj"})
@@ -1325,13 +1360,14 @@ func TestMergeCommitsAsUserIntoDefaultBranch(t *testing.T) {
 	if got := e.repoAgent.merges[1]; got.Name != "Owner Name" || got.Email != "owner@example.com" || got.UnchangedPaths != nil {
 		t.Fatalf("merge identity = %q <%s>, unchanged paths %v", got.Name, got.Email, got.UnchangedPaths)
 	}
-	// Keeping the pipeline files has the repo check each of them on the
-	// tree the merge lands.
-	if _, err := e.svc.Merge(ctx, e.userID, p.ID, MergeInput{Source: "task/1", KeepPipelineFiles: true}); err != nil {
-		t.Fatalf("merge keeping the pipeline files: %v", err)
+	// Keeping the steering paths has the repo check the pipeline files and
+	// the agents' instructions on the tree the merge lands.
+	if _, err := e.svc.Merge(ctx, e.userID, p.ID, MergeInput{Source: "task/1", KeepSteeringPaths: true}); err != nil {
+		t.Fatalf("merge keeping the steering paths: %v", err)
 	}
-	if got := e.repoAgent.merges[2].UnchangedPaths; !slices.Equal(got, PipelineFiles()) {
-		t.Fatalf("unchanged paths = %v, want %v", got, PipelineFiles())
+	wantPaths := []string{".devpad/pipeline.yml", ".devpad/pipeline.yaml", "AGENTS.md", ".devpad/skills", ".claude/skills"}
+	if got := e.repoAgent.merges[2].UnchangedPaths; !slices.Equal(got, wantPaths) {
+		t.Fatalf("unchanged paths = %v, want %v", got, wantPaths)
 	}
 	for _, source := range []string{"main", "", "-x"} {
 		if _, err := e.svc.Merge(ctx, e.userID, p.ID, MergeInput{Source: source}); !errors.Is(err, ErrInvalidInput) {
@@ -1967,124 +2003,6 @@ func TestWriteAgentErrorSaysWhereGitFailedPartWay(t *testing.T) {
 	}
 }
 
-func (f *fakeWorkspaces) standalone(userID, id int64) (*workspace.Workspace, error) {
-	ws, ok := f.byID[id]
-	switch {
-	case !ok:
-		return nil, workspace.ErrNotFound
-	case ws.UserID != userID:
-		return nil, workspace.ErrForbidden
-	case !ws.ReceivesUserCredentials():
-		return nil, workspace.ErrNotStandalone
-	case ws.Status != workspace.StatusRunning:
-		return nil, workspace.ErrNotRunning
-	}
-	return ws, nil
-}
-
-func (f *fakeWorkspaces) DiscoverRepos(_ context.Context, userID, id int64) (*agent.RepoDiscovery, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, err := f.standalone(userID, id); err != nil {
-		return nil, err
-	}
-	if f.discovery == nil {
-		return &agent.RepoDiscovery{Repos: []agent.DiscoveredRepo{{Path: ".", Branch: "main"}}}, nil
-	}
-	return f.discovery, nil
-}
-
-func (f *fakeWorkspaces) BeginConversion(_ context.Context, userID, id int64) (func(), error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, err := f.standalone(userID, id); err != nil {
-		return nil, err
-	}
-	if f.converting[id] {
-		return nil, workspace.ErrConverting
-	}
-	f.converting[id] = true
-	return func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		delete(f.converting, id)
-	}, nil
-}
-
-func (f *fakeWorkspaces) InitRepoFromContents(_ context.Context, userID, id int64, branch string, includeSensitive bool) (*agent.RepoContentsInit, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.convertErr["init"]; err != nil {
-		return nil, err
-	}
-	f.initCalls = append(f.initCalls, fmt.Sprintf("%s sensitive=%v", branch, includeSensitive))
-	return &agent.RepoContentsInit{Branch: branch, SHA: "init-sha", Files: 3}, nil
-}
-
-func (f *fakeWorkspaces) UndoInitRepoFromContents(_ context.Context, userID, id int64, sha string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.convertErr["undo"]; err != nil {
-		return err
-	}
-	if _, err := f.standalone(userID, id); err != nil {
-		return err
-	}
-	f.undone = append(f.undone, sha)
-	return nil
-}
-
-func (f *fakeWorkspaces) BundleAllBranches(_ context.Context, userID, id int64, dir string) (io.ReadCloser, error) {
-	f.mu.Lock()
-	hook := f.onBundleAll
-	err := f.convertErr["bundle"]
-	if err == nil {
-		f.bundledAll = append(f.bundledAll, dir)
-	}
-	f.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	if err != nil {
-		return nil, err
-	}
-	return io.NopCloser(strings.NewReader("all-of-" + dir)), nil
-}
-
-func (f *fakeWorkspaces) AttachToProject(_ context.Context, userID, id, projectID int64, strip []string) (*workspace.AttachResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.stripped = append(f.stripped, strip)
-	if err := f.convertErr["attach"]; err != nil {
-		return nil, err
-	}
-	ws, err := f.standalone(userID, id)
-	if err != nil {
-		return nil, err
-	}
-	ws.ProjectID, ws.RepoSeeded = projectID, true
-	f.steps = append(f.steps, "attach")
-	var stripped []agent.CredentialItem
-	for _, id := range strip {
-		stripped = append(stripped, agent.CredentialItem{ID: id})
-	}
-	return &workspace.AttachResult{
-		SSH:      &agent.SSHCleanup{Removed: []string{"~/.ssh/id_ed25519"}, Kept: []string{}, Absent: []string{}},
-		Stripped: stripped,
-	}, nil
-}
-
-func (f *fakeWorkspaces) RestartConverted(_ context.Context, _, id int64) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.steps = append(f.steps, "restart")
-	if f.restartErr != nil {
-		return f.restartErr
-	}
-	f.restarted = append(f.restarted, id)
-	return nil
-}
-
 func TestAutoReviewIsKeptAndEditable(t *testing.T) {
 	e := setupTest(t)
 	ctx := context.Background()
@@ -2097,5 +2015,55 @@ func TestAutoReviewIsKeptAndEditable(t *testing.T) {
 	}
 	if got, err := e.svc.Get(ctx, e.userID, p.ID); err != nil || got.AutoReview {
 		t.Fatalf("expected automatic review turned off: %+v %v", got, err)
+	}
+}
+
+func (e *testEnv) project(t *testing.T, projectID int64) *Project {
+	t.Helper()
+	p, err := e.svc.repo.GetByID(context.Background(), projectID)
+	if err != nil || p == nil {
+		t.Fatalf("project %d: %+v %v", projectID, p, err)
+	}
+	return p
+}
+
+func TestPushWritesTheCurrentKey(t *testing.T) {
+	e := setupTest(t)
+	key, err := encrypt.GenerateKey()
+	if err != nil {
+		t.Fatalf("key: %v", err)
+	}
+	cipher, err := encrypt.NewCipher(key)
+	if err != nil {
+		t.Fatalf("cipher: %v", err)
+	}
+	e.svc.cipher = cipher
+	setKey := func(private string) {
+		t.Helper()
+		encrypted, err := cipher.Encrypt(private)
+		if err != nil {
+			t.Fatalf("encrypt: %v", err)
+		}
+		if _, err := e.db.Conn().Exec(`UPDATE users SET ssh_private_key = ?, ssh_public_key = 'ssh-ed25519 PUB' WHERE id = ?`, encrypted, e.userID); err != nil {
+			t.Fatalf("setting key: %v", err)
+		}
+	}
+	p := e.createProject(t, CreateInput{Name: "cloned", UpstreamURL: "git@github.com:o/r.git"})
+
+	// A push after the key was rotated uses the new key.
+	for _, private := range []string{"FIRST-PRIVATE-KEY\n", "ROTATED-PRIVATE-KEY\n"} {
+		setKey(private)
+		e.repoAgent.mu.Lock()
+		e.repoAgent.commands = nil
+		e.repoAgent.mu.Unlock()
+		if _, err := e.svc.Push(context.Background(), e.userID, p.ID, ""); err != nil {
+			t.Fatalf("push: %v", err)
+		}
+		e.repoAgent.mu.Lock()
+		commands := strings.Join(e.repoAgent.commands, "\n")
+		e.repoAgent.mu.Unlock()
+		if !strings.Contains(commands, "~/.ssh/id_ed25519") || !strings.Contains(commands, private) {
+			t.Fatalf("push did not write %q: %s", private, commands)
+		}
 	}
 }

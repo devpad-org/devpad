@@ -106,7 +106,7 @@ async function decide(approved: boolean) {
 }
 
 .item-kind {
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   color: var(--attention);
 }
@@ -123,7 +123,7 @@ async function decide(approved: boolean) {
 }
 
 .item-prompt {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -133,7 +133,7 @@ async function decide(approved: boolean) {
 
 .approval-summary {
   margin: 0;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -144,7 +144,7 @@ async function decide(approved: boolean) {
   border: 0.5px solid var(--border-default);
   border-radius: var(--radius-md);
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 240px;
@@ -163,7 +163,7 @@ async function decide(approved: boolean) {
   .item-actions .btn {
     flex: 1;
     min-height: 44px;
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
   }
 }
 </style>

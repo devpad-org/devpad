@@ -180,7 +180,7 @@ function remove(provider: AIProvider) {
 
 .key-name {
   font-weight: 600;
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   color: var(--text-primary);
 }
 
@@ -188,7 +188,7 @@ function remove(provider: AIProvider) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 
@@ -208,7 +208,7 @@ function remove(provider: AIProvider) {
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   transition: border-color var(--transition-fast);
 }
 

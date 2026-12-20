@@ -101,7 +101,7 @@ func TestPinPipelineCommitPinsItAsItIs(t *testing.T) {
 			t.Fatalf("delete status %d: %s", rec.Code, rec.Body)
 		}
 	}
-	if out, err := gitOutputIn(context.Background(), canonical, "rev-parse", "--verify", "--quiet", "refs/devpad/pipelines/12"); err == nil {
+	if out, err := gitCommandIn(context.Background(), canonical, "rev-parse", "--verify", "--quiet", "refs/devpad/pipelines/12").CombinedOutput(); err == nil {
 		t.Fatalf("expected the ref gone, got %s", out)
 	}
 	if rec := repoRequest(t, canonical, handleRepoPipelineBundle, http.MethodGet, "/api/repo/pipeline-bundle?id=12", nil); rec.Code != http.StatusNotFound {
@@ -229,7 +229,7 @@ func TestPinPipelineMergeReportsWhatDoesNotMerge(t *testing.T) {
 	if code != http.StatusOK || got.Conflict == nil || !slices.Equal(got.Conflict.Paths, []string{"shared.txt"}) || got.Ref != "" || got.SHA != "" {
 		t.Fatalf("expected a conflict in shared.txt, got %d %s", code, body)
 	}
-	if out, err := gitOutputIn(context.Background(), canonical, "rev-parse", "--verify", "--quiet", "refs/devpad/pipelines/3"); err == nil {
+	if out, err := gitCommandIn(context.Background(), canonical, "rev-parse", "--verify", "--quiet", "refs/devpad/pipelines/3").CombinedOutput(); err == nil {
 		t.Fatalf("expected nothing pinned, got %s", out)
 	}
 	if rec := repoRequest(t, canonical, handleRepoPipelineBundle, http.MethodGet, "/api/repo/pipeline-bundle?id=3", nil); rec.Code != http.StatusNotFound {

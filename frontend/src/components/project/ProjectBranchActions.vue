@@ -1,27 +1,30 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { projectApi, type WorkspaceBranchStatus } from '@/api/projects'
+import { computed, inject, nextTick, onUnmounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import { projectApi } from '@/api/projects'
 import { mergeRequestApi } from '@/api/mergeRequests'
 import type { GitActionOptions } from '@/api/git'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import DocLink from '@/components/DocLink.vue'
 import SelectMenu from '@/components/SelectMenu.vue'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { DEVPAD_REMOTE, followProjectBranch, useProjectBranchStore } from '@/stores/projectBranch'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import { GIT_REASON_TEXT, mergeStoppedText } from '@/utils/gitCopy'
 import { gitRefusedNotice, type GitWords } from '@/utils/gitResult'
 import { branchActionError } from './branchErrors'
 import { confirmDiscardKey } from '@/components/ide/ideShell'
 
-const REFRESH_INTERVAL_MS = 10000
-const DEVPAD_REMOTE = 'devpad'
 const UNCOMPARED = "Couldn't compare with the project, so devpad can't tell whether the branch is published."
 
 // How the project workspace's branch stands against the project's copy, and
-// the one thing to do about it: publish, pull, or start a branch. Below it,
+// the one thing to do about it: publish, pull, or start a branch. A branch
+// that has diverged from the project's copy, as after a rebase, can replace
+// it instead, once you agree to drop what the project's copy has. Below it,
 // the branch's merge request and ways to bring in the latest of the branch
-// it merges into: merging it in, or rebasing onto it. It compares again whenever the workspace git store says
-// HEAD may have moved, and its notices are the store's.
+// it merges into: merging it in, or rebasing onto it. The comparison is the
+// project branch store's, which the Git graph and the status bar count from
+// too, and its notices are the workspace git store's.
 const props = defineProps<{
   workspaceId: number
   // The checked-out branch; '' or 'HEAD' when detached.
@@ -38,9 +41,16 @@ const store = useActiveProjectStore()
 const git = useWorkspaceGitStore()
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 
-const status = ref<WorkspaceBranchStatus | null>(null)
-const statusError = ref('')
-const busy = ref<'' | 'publish' | 'pull' | 'update' | 'rebase' | 'mr'>('')
+const compared = useProjectBranchStore()
+const { status, error: statusError } = storeToRefs(compared)
+const load = compared.load
+const busy = ref<'' | 'publish' | 'pull' | 'update' | 'rebase' | 'mr' | 'replace'>('')
+// Replacing the project's copy waits for the user to confirm it, with what
+// it drops and what else follows the branch. What confirming it replaces:
+// where it was asked, the commit to publish, and the project's commit it
+// replaces, both as the comparison the user saw had them.
+const replaceWarning = ref('')
+let pendingReplace: { start: Start; sha: string; lease: string } | null = null
 // Rebasing a published branch waits for the user to confirm it, with what
 // the project says about the branch's other uses.
 const rebaseWarning = ref('')
@@ -51,10 +61,6 @@ const showMrForm = ref(false)
 const mrTitle = ref('')
 const mrTarget = ref('')
 const mrInput = ref<HTMLInputElement | null>(null)
-
-let timer: ReturnType<typeof setInterval> | null = null
-// Drops a comparison that finishes after the branch has changed.
-let loadSeq = 0
 
 const defaultBranch = computed(() => store.project?.defaultBranch ?? 'main')
 const detached = computed(() => props.branch === '' || props.branch === 'HEAD')
@@ -126,7 +132,7 @@ const view = computed<{ tone: Tone; title: string; detail: string; primary: Prim
     return { tone: 'pending', title: 'Only in this workspace', detail: 'Publish it so the project and its agents can see it.', primary: 'publish' }
   }
   if (s.ahead > 0 && s.behind > 0) {
-    return { tone: 'attention', title: 'Diverged from the project', detail: `${plural(s.ahead, 'commit')} to publish and ${s.behind} to pull. Pull first, unless you rebased it: pulling brings back the commits the rebase replaced.`, primary: 'pull' }
+    return { tone: 'attention', title: 'Diverged from the project', detail: `${plural(s.ahead, 'commit')} to publish and ${s.behind} to pull. Pull first, unless you rebased it: then replace the project's copy, since pulling brings back the commits the rebase replaced.`, primary: 'pull' }
   }
   if (s.ahead > 0) {
     return { tone: 'pending', title: `${plural(s.ahead, 'commit')} to publish`, detail: "The project's copy doesn't have them yet.", primary: 'publish' }
@@ -143,33 +149,13 @@ const canStartMr = computed(() => !detached.value && mrTargets.value.length > 0 
 const publishForMr = computed(() => !onProtected.value && (!status.value?.published || ahead.value > 0))
 const mrBlocked = computed(() => (publishForMr.value ? publishBlocked.value : ''))
 const showUpdate = computed(() => !detached.value && !onProtected.value && !status.value?.sandboxOwned)
-
-// Compares the branch with the project. The card keeps only the latest
-// comparison, but each resolves to its own answer, or null when it has none.
-async function load(): Promise<WorkspaceBranchStatus | null> {
-  if (detached.value) {
-    status.value = null
-    statusError.value = ''
-    return null
-  }
-  if (store.projectId === null) return null
-  const seq = ++loadSeq
-  const branch = props.branch
-  try {
-    const res = await projectApi.workspaceBranchStatus(store.projectId, branch)
-    if (seq === loadSeq) {
-      status.value = res
-      statusError.value = ''
-    }
-    return res
-  } catch (e) {
-    if (seq === loadSeq) {
-      status.value = null
-      statusError.value = branchActionError(e, 'Failed to compare with the project')
-    }
-    return null
-  }
-}
+// A branch that has diverged from the project's copy, as after a rebase,
+// can replace it, which a branch an agent owns or a protected one never
+// does.
+const canReplace = computed(() => {
+  const s = status.value
+  return !detached.value && !onProtected.value && !!s && s.published && !s.sandboxOwned && s.ahead > 0 && s.behind > 0 && !!s.canonicalSha
+})
 
 function begin(action: typeof busy.value) {
   busy.value = action
@@ -309,11 +295,11 @@ async function rebaseFromProject(start: Start, base: string, opts: Pick<GitActio
   }
 }
 
-// Rebases onto the base. Devpad publishes only fast-forwards, so once a
-// rebase has rewritten commits the project has, the branch can't be published
-// over the project's copy: that has to be deleted first, which an open merge
-// request from the branch and the tasks that use it prevent. So on a
-// published branch updateFromBase asks first where the rebase would.
+// Rebases onto the base. Publishing only fast-forwards, so once a rebase has
+// rewritten commits the project has, the branch publishes only by replacing
+// the project's copy, which drops those commits from the project and moves
+// its merge request. So on a published branch updateFromBase asks first
+// where the rebase would, saying what replacing it then does.
 async function rebaseOntoBase() {
   const start = startHere()
   busy.value = 'rebase'
@@ -347,16 +333,78 @@ async function askToRewrite(start: Start, base: string, head: string | undefined
 }
 
 function rebasePublishedText(branch: string, unsure: boolean): string {
-  const steps = store.branchHolders(branch).map((h) => {
-    switch (h.kind) {
-      case 'mergeRequest': return `close merge request !${h.id} (a closed one can't be reopened)`
-      case 'task': return `cancel or delete task #${h.id}`
-      case 'sandbox': return 'wait for its sandbox to go'
-    }
-  })
-  const first = steps.length > 0 ? ` Devpad won't delete that copy until you ${joined(steps)}.` : ''
+  const holders = store.branchHolders(branch)
+  const owned = holders.some((h) => h.kind === 'sandbox')
+    ? ` An agent's sandbox owns ${branch}, so you can't publish it while the sandbox is there.`
+    : ''
   const unknown = unsure ? " Devpad couldn't check what else uses the branch." : ''
-  return `Rebasing rewrites the commits the project already has of ${branch}, and devpad publishes a branch only when it adds to the project's copy. Once rebased, ${branch} can be published again only after you delete the project's copy in the Branches dialog.${first}${unknown} Pulling instead brings back the commits the rebase replaced.`
+  return `Rebasing rewrites the commits the project already has of ${branch}. Once rebased, publishing it replaces the project's copy, which devpad asks you about first.${followers(branch, holders)}${owned}${unknown} Pulling instead brings back the commits the rebase replaced.`
+}
+
+// What follows the branch from the project, which replacing its copy
+// moves or leaves behind.
+function followers(branch: string, holders = store.branchHolders(branch)): string {
+  const said: string[] = []
+  for (const h of holders) {
+    if (h.kind === 'mergeRequest') {
+      const mr = store.openMergeRequestFor(branch)
+      said.push(` Merge request !${h.id} then shows the rebased branch.`)
+      if (mr?.pullRequest) said.push(` Its pull request #${mr.pullRequest.number} keeps the old commits until you update it.`)
+    }
+  }
+  const tasks = holders.filter((h) => h.kind === 'task').map((h) => `#${h.id}`)
+  if (tasks.length) said.push(` ${tasks.length === 1 ? 'Task' : 'Tasks'} ${joined(tasks)} ${tasks.length === 1 ? 'uses' : 'use'} it.`)
+  return said.join('')
+}
+
+// Asks before replacing the project's copy of the branch with this one,
+// as after a rebase, naming what it drops, for the commits the comparison
+// showed: the server replaces nothing once either has moved.
+async function askToReplace() {
+  const start = startHere()
+  const s = status.value
+  if (!s || !s.canonicalSha) return
+  busy.value = 'replace'
+  try {
+    await store.refresh()
+  } finally {
+    busy.value = ''
+  }
+  if (git.workspaceId !== start.workspaceId || git.status?.branch !== start.branch) return
+  pendingReplace = { start, sha: s.sha, lease: s.canonicalSha }
+  const unknown = store.loadError !== '' ? " Devpad couldn't check what else uses the branch." : ''
+  // The commit replaced is the project's own; the count is the
+  // workspace's, as the card's.
+  replaceWarning.value =
+    `The project's copy of ${start.branch}, at ${s.canonicalSha.slice(0, 7)}, has ${plural(s.behind, 'commit')} your ${start.branch} lacks, such as those a rebase replaced. ` +
+    `Replacing it with yours, at ${s.sha.slice(0, 7)}, drops them from the project.${followers(start.branch)}${unknown}`
+}
+
+// Replaces the project's copy as the user agreed: with the commit they saw,
+// over the one they saw the project's copy at.
+async function confirmReplace() {
+  const confirmed = pendingReplace
+  cancelReplace()
+  if (!confirmed || store.projectId === null) return
+  const { start, sha, lease } = confirmed
+  if (git.workspaceId !== start.workspaceId || git.status?.branch !== start.branch) return
+  begin('replace')
+  try {
+    if (publishBlocked.value) throw new Error(publishBlocked.value)
+    const res = await projectApi.publishBranch(store.projectId, start.branch, { sha, lease })
+    git.notify({ tone: 'success', text: `Replaced the project's ${res.branch} with yours (${res.sha.slice(0, 7)})` })
+    void store.refresh()
+  } catch (e) {
+    git.notify({ tone: 'error', text: branchActionError(e, "Failed to replace the project's copy") })
+  } finally {
+    busy.value = ''
+    void load()
+  }
+}
+
+function cancelReplace() {
+  pendingReplace = null
+  replaceWarning.value = ''
 }
 
 // "a", "a and b", "a, b and c".
@@ -451,37 +499,24 @@ const primaryLabel = computed(() => {
   }
 })
 
-function startTimer() {
-  stopTimer()
-  timer = setInterval(() => {
-    if (props.active && document.visibilityState === 'visible' && !busy.value) void load()
-  }, REFRESH_INTERVAL_MS)
-}
-
-function stopTimer() {
-  if (timer !== null) {
-    clearInterval(timer)
-    timer = null
-  }
-}
-
 watch(() => props.branch, () => {
   rebaseWarning.value = ''
-  status.value = null
-  statusError.value = ''
+  cancelReplace()
   showMrForm.value = false
-  void load()
 })
-watch(() => props.active, (active) => {
-  if (active) void load()
-})
-watch(() => git.headRevision, () => void load())
 
-onMounted(() => {
-  void load()
-  startTimer()
+followProjectBranch(() => props.active)
+// The timer's comparisons wait while an action of the card's runs.
+let resume: (() => void) | null = null
+watch(busy, (action) => {
+  if (action && !resume) {
+    resume = compared.pause()
+  } else if (!action && resume) {
+    resume()
+    resume = null
+  }
 })
-onUnmounted(stopTimer)
+onUnmounted(() => resume?.())
 </script>
 
 <template>
@@ -579,6 +614,22 @@ onUnmounted(stopTimer)
           Merge request
         </button>
       </div>
+      <div v-if="canReplace" class="project-update">
+        <span class="project-update-label">
+          Rebased it?
+          <DocLink topic="rebasingPublished" label="Rebasing a published branch" />
+        </span>
+        <button
+          type="button"
+          class="project-update-btn"
+          :disabled="!!busy || !!publishBlocked"
+          :title="publishBlocked || `Replace the project's ${branch} with yours, dropping the commits only it has`"
+          @click="askToReplace"
+        >
+          <span v-if="busy === 'replace'" class="spinner" />
+          Replace project's copy
+        </button>
+      </div>
       <div v-if="showUpdate" class="project-update">
         <span class="project-update-label">
           Update from <code>{{ baseBranch }}</code>
@@ -607,6 +658,15 @@ onUnmounted(stopTimer)
       </div>
     </template>
 
+    <ConfirmModal
+      :show="replaceWarning !== ''"
+      title="Replace the project's copy"
+      :message="replaceWarning"
+      confirm-label="Replace"
+      variant="danger"
+      @confirm="confirmReplace"
+      @cancel="cancelReplace"
+    />
     <ConfirmModal
       :show="rebaseWarning !== ''"
       title="Rebase a published branch"
@@ -671,13 +731,13 @@ onUnmounted(stopTimer)
 }
 
 .project-state-title {
-  font-size: 0.76rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .project-state-detail {
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   line-height: 1.35;
   color: var(--text-tertiary);
   overflow-wrap: anywhere;
@@ -693,7 +753,7 @@ onUnmounted(stopTimer)
   border-radius: var(--radius-md);
   background: var(--accent);
   color: var(--text-on-accent);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   white-space: nowrap;
   transition: background var(--transition-fast), opacity var(--transition-fast);
@@ -734,7 +794,7 @@ onUnmounted(stopTimer)
   height: 28px;
   padding: 0 var(--space-2);
   color: var(--text-secondary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   white-space: nowrap;
   overflow: hidden;
   transition: color var(--transition-fast), background var(--transition-fast);
@@ -795,13 +855,13 @@ onUnmounted(stopTimer)
   min-width: 0;
   overflow: hidden;
   color: var(--text-tertiary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .project-update-label code {
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-secondary);
 }
 
@@ -814,7 +874,7 @@ onUnmounted(stopTimer)
   padding: 0 var(--space-2);
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   transition: color var(--transition-fast), background var(--transition-fast);
 }
 
@@ -837,12 +897,12 @@ onUnmounted(stopTimer)
 }
 
 .mr-label {
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
 }
 
 .mr-label code {
-  font-size: 0.68rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-secondary);
 }
 
@@ -859,7 +919,7 @@ onUnmounted(stopTimer)
   border-radius: var(--radius-md);
   background: var(--bg-base);
   color: var(--text-primary);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   outline: none;
   transition: border-color var(--transition-fast);
 }
@@ -879,7 +939,7 @@ onUnmounted(stopTimer)
   padding: 0 10px;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   transition: color var(--transition-fast), background var(--transition-fast);
 }
 
@@ -916,11 +976,11 @@ onUnmounted(stopTimer)
 /* Matches MOBILE_MEDIA_QUERY in useMediaQuery.ts: touch-sized controls. */
 @media (max-width: 768px), (pointer: coarse) and (max-height: 500px) {
   .project-state-title {
-    font-size: 0.85rem;
+    font-size: var(--font-size-sm);
   }
 
   .project-state-detail {
-    font-size: 0.75rem;
+    font-size: var(--font-size-xs);
   }
 
   .project-primary,
@@ -931,7 +991,7 @@ onUnmounted(stopTimer)
 
   .project-link {
     height: 44px;
-    font-size: 0.78rem;
+    font-size: var(--font-size-xs);
   }
 
   .project-update {
@@ -939,12 +999,12 @@ onUnmounted(stopTimer)
   }
 
   .project-update-label {
-    font-size: 0.78rem;
+    font-size: var(--font-size-xs);
   }
 
   .project-update-btn {
     height: 36px;
-    font-size: 0.78rem;
+    font-size: var(--font-size-xs);
   }
 }
 </style>

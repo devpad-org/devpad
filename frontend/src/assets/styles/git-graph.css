@@ -1,14 +1,14 @@
 .git-graph-panel {
   --ide-header-icon: var(--hue-purple);
-  --graph-primary: var(--hue-blue);
-  --graph-secondary: var(--hue-purple);
-  --graph-tertiary: var(--success);
-  --graph-lane-0: var(--graph-primary);
-  --graph-lane-1: var(--graph-secondary);
-  --graph-lane-2: var(--graph-tertiary);
-  --graph-lane-3: var(--warning);
-  --graph-lane-4: var(--error);
-  --graph-lane-5: color-mix(in srgb, var(--graph-primary) 62%, var(--graph-secondary));
+  /* The graph's colours by number (utils/gitGraph.ts): 0 is the default
+     branch's, and the other branches share the rest. None is red, which
+     beside a commit's pipeline statuses would read as a failure. */
+  --graph-color-0: var(--hue-blue);
+  --graph-color-1: var(--hue-purple);
+  --graph-color-2: var(--hue-orange);
+  --graph-color-3: var(--hue-aqua);
+  --graph-color-4: var(--hue-green);
+  --graph-color-5: var(--hue-yellow);
   height: 100%;
   overflow: hidden;
   display: flex;
@@ -37,6 +37,13 @@
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--ide-header-title-size);
+}
+
+/* A commit's time and author are words, set in the UI's font; its hash (a
+   code element) and its branches are code. */
+.commit-topline,
+.commit-meta {
+  font-family: var(--font-sans);
 }
 
 .graph-title {
@@ -94,7 +101,7 @@
   padding: 0 var(--space-2);
   border-radius: var(--radius-md);
   color: var(--text-secondary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-family: var(--font-sans);
   white-space: nowrap;
   transition: color var(--transition-fast), background var(--transition-fast);
@@ -117,7 +124,7 @@
   border-radius: 8px;
   background: var(--hue-blue);
   color: var(--text-on-accent);
-  font-size: 0.65rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   line-height: 16px;
   text-align: center;
@@ -144,7 +151,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--hue-blue) 10%, var(--bg-raised));
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
 }
 
@@ -200,7 +207,7 @@
   white-space: nowrap;
   color: var(--error);
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
 }
 
 .diff-shell {
@@ -258,7 +265,7 @@
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   text-align: left;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   transition: color var(--transition-fast), background var(--transition-fast);
 }

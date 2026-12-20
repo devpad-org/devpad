@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"regexp"
 	"sync"
@@ -20,7 +21,9 @@ import (
 // and publish any local branch except protected branches and branches owned
 // by sandboxes. Publishing only fast-forwards, so it can add commits to an
 // agent's or merge request's branch but never rewrite them; protected
-// branches still move only through a merge.
+// branches still move only through a merge. Only the user, from the IDE,
+// replaces a branch the project has with one they rewrote, as by a rebase,
+// naming both commits (ReplaceWorkspaceBranch).
 
 // Workspace returns the project's workspace, or ErrNoWorkspace before it has
 // been opened.
@@ -246,10 +249,10 @@ func (s *service) SyncWorkspaceBase(ctx context.Context, userID, projectID int64
 // maxFetchBranches bounds one fetch through the devpad remote.
 const maxFetchBranches = 256
 
-// FetchWorkspaceBranches brings canonical branches into the project
-// workspace as devpad/<branch>, for git fetch through the devpad remote. The
-// names come from the workspace, so each is checked and must exist in the
-// canonical repo; only those branches travel.
+// FetchWorkspaceBranches brings canonical branches' commits into the project
+// workspace, for git fetch through the devpad remote, which then moves
+// devpad/<branch> itself. The names come from the workspace, so each is
+// checked and must exist in the canonical repo; only those branches travel.
 func (s *service) FetchWorkspaceBranches(ctx context.Context, userID, projectID int64, branches []string) error {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {
@@ -313,6 +316,18 @@ func uniqueBranches(branches []string) ([]string, error) {
 	return unique, nil
 }
 
+// ReplaceBranchInput is a branch of the project workspace that replaces the
+// project's copy, as after the user rebased it.
+type ReplaceBranchInput struct {
+	Branch string
+	// SHA is the commit of the workspace's branch the user saw, which must
+	// still be the one it is at.
+	SHA string
+	// Lease is the commit of the project's copy the user agreed to replace,
+	// which it must still be at.
+	Lease string
+}
+
 // PublishWorkspaceBranch copies a local branch of the project workspace into
 // the canonical repo under the same name. The name comes from the request and
 // is checked here, never taken from the workspace. Protected branches and
@@ -320,6 +335,29 @@ func uniqueBranches(branches []string) ([]string, error) {
 // fast-forwards an existing branch. An open merge request for the branch
 // then follows the new commit.
 func (s *service) PublishWorkspaceBranch(ctx context.Context, userID, projectID int64, branch string) (*agent.RepoBranch, error) {
+	return s.publishWorkspaceBranch(ctx, userID, projectID, branch, func(c *agent.Client, bundle io.Reader) (*agent.RepoBranch, error) {
+		return c.RepoImportFastForward(ctx, branch, bundle)
+	})
+}
+
+// ReplaceWorkspaceBranch is PublishWorkspaceBranch for a branch that may no
+// longer have the project's commits, as after a rebase, at the user's
+// request: the import replaces the project's copy, provided it is still at
+// the commit the user agreed to replace and the workspace's branch at the
+// one they saw. Only the IDE asks it, never the devpad remote, which the
+// workspace's assistant can push through too.
+func (s *service) ReplaceWorkspaceBranch(ctx context.Context, userID, projectID int64, in ReplaceBranchInput) (*agent.RepoBranch, error) {
+	if !IsCommitHash(in.SHA) || !IsCommitHash(in.Lease) {
+		return nil, invalid("name the commit to publish and the one it replaces by their full hashes")
+	}
+	return s.publishWorkspaceBranch(ctx, userID, projectID, in.Branch, func(c *agent.Client, bundle io.Reader) (*agent.RepoBranch, error) {
+		return c.RepoImportLease(ctx, in.Branch, in.Lease, in.SHA, bundle)
+	})
+}
+
+// publishWorkspaceBranch copies a branch of the project workspace into the
+// canonical repo with publish, then tells the branch listeners.
+func (s *service) publishWorkspaceBranch(ctx context.Context, userID, projectID int64, branch string, publish func(c *agent.Client, bundle io.Reader) (*agent.RepoBranch, error)) (*agent.RepoBranch, error) {
 	p, err := s.getReady(ctx, userID, projectID)
 	if err != nil {
 		return nil, err
@@ -348,7 +386,7 @@ func (s *service) PublishWorkspaceBranch(ctx context.Context, userID, projectID 
 		return nil, err
 	}
 	defer bundle.Close()
-	published, err := c.RepoImportFastForward(ctx, branch, bundle)
+	published, err := publish(c, bundle)
 	if err != nil {
 		return nil, err
 	}

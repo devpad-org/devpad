@@ -2,7 +2,7 @@
 import { computed, inject, ref, shallowRef, watch } from 'vue'
 import type { GitAction, GitActionOptions, GitStatus } from '@/api/git'
 import { projectApi, type WorkspaceBranchStatus } from '@/api/projects'
-import { taskApi, type Task } from '@/api/tasks'
+import { taskApi, upstreamSyncRefusal, type Task, type UpstreamSyncRefusal } from '@/api/tasks'
 import { useActiveProjectStore } from '@/stores/activeProject'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import { GIT_REASON_TEXT } from '@/utils/gitCopy'
@@ -10,6 +10,7 @@ import type { GitWords } from '@/utils/gitResult'
 import { ideShellKey } from '@/components/ide/ideShell'
 import AgentModelPicker from './AgentModelPicker.vue'
 import { branchActionError } from './branchErrors'
+import StartSyncRefusal from './StartSyncRefusal.vue'
 
 // Hands the assistant conversation off to a background task. The agent's
 // sandbox starts from a project branch, so work that only exists in the
@@ -51,6 +52,11 @@ const saving = ref(false)
 const step = ref('')
 // Why handing off failed, which stays while the workspace is read again.
 const error = ref('')
+// Why the agent's start was refused, when the sync from the upstream it
+// waits for failed, for the user to retry or start without it, and the
+// branch the task was to start from.
+const syncRefusal = ref<UpstreamSyncRefusal | null>(null)
+const refusedBase = ref('')
 // Why the workspace couldn't be read.
 const readError = ref('')
 // Drops a read of the workspace that ends after a later one has begun.
@@ -286,8 +292,9 @@ async function gitStep(action: GitAction, opts: GitActionOptions, words: GitWord
   if (notice?.tone === 'error') git.notify(notice)
 }
 
-async function handoff() {
+async function handoff(withoutSync = false) {
   if (busy.value || !ready.value) return
+  syncRefusal.value = null
   if (!title.value.trim()) {
     error.value = 'Title is required'
     return
@@ -352,11 +359,14 @@ async function handoff() {
       baseBranch: branch,
       model: model.value,
       effort: effort.value || undefined,
+      withoutSync: withoutSync || undefined,
     })
     store.upsertTask(res.task)
     emit('created', res.task)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to hand off'
+    syncRefusal.value = upstreamSyncRefusal(e)
+    refusedBase.value = handoffBranch.value
+    if (!syncRefusal.value) error.value = e instanceof Error ? e.message : 'Failed to hand off'
     // Whatever finished stays done; going again picks up from there.
     void load()
   } finally {
@@ -375,7 +385,7 @@ async function handoff() {
           <h2 class="modal-title">Hand off as a task</h2>
           <button class="modal-close" aria-label="Close" :disabled="busy" @click="emit('close')">&times;</button>
         </div>
-        <form class="modal-body" @submit.prevent="handoff">
+        <form class="modal-body" @submit.prevent="handoff()">
           <p class="form-hint intro">
             A new task's agent picks this conversation up and finishes the work in its own sandbox, on a branch of its own, then opens a merge request for you to review. This chat stays here, and you can keep using it.
           </p>
@@ -439,6 +449,14 @@ async function handoff() {
           </div>
 
           <p v-if="error" class="form-error">{{ error }}</p>
+          <StartSyncRefusal
+            v-if="syncRefusal"
+            :refusal="syncRefusal"
+            :base="refusedBase"
+            :busy="busy"
+            @retry="handoff()"
+            @start-anyway="handoff(true)"
+          />
           <p v-if="readError" class="form-error">{{ readError }}</p>
           <div class="modal-actions">
             <span v-if="step" class="step">{{ step }}</span>
@@ -473,12 +491,13 @@ async function handoff() {
 }
 
 .modal-title {
-  font-size: 1rem;
+  font-size: var(--font-size-lg);
+  letter-spacing: var(--tracking-lg);
   font-weight: 600;
 }
 
 .modal-close {
-  font-size: 1.25rem;
+  font-size: var(--font-size-xl);
   color: var(--text-muted);
   padding: var(--space-1);
   transition: color var(--transition-fast);
@@ -504,7 +523,7 @@ async function handoff() {
   border-radius: var(--radius-sm);
   background: var(--warning-bg);
   color: var(--accent-amber);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
 }
 
 .unsaved {
@@ -529,7 +548,7 @@ async function handoff() {
 .plan-steps {
   margin: var(--space-1) 0 0;
   padding-left: var(--space-5);
-  font-size: 0.82rem;
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   color: var(--text-secondary);
 }
@@ -545,7 +564,7 @@ async function handoff() {
 
 .step {
   margin-right: auto;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-muted);
 }
 </style>

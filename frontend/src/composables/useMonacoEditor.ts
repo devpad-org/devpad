@@ -1,6 +1,7 @@
 import { ref, shallowRef, reactive, computed, onBeforeUnmount, watch, toValue, type Ref, type MaybeRefOrGetter } from 'vue'
 import type * as MonacoType from 'monaco-editor'
 import { DEVPAD_MONACO_THEME, registerDevpadTheme } from '@/theme'
+import { codeFontFamily, codeFontFeatures } from '@/utils/codeFont'
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker'
 import CssWorker from 'monaco-editor/language/css/css.worker?worker'
 import HtmlWorker from 'monaco-editor/language/html/html.worker?worker'
@@ -30,12 +31,31 @@ function getMonacoWorker(_workerId: string, label: string): Worker {
   }
 }
 
+// Monaco places the cursor and selections by character widths it measures
+// once, when the first editor is laid out, which can be before the editor's
+// font has arrived: the widths are then the fallback font's. So it measures
+// again whenever font files finish loading, later ones (italics, another
+// script) included.
+function remeasureAsFontsArrive(m: typeof MonacoType) {
+  document.fonts.addEventListener('loadingdone', (event) => {
+    if (event.fontfaces.length > 0) m.editor.remeasureFonts()
+  })
+}
+
+/**
+ * The editors' line height, as a multiple of the font size. Left to itself
+ * Monaco picks one by operating system (1.5 on a Mac, 1.35 elsewhere), so
+ * the same file would be set tighter on Windows and Linux than on a Mac.
+ */
+export const EDITOR_LINE_HEIGHT = 1.5
+
 export async function loadMonaco(): Promise<typeof MonacoType> {
   if (monaco) return monaco
   if (!monacoPromise) {
     self.MonacoEnvironment = { getWorker: getMonacoWorker }
     monacoPromise = import('monaco-editor').then((m) => {
       monaco = m
+      remeasureAsFontsArrive(m)
       return m
     })
   }
@@ -101,6 +121,8 @@ export function useMonacoEditor(
   options?: {
     readOnly?: boolean
     minimap?: MaybeRefOrGetter<boolean>
+    // Wraps long lines to the editor's width.
+    wordWrap?: MaybeRefOrGetter<boolean>
   },
 ) {
   const editorInstance = shallowRef<MonacoType.editor.IStandaloneCodeEditor | null>(null)
@@ -151,8 +173,9 @@ export function useMonacoEditor(
       },
       lineNumbers: 'on',
       fontSize: 14,
-      fontFamily: "'Geist Mono', 'JetBrains Mono', Menlo, monospace",
-      fontLigatures: true,
+      lineHeight: EDITOR_LINE_HEIGHT,
+      fontFamily: codeFontFamily(),
+      fontLigatures: codeFontFeatures(),
       tabSize: 2,
       insertSpaces: true,
       renderWhitespace: 'selection',
@@ -170,7 +193,7 @@ export function useMonacoEditor(
       hideCursorInOverviewRuler: true,
       renderLineHighlight: 'line',
       contextmenu: true,
-      wordWrap: 'off',
+      wordWrap: toValue(options?.wordWrap ?? false) ? 'on' : 'off',
       scrollbar: {
         verticalScrollbarSize: 8,
         horizontalScrollbarSize: 8,
@@ -363,6 +386,11 @@ export function useMonacoEditor(
   watch(
     () => toValue(options?.minimap ?? true),
     (enabled) => editorInstance.value?.updateOptions({ minimap: { enabled } }),
+  )
+
+  watch(
+    () => toValue(options?.wordWrap ?? false),
+    (wrap) => editorInstance.value?.updateOptions({ wordWrap: wrap ? 'on' : 'off' }),
   )
 
   onBeforeUnmount(() => {

@@ -74,7 +74,7 @@ function open(path: string) {
 .explain {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .count,
@@ -92,7 +92,7 @@ function open(path: string) {
 
 .group dt {
   color: var(--text-primary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   font-weight: 500;
 }
 
@@ -115,7 +115,7 @@ function open(path: string) {
   flex-wrap: wrap;
   gap: var(--space-1);
   min-width: 0;
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .file {

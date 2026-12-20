@@ -75,12 +75,12 @@ defineProps<{
   background: var(--accent-glow);
   border: 0.5px solid var(--accent-border);
   color: var(--accent);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
 }
 
 .pcard-title {
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
@@ -97,7 +97,7 @@ defineProps<{
   border: 0.5px solid var(--border-subtle);
   background: var(--bg-neutral);
   color: var(--text-secondary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
 }
 
@@ -159,7 +159,7 @@ defineProps<{
   gap: var(--space-2);
   flex: 1;
   padding: var(--space-3) var(--space-4);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   line-height: 1.45;
   overflow-wrap: anywhere;

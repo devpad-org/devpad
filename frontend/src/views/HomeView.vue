@@ -12,10 +12,9 @@ import MrIcon from '@/components/project/MrIcon.vue'
 import ProjectEmblem from '@/components/project/ProjectEmblem.vue'
 import ProjectModal from '@/components/project/ProjectModal.vue'
 import StatusBadge from '@/components/project/StatusBadge.vue'
-import WorkspacesToConvert from '@/components/home/WorkspacesToConvert.vue'
 
-// The launcher: every project with what needs the user in it, and workspaces
-// that belong to no project. The inbox opens from the header.
+// The launcher: every project with what needs the user in it. The inbox opens
+// from the header.
 
 const POLL_INTERVAL_MS = 5000
 // A card draws one slot per sandbox up to this many, and only counts past it.
@@ -43,6 +42,13 @@ const waitingAgents = computed(() => {
   return counts
 })
 
+// Pull requests something happened to upstream, per project.
+const pullRequestNews = computed(() => {
+  const counts = new Map<number, number>()
+  for (const item of attention.pullRequests) counts.set(item.projectId, (counts.get(item.projectId) ?? 0) + 1)
+  return counts
+})
+
 // Each project's own workspace's state.
 const workspaceStatus = computed(() => {
   const statuses = new Map<number, WorkspaceLink['status']>()
@@ -61,6 +67,7 @@ interface Card {
   needsYou: number
   waiting: number
   awaitingReview: number
+  pullRequests: number
   runningAgents: number
   activeTasks: number
   openMergeRequests: number
@@ -74,6 +81,7 @@ const cards = computed<Card[]>(() =>
       const overview = projects.overviews.get(project.id)
       const waiting = waitingAgents.value.get(project.id) ?? 0
       const awaitingReview = overview?.awaitingReview ?? 0
+      const pullRequests = pullRequestNews.value.get(project.id) ?? 0
       const lastActivityAt = overview?.lastActivityAt ?? project.updatedAt
       const opened = openedAt.get(project.id) ?? ''
       return {
@@ -81,9 +89,10 @@ const cards = computed<Card[]>(() =>
         hue: projectEmblem(project.name).hue,
         origin: upstreamLabel(project.upstreamUrl),
         workspaceStatus: workspaceStatus.value.get(project.id),
-        needsYou: waiting + awaitingReview,
+        needsYou: waiting + awaitingReview + pullRequests,
         waiting,
         awaitingReview,
+        pullRequests,
         runningAgents: overview?.runningAgents ?? 0,
         activeTasks: overview?.activeTasks ?? 0,
         openMergeRequests: overview?.openMergeRequests ?? 0,
@@ -158,6 +167,7 @@ function needsYouTitle(card: Card): string {
   const parts: string[] = []
   if (card.waiting) parts.push(`${card.waiting} agent${card.waiting === 1 ? '' : 's'} waiting for you`)
   if (card.awaitingReview) parts.push(`${card.awaitingReview} merge request${card.awaitingReview === 1 ? '' : 's'} to review`)
+  if (card.pullRequests) parts.push(`${card.pullRequests} pull request${card.pullRequests === 1 ? '' : 's'} with news upstream`)
   return parts.join(', ')
 }
 
@@ -269,6 +279,10 @@ async function handleCreate(input: ProjectInput) {
               <MrIcon name="eye" :size="12" />
               {{ card.awaitingReview }} to review
             </span>
+            <span v-if="card.pullRequests" class="chip tone-attention">
+              <MrIcon name="external" :size="12" />
+              {{ plural(card.pullRequests, 'pull request') }} upstream
+            </span>
             <span v-if="card.runningAgents" class="chip tone-hue">
               <span class="pulse" />
               {{ plural(card.runningAgents, 'agent') }} running
@@ -320,8 +334,6 @@ async function handleCreate(input: ProjectInput) {
         </button>
       </div>
     </section>
-
-    <WorkspacesToConvert />
 
     <ProjectModal
       :show="showCreate"
@@ -390,7 +402,7 @@ async function handleCreate(input: ProjectInput) {
 }
 
 .card-title {
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -398,7 +410,7 @@ async function handleCreate(input: ProjectInput) {
 }
 
 .card-origin {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -412,7 +424,7 @@ async function handleCreate(input: ProjectInput) {
   border-radius: var(--radius-sm);
   background: var(--attention);
   color: var(--text-on-accent);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -422,7 +434,7 @@ async function handleCreate(input: ProjectInput) {
 }
 
 .card-description {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -431,7 +443,7 @@ async function handleCreate(input: ProjectInput) {
 }
 
 .card-error {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--error);
   overflow-wrap: anywhere;
 }
@@ -452,7 +464,7 @@ async function handleCreate(input: ProjectInput) {
   gap: var(--space-1);
   padding: 1px var(--space-2);
   border-radius: var(--radius-sm);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   color: var(--text-secondary);
   background: var(--bg-neutral);
 }
@@ -494,7 +506,7 @@ async function handleCreate(input: ProjectInput) {
   margin-top: auto;
   padding-top: var(--space-3);
   border-top: 0.5px solid var(--border-hairline);
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-tertiary);
   min-width: 0;
 }
@@ -535,7 +547,7 @@ async function handleCreate(input: ProjectInput) {
 .slots-more {
   margin-left: var(--space-1);
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
 }
 
 /* The project workspace's state, after its sandbox slots: lit while it runs,
@@ -574,7 +586,7 @@ async function handleCreate(input: ProjectInput) {
   border: 0.5px dashed var(--border-strong);
   border-radius: var(--radius-lg);
   color: var(--text-tertiary);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   transition: all var(--transition-fast);
 }
 
@@ -601,6 +613,6 @@ async function handleCreate(input: ProjectInput) {
 
 .empty-title {
   color: var(--text-secondary);
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
 }
 </style>

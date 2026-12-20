@@ -56,8 +56,8 @@ const attention = useAttentionStore()
 
 // The shell runs in one of two modes. At /projects/:id it is the project's
 // IDE: project panels always work, and workspace panels wait for the project
-// workspace to exist and run. At /workspace/:id it opens a single workspace,
-// such as a standalone one or an agent's sandbox being debugged.
+// workspace to exist and run. At /workspace/:id it opens one workspace by
+// itself, as an agent's sandbox being looked into.
 const projectId = computed(() => (route.name === 'project' ? Number(route.params.id) : null))
 const isProjectMode = computed(() => projectId.value !== null)
 
@@ -234,6 +234,13 @@ const projectAttention = computed(() => {
   const ids = new Set(projectStore.sandboxes.map((s) => s.id))
   if (workspace.value) ids.add(workspace.value.id)
   return attention.items.filter((item) => ids.has(item.run.workspaceId))
+})
+
+// Everything in this project that needs the user: its agents waiting, and
+// its pull requests something happened to upstream.
+const projectAttentionCount = computed(() => {
+  if (!isProjectMode.value) return 0
+  return projectAttention.value.length + attention.pullRequests.filter((item) => item.projectId === projectStore.projectId).length
 })
 
 // A pipeline to show on the Pipelines surface, asked for from elsewhere in
@@ -438,7 +445,7 @@ async function loadProject(id: number, seq: number) {
   if (isMobile.value) {
     // A phone opens on what needs the user, or else the tasks, as a list;
     // never on the editor.
-    activeActivity.value = projectStore.conversion ? 'project' : projectAttention.value.length > 0 ? 'inbox' : 'tasks'
+    activeActivity.value = projectStore.conversion ? 'project' : projectAttentionCount.value > 0 ? 'inbox' : 'tasks'
     mobileSidebarOpen.value = true
   } else {
     activeActivity.value = desktopActivity()
@@ -1390,8 +1397,8 @@ const backLabel = computed(() => {
               <path d="M22 12h-6l-2 3h-4l-2-3H2" />
               <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
             </svg>
-            <span v-if="projectAttention.length > 0" class="mobile-tab-badge attention" :aria-label="`${projectAttention.length} waiting for you`">
-              {{ projectAttention.length }}
+            <span v-if="projectAttentionCount > 0" class="mobile-tab-badge attention" :aria-label="`${projectAttentionCount} waiting for you`">
+              {{ projectAttentionCount }}
             </span>
           </span>
           <span class="mobile-tab-label">Inbox</span>
@@ -1839,7 +1846,7 @@ const backLabel = computed(() => {
   height: 100%;
   gap: var(--space-3);
   color: var(--text-secondary);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .ide-spinner {
@@ -1859,7 +1866,7 @@ const backLabel = computed(() => {
   height: 100%;
   gap: var(--space-3);
   color: var(--error);
-  font-size: 0.85rem;
+  font-size: var(--font-size-sm);
 }
 
 .ide-error-actions {
@@ -1873,7 +1880,7 @@ const backLabel = computed(() => {
   color: var(--text-primary);
   border: 0.5px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   transition: all var(--transition-fast);
 }
 
@@ -1933,7 +1940,7 @@ const backLabel = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -1943,7 +1950,7 @@ const backLabel = computed(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   text-transform: capitalize;
   color: var(--text-tertiary);
 }
@@ -2004,15 +2011,15 @@ const backLabel = computed(() => {
   position: absolute;
   top: 1px;
   right: 0;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
   border-radius: 999px;
   background: var(--attention);
   color: var(--text-on-accent);
-  font-size: 0.6rem;
+  font-size: var(--font-size-2xs);
   font-weight: 700;
-  line-height: 14px;
+  line-height: 16px;
   text-align: center;
 }
 
@@ -2150,7 +2157,7 @@ const backLabel = computed(() => {
   color: var(--text-on-accent);
   border: 1px solid var(--ide-panel-bg);
   font-family: var(--font-sans);
-  font-size: 0.65rem;
+  font-size: var(--font-size-2xs);
   font-weight: 700;
   line-height: 14px;
   text-align: center;
@@ -2536,7 +2543,7 @@ const backLabel = computed(() => {
 }
 
 .mobile-tab-label {
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   font-weight: 500;
   line-height: 1;
 }
@@ -2552,7 +2559,7 @@ const backLabel = computed(() => {
   background: var(--activity-accent);
   color: var(--text-on-accent);
   border: 1px solid var(--bg-elevated);
-  font-size: 0.65rem;
+  font-size: var(--font-size-2xs);
   font-weight: 700;
   line-height: 14px;
   text-align: center;
@@ -2613,7 +2620,7 @@ const backLabel = computed(() => {
   min-height: 48px;
   padding: 0 var(--space-2);
   border-radius: var(--radius-md);
-  font-size: 0.9rem;
+  font-size: var(--font-size-md);
   color: var(--text-primary);
   text-align: left;
 }
@@ -2639,7 +2646,7 @@ const backLabel = computed(() => {
   border-radius: 999px;
   background: var(--bg-selected);
   color: var(--text-secondary);
-  font-size: 0.7rem;
+  font-size: var(--font-size-2xs);
   line-height: 20px;
   text-align: center;
 }

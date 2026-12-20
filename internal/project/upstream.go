@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/devpad-org/devpad/internal/agent"
+	"github.com/devpad-org/devpad/internal/forge"
 	"github.com/devpad-org/devpad/internal/workspace"
 )
 
@@ -197,10 +200,11 @@ func (s *service) UpstreamBranches(ctx context.Context, userID, projectID int64)
 	return out, nil
 }
 
-// FetchWorkspaceUpstreamBranches brings the upstream's copies of branches,
-// as last fetched, into the project workspace as origin/<branch>, for git
-// fetch through the origin remote. The names come from the workspace, so
-// each is checked, and the repo refuses one the upstream lacks.
+// FetchWorkspaceUpstreamBranches brings the commits of the upstream's copies
+// of branches, as last fetched, into the project workspace, for git fetch
+// through the origin remote, which then moves origin/<branch> itself. The
+// names come from the workspace, so each is checked, and the repo refuses
+// one the upstream lacks.
 func (s *service) FetchWorkspaceUpstreamBranches(ctx context.Context, userID, projectID int64, branches []string) error {
 	p, err := s.upstreamProject(ctx, userID, projectID)
 	if err != nil {
@@ -335,7 +339,22 @@ func (s *service) fetchUpstream(ctx context.Context, userID, projectID int64) (*
 // setting the upstream again puts right a repo a failed change left
 // elsewhere. Until then the repo refuses to fetch from, push to or
 // fast-forward from its origin, which is not the project's.
+//
+// A project whose changes land through pull requests keeps an upstream they
+// can open on, so it can't lose its upstream or move to one elsewhere.
 func (s *service) SetUpstream(ctx context.Context, userID, projectID int64, rawURL string) (*Project, error) {
+	return s.setUpstream(ctx, userID, projectID, rawURL, nil)
+}
+
+// upstreamMove is a change of upstream that MoveUpstream asks for: from the
+// upstream the caller checked, with the fork it checked.
+type upstreamMove struct {
+	from string
+	fork string
+}
+
+// setUpstream is SetUpstream's work, and MoveUpstream's with move set.
+func (s *service) setUpstream(ctx context.Context, userID, projectID int64, rawURL string, move *upstreamMove) (*Project, error) {
 	upstream, err := upstreamURL(rawURL)
 	if err != nil {
 		return nil, err
@@ -357,6 +376,12 @@ func (s *service) SetUpstream(ctx context.Context, userID, projectID int64, rawU
 		return nil, err
 	}
 	changed := p.UpstreamURL != upstream
+	switch {
+	case move != nil && (p.UpstreamURL != move.from || !changed):
+		return nil, ErrUpstreamChanged
+	case changed && p.LandsThroughPullRequests && !opensPullRequests(upstream):
+		return nil, invalid("changes land through pull requests in this project, which needs an upstream on %s: turn that off on the Project page first", pullRequestHosts)
+	}
 	s.mu.Lock()
 	if run := s.upstreamSyncs[p.ID]; run != nil && !run.finished() {
 		s.mu.Unlock()
@@ -373,7 +398,7 @@ func (s *service) SetUpstream(ctx context.Context, userID, projectID int64, rawU
 	if !changed {
 		return p, nil
 	}
-	if err := s.repo.SetUpstreamURL(ctx, p.ID, upstream); err != nil {
+	if err := s.recordUpstream(ctx, p, upstream, move); err != nil {
 		// Put the repo back, so it and the project agree. If that fails
 		// too, the repo refuses to use its origin until the upstream is set
 		// again.
@@ -389,6 +414,24 @@ func (s *service) SetUpstream(ctx context.Context, userID, projectID int64, rawU
 		hook.UpstreamChanged(p.ID)
 	}
 	return s.Get(ctx, userID, projectID)
+}
+
+// recordUpstream records upstream as p's upstream. The fork is a fork of
+// the upstream, so it stays only while the upstream names the same
+// repository, written another way, unless a move names the fork it goes
+// with.
+func (s *service) recordUpstream(ctx context.Context, p *Project, upstream string, move *upstreamMove) error {
+	if move == nil {
+		return s.repo.SetUpstreamURL(ctx, p.ID, upstream, forge.SameRepository(p.UpstreamURL, upstream))
+	}
+	moved, err := s.repo.MoveUpstream(ctx, p.ID, move.from, upstream, move.fork)
+	if err != nil {
+		return err
+	}
+	if !moved {
+		return ErrUpstreamChanged
+	}
+	return nil
 }
 
 // writeUpstreamKeys writes the user's SSH key into the repo container, the
@@ -415,4 +458,37 @@ func upstreamErrorText(err error) string {
 		return err.Error()
 	}
 	return "devpad could not fetch from the upstream"
+}
+
+// upstreamURL trims and checks an upstream URL, as creating a project or
+// changing the upstream gives; empty means none.
+func upstreamURL(raw string) (string, error) {
+	upstream := strings.TrimSpace(raw)
+	if strings.HasPrefix(upstream, "-") {
+		return "", invalid("upstreamUrl must not start with '-'")
+	}
+	if strings.ContainsFunc(upstream, unicode.IsControl) {
+		return "", invalid("upstreamUrl must not contain control characters")
+	}
+	if hasURLCredentials(upstream) {
+		return "", invalid("upstreamUrl must not contain credentials; the project pushes with your SSH key")
+	}
+	return upstream, nil
+}
+
+// hasURLCredentials reports whether an upstream URL embeds a password or
+// token. A bare SSH user, as in ssh://git@host/repo, is not one. The URL is
+// split by hand, so one Go cannot parse still counts.
+func hasURLCredentials(raw string) bool {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return false
+	}
+	authority, _, _ := strings.Cut(rest, "/")
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return false
+	}
+	_, _, hasPassword := strings.Cut(authority[:at], ":")
+	return hasPassword || strings.HasPrefix(strings.ToLower(scheme), "http")
 }

@@ -163,7 +163,7 @@ function closeMergeRequest() {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: var(--space-2) var(--space-3);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
 }
 
 .details dt {
@@ -207,7 +207,7 @@ function closeMergeRequest() {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
 }
 
 .reviewer + .reviewer {
@@ -219,7 +219,7 @@ function closeMergeRequest() {
 }
 
 .reviewer-none {
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .side-section .side-hint {
@@ -252,7 +252,7 @@ function closeMergeRequest() {
   gap: var(--space-2);
   padding: 6px var(--space-2);
   border-radius: var(--radius-md);
-  font-size: 0.78rem;
+  font-size: var(--font-size-xs);
   color: var(--text-secondary);
   text-align: left;
   transition: all var(--transition-fast);
@@ -283,7 +283,7 @@ function closeMergeRequest() {
 }
 
 .confirm-text {
-  font-size: 0.75rem;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
 }
 

@@ -328,7 +328,7 @@ function select(mr: MergeRequest) {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
 }
 
 .branch-source {
@@ -356,7 +356,7 @@ function select(mr: MergeRequest) {
   border: 0.5px solid var(--border-subtle);
   background: var(--bg-neutral);
   color: var(--text-secondary);
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   transition: border-color var(--transition-fast);
 }
 
@@ -396,7 +396,7 @@ function select(mr: MergeRequest) {
   padding: 1px var(--space-2) 1px 6px;
   border-radius: 999px;
   border: 0.5px solid transparent;
-  font-size: 0.72rem;
+  font-size: var(--font-size-xs);
   font-weight: 500;
   white-space: nowrap;
 }

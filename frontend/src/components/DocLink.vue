@@ -35,7 +35,7 @@ const title = computed(() => (props.label ? `${props.label} in the docs` : 'Read
   height: 15px;
   margin-left: var(--space-1);
   font-family: var(--font-sans);
-  font-size: 0.65rem;
+  font-size: var(--font-size-2xs);
   font-weight: 600;
   line-height: 1;
   color: var(--text-tertiary);

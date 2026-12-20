@@ -295,7 +295,7 @@ onUnmounted(() => {
 }
 
 .save-status {
-  font-size: 0.8rem;
+  font-size: var(--font-size-sm);
   color: var(--text-tertiary);
 }
 

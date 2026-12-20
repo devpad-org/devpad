@@ -311,7 +311,7 @@ func (s *service) GetPreferences(ctx context.Context, userID int64) (UserPrefere
 }
 
 func (s *service) UpdatePreferences(ctx context.Context, userID int64, update PreferencesUpdate) (UserPreferences, error) {
-	if update.DiffViewSideBySide == nil && update.Theme == nil {
+	if update.DiffViewSideBySide == nil && update.EditorWordWrap == nil && update.Theme == nil {
 		return UserPreferences{}, ErrNoPreferenceChange
 	}
 	if update.Theme != nil && !slices.Contains(Themes, *update.Theme) {

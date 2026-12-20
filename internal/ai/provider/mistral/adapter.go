@@ -57,9 +57,20 @@ func (a *Adapter) Models() []domain.Model {
 		SupportedEfforts: []string{"low", "medium", "high"},
 		DefaultEffort:    defaultReasoningEffort,
 	}
+	// Mistral 5 (a public preview since December 2026) always reasons too, at
+	// low, high or max: the API rejects every other level, "none" included,
+	// naming those three (Mistral's docs don't list them yet). Devpad sends
+	// high unless asked otherwise.
+	mistral5Thinking := domain.ThinkingCapability{
+		Supported:        true,
+		EnabledByDefault: true,
+		CanDisable:       false,
+		SupportedEfforts: []string{"low", "high", "max"},
+		DefaultEffort:    defaultReasoningEffort,
+	}
 
 	// Prices are USD per million tokens from
-	// https://docs.mistral.ai/inference/pricing (October 2026); cached prompt
+	// https://docs.mistral.ai/inference/pricing (December 2026); cached prompt
 	// tokens cost about a tenth of the input price.
 	return []domain.Model{
 		{
@@ -73,6 +84,14 @@ func (a *Adapter) Models() []domain.Model {
 		{
 			ID: "mistral-large-4-0", Name: "Mistral Large 4", ProviderID: providerID, Thinking: large4Thinking, Vision: true,
 			Pricing: &domain.Pricing{TokenPrices: domain.TokenPrices{Input: 0.70, Output: 2.10, CacheRead: 0.07}},
+		},
+		{
+			ID: "mistral-5-nano", Name: "Mistral 5 Nano", ProviderID: providerID, Thinking: mistral5Thinking, Vision: true,
+			Pricing: &domain.Pricing{TokenPrices: domain.TokenPrices{Input: 0.105, Output: 0.30, CacheRead: 0.0125}},
+		},
+		{
+			ID: "mistral-5-flash", Name: "Mistral 5 Flash", ProviderID: providerID, Thinking: mistral5Thinking, Vision: true,
+			Pricing: &domain.Pricing{TokenPrices: domain.TokenPrices{Input: 0.21, Output: 0.60, CacheRead: 0.025}},
 		},
 	}
 }
