@@ -79,7 +79,7 @@ func TestResolve(t *testing.T) {
 		asked   []string
 	}{
 		{"project workspace", owner, 1, aitools.Scope{UserID: owner, WorkspaceID: 1, Kind: workspace.KindInteractive, ProjectID: 9}, true, nil},
-		{"standalone workspace", owner, 2, aitools.Scope{UserID: owner, WorkspaceID: 2, Kind: workspace.KindInteractive}, false, nil},
+		{"workspace without a project", owner, 2, aitools.Scope{UserID: owner, WorkspaceID: 2, Kind: workspace.KindInteractive}, false, nil},
 		{"task sandbox with an open merge request", owner, 3, aitools.Scope{UserID: owner, WorkspaceID: 3, Kind: workspace.KindTask, ProjectID: 9, Branch: "task/5", Task: sandboxTask, TaskMR: taskMR}, false, []string{"sandbox task", "task"}},
 		{"task sandbox without one, or an open task", owner, 4, aitools.Scope{UserID: owner, WorkspaceID: 4, Kind: workspace.KindTask, ProjectID: 9, Branch: "task/6"}, false, []string{"sandbox task", "task"}},
 		{"review sandbox with a pending review", owner, 5, aitools.Scope{UserID: owner, WorkspaceID: 5, Kind: workspace.KindReview, ProjectID: 9, Branch: "review/3", Review: review}, false, []string{"review"}},

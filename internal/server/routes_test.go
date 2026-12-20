@@ -45,8 +45,9 @@ func (noopAI) HandleSetBudgetDefaults(http.ResponseWriter, *http.Request)  {}
 func (noopAI) HandleUsageReport(http.ResponseWriter, *http.Request)        {}
 
 // Workspaces only come into existence as a project's workspace or an agent
-// sandbox, so the API has no way to create or rename a standalone one.
-func TestRoutesHaveNoStandaloneWorkspaceCreation(t *testing.T) {
+// sandbox, so the API has no way to create or rename one without a project,
+// nor, now that there are none, to make a project from one.
+func TestRoutesHaveNoWorkspaceWithoutAProject(t *testing.T) {
 	mux := http.NewServeMux()
 	registerRoutes(mux, routeHandlers{ai: noopAI{}})
 
@@ -54,6 +55,8 @@ func TestRoutesHaveNoStandaloneWorkspaceCreation(t *testing.T) {
 	for _, req := range []*http.Request{
 		httptest.NewRequest(http.MethodPost, "/api/workspaces", nil),
 		httptest.NewRequest(http.MethodPut, "/api/workspaces/1", nil),
+		httptest.NewRequest(http.MethodGet, "/api/workspaces/1/conversion", nil),
+		httptest.NewRequest(http.MethodPost, "/api/workspaces/1/convert", nil),
 	} {
 		if _, pattern := mux.Handler(req); pattern != "/api/" {
 			t.Errorf("%s %s matched %q, want only the API not-found fallback", req.Method, req.URL.Path, pattern)

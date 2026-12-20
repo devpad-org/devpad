@@ -35,7 +35,17 @@ Devpad refuses to publish:
 
 When a branch with an open merge request is published, the merge request moves to the new commit. Source Control's card also says when the project has commits you don't (**Pull**), and under it **Update from &lt;base&gt;** brings in the latest of the branch you're merging into: see [Updating a branch](#updating-a-branch).
 
+The **Git Graph**'s **Push** and **Pull** and the status bar count the same commits as the card, against the project's copy, not against what git last fetched: the status bar says **Comparing…** until devpad has compared your branch with the project, and **Not compared** when it couldn't. The graph's **Pull** brings in the project's copy of a branch the project has, whatever your branch tracks.
+
 `git push origin` is refused: `origin` is a read-only view of the upstream. `git push devpad :<branch>` is refused too: branches are deleted in the Branches dialog.
+
+## Reading the Git graph {#git-graph}
+
+The **Git Graph** shows your workspace's history across all its branches, newest first. Each branch has a line of its own, in one colour, from its latest commit down to the commit it started from, and a band behind the commits made on it.
+
+- The leftmost line is the project's default branch. A copy of it that is ahead of yours, such as `devpad/main` when your `main` is behind, has its own line in the same colour until you pull.
+- A ring is a merge: the line that leaves it to the side leads to the branch it merged.
+- The commit you have checked out has a halo. Uncommitted changes show above the commits, with a dashed line down to it.
 
 ## Updating a branch {#updating-a-branch}
 

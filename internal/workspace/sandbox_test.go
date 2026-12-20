@@ -159,49 +159,31 @@ func TestCreateSandboxNeverInjectsSSHKeys(t *testing.T) {
 	if got := ra.paths(); len(got) != 0 {
 		t.Fatalf("sandbox start sent agent requests %v; SSH keys must not be injected", got)
 	}
-
-	// The same user's interactive workspace still gets them.
-	if _, err := createLegacyWorkspace(ctx, svc, 1, "mine", ""); err != nil {
-		t.Fatalf("create workspace: %v", err)
-	}
-	if got := ra.paths(); len(got) == 0 || !strings.HasPrefix(got[0], "/api/command") {
-		t.Fatalf("expected SSH injection commands for interactive workspace, got %v", got)
-	}
 }
 
-// Legacy standalone workspaces keep receiving the user's SSH key each time
-// they start, which is the only way they get it now that devpad no longer
-// creates them.
-func TestLegacyWorkspaceStartInjectsSSHKeys(t *testing.T) {
+// No workspace holds the user's SSH key: devpad once put it in workspaces
+// that belonged to no project, and one without a project gets none now.
+func TestWorkspaceWithoutAProjectGetsNoSSHKeys(t *testing.T) {
 	svc, ra := setupSandboxService(t)
 	ctx := context.Background()
 
-	ws, err := createLegacyWorkspace(ctx, svc, 1, "legacy", "")
+	ws, err := createBareWorkspace(ctx, svc, 1, "bare", "")
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
 	if _, err := svc.Stop(ctx, 1, ws.ID); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	before := len(ra.paths())
-
 	if _, err := svc.Start(ctx, 1, ws.ID); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	after := ra.paths()[before:]
-	if len(after) == 0 {
-		t.Fatal("start sent no agent requests; expected SSH key injection")
+	if _, err := svc.Restart(ctx, 1, ws.ID); err != nil {
+		t.Fatalf("restart: %v", err)
 	}
-	for _, p := range after {
-		if !strings.HasPrefix(p, "/api/command") {
-			t.Fatalf("unexpected agent request %q on start", p)
+	for _, p := range ra.paths() {
+		if strings.HasPrefix(p, "/api/command") {
+			t.Fatalf("a command was run in the workspace, as writing SSH keys does: %v", ra.paths())
 		}
-	}
-	ra.mu.Lock()
-	body := ra.bodies["/api/command"]
-	ra.mu.Unlock()
-	if !strings.Contains(body, ".ssh") {
-		t.Fatalf("expected the injection commands to write ~/.ssh, last command body: %s", body)
 	}
 }
 
@@ -272,7 +254,7 @@ func TestSandboxRepoOperationsUseRecordedBranch(t *testing.T) {
 func TestSandboxRepoOperationsRejectOtherWorkspaces(t *testing.T) {
 	svc, _ := setupSandboxService(t)
 	ctx := context.Background()
-	interactive, err := createLegacyWorkspace(ctx, svc, 1, "mine", "")
+	interactive, err := createBareWorkspace(ctx, svc, 1, "mine", "")
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
@@ -307,7 +289,7 @@ func TestListByProjectFiltersByOwner(t *testing.T) {
 	if _, err := svc.CreateSandbox(ctx, 2, sandboxSpec("b")); err != nil {
 		t.Fatalf("create sandbox: %v", err)
 	}
-	if _, err := createLegacyWorkspace(ctx, svc, 1, "plain", ""); err != nil {
+	if _, err := createBareWorkspace(ctx, svc, 1, "plain", ""); err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
 

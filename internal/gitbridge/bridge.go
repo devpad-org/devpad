@@ -240,9 +240,9 @@ func (b *Bridge) Run(ctx context.Context) {
 }
 
 // reconcile starts pollers for running project workspaces and stops those
-// whose workspace stopped, went away or got a new container. Sandboxes and
-// standalone workspaces are never polled. It also forgets the pushes and
-// log limits of projects and workspaces that are gone.
+// whose workspace stopped, went away or got a new container. Sandboxes are
+// never polled. It also forgets the pushes and log limits of projects and
+// workspaces that are gone.
 func (b *Bridge) reconcile(ctx context.Context) {
 	all, err := b.workspaces.ListAll(ctx)
 	if err != nil {

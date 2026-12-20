@@ -723,19 +723,7 @@ func pathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
 }
 
 func handleServiceError(w http.ResponseWriter, err error) {
-	var credErr *workspace.CredentialsError
 	switch {
-	case errors.As(err, &credErr):
-		// The client lists them again, for the user to agree to strip, and
-		// those that could not be stripped, with why.
-		items, failed := credErr.Items, credErr.Failed
-		if items == nil {
-			items = []agent.CredentialItem{}
-		}
-		if failed == nil {
-			failed = []workspace.CredentialFailure{}
-		}
-		writeJSON(w, http.StatusConflict, map[string]any{"error": credErr.Error(), "credentials": items, "failed": failed})
 	case errors.Is(err, ErrNoWorkspace):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrNotFound), errors.Is(err, workspace.ErrNotFound):
@@ -749,8 +737,7 @@ func handleServiceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, workspace.ErrGitJobStopped):
 		// Says why, as the agent does of a job stopped before git ran.
 		writeJSON(w, http.StatusConflict, map[string]any{"error": workspace.GitJobStoppedText, "reason": workspace.GitJobStoppedReason})
-	case errors.Is(err, workspace.ErrNotStandalone), errors.Is(err, workspace.ErrConverting), errors.Is(err, workspace.ErrRebuilding),
-		errors.Is(err, workspace.ErrAgentOutdated), errors.Is(err, workspace.ErrLifecycleBusy):
+	case errors.Is(err, workspace.ErrRebuilding), errors.Is(err, workspace.ErrAgentOutdated), errors.Is(err, workspace.ErrLifecycleBusy):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrNotReady), errors.Is(err, workspace.ErrNotRunning),
 		errors.Is(err, ErrSandboxLimit), errors.Is(err, ErrBranchInUse), errors.Is(err, ErrBranchPublishing),
@@ -861,73 +848,8 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
 }
 
-// HandleDiscoverConversion lists the repos in a standalone workspace that
-// could become a project, or previews a repo made from its files.
-func (h *Handler) HandleDiscoverConversion(w http.ResponseWriter, r *http.Request) {
-	user := auth.UserFromContext(r.Context())
-	id, ok := pathID(w, r, "id")
-	if !ok {
-		return
-	}
-	found, err := h.service.DiscoverConversion(r.Context(), user.ID, id)
-	if err != nil {
-		handleServiceError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, found)
-}
-
-// HandleConvertWorkspace makes a project from a standalone workspace.
-func (h *Handler) HandleConvertWorkspace(w http.ResponseWriter, r *http.Request) {
-	user := auth.UserFromContext(r.Context())
-	id, ok := pathID(w, r, "id")
-	if !ok {
-		return
-	}
-	var req struct {
-		RepoPath         string   `json:"repoPath"`
-		IncludeSensitive bool     `json:"includeSensitive"`
-		StripCredentials []string `json:"stripCredentials"`
-		Name             string   `json:"name"`
-		Description      string   `json:"description"`
-		DefaultBranch    string   `json:"defaultBranch"`
-		UpstreamURL      string   `json:"upstreamUrl"`
-		SetupScript      string   `json:"setupScript"`
-		MaxSandboxes     int      `json:"maxSandboxes"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	result, err := h.service.ConvertWorkspace(r.Context(), user.ID, id, ConvertInput(req))
-	if err != nil {
-		handleServiceError(w, err)
-		return
-	}
-	stripped := result.Stripped
-	if stripped == nil {
-		stripped = []agent.CredentialItem{}
-	}
-	body := map[string]any{
-		"project":       Response(result.Project),
-		"inPlace":       result.InPlace,
-		"workspace":     nil,
-		"ssh":           result.SSH,
-		"stripped":      stripped,
-		"restartError":  result.RestartError,
-		"keyRotated":    result.KeyRotated,
-		"publicKey":     result.PublicKey,
-		"rotationError": result.RotationError,
-		"progressError": result.ProgressError,
-	}
-	if result.Workspace != nil {
-		body["workspace"] = sandboxResponse(result.Workspace)
-	}
-	writeJSON(w, http.StatusCreated, body)
-}
-
 // HandleConversionNotice returns what converting a workspace into the
-// project did, until the user dismisses it.
+// project did, back when devpad did that, until the user dismisses it.
 func (h *Handler) HandleConversionNotice(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	id, ok := pathID(w, r, "id")
@@ -952,17 +874,14 @@ func (h *Handler) HandleConversionNotice(w http.ResponseWriter, r *http.Request)
 		sshKept = []string{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"conversion": map[string]any{
-		"finished":        conv.State == ConversionDone,
-		"stripped":        stripped,
-		"sshKept":         sshKept,
-		"restartPending":  conv.RestartPending,
-		"restartError":    conv.RestartError,
-		"rotationPending": conv.RotationPending,
-		"keyRotated":      conv.KeyRotated,
-		"publicKey":       conv.PublicKey,
-		"rotationError":   conv.RotationError,
-		"progressError":   conv.ProgressError,
-		"createdAt":       conv.CreatedAt,
+		"stripped":      stripped,
+		"sshKept":       sshKept,
+		"restartError":  conv.RestartError,
+		"keyRotated":    conv.KeyRotated,
+		"publicKey":     conv.PublicKey,
+		"rotationError": conv.RotationError,
+		"progressError": conv.ProgressError,
+		"createdAt":     conv.CreatedAt,
 	}})
 }
 

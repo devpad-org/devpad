@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -154,27 +153,6 @@ func TestStartSyncsGitIdentityAfterCallerLeaves(t *testing.T) {
 	}
 	if n := gitActions(ra); n != 1 {
 		t.Fatalf("sent %d git actions, want 1", n)
-	}
-}
-
-func TestRestartConvertedSyncsGitIdentity(t *testing.T) {
-	svc, ca := setupConvertService(t)
-	ctx := context.Background()
-	ws, err := createLegacyWorkspace(ctx, svc, 1, "mine", "")
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	if _, err := svc.AttachToProject(ctx, 1, ws.ID, 7, nil); err != nil {
-		t.Fatalf("attach: %v", err)
-	}
-	saveGitIdentity(t, svc, "Test User", "me@example.com")
-	ca.reset()
-
-	if err := svc.RestartConverted(ctx, 1, ws.ID); err != nil {
-		t.Fatalf("restart: %v", err)
-	}
-	if !slices.Contains(ca.paths(), "/api/git/jobs") {
-		t.Fatalf("requests after the restart = %v, want a git action", ca.paths())
 	}
 }
 
@@ -338,9 +316,9 @@ func TestSyncGitIdentityReportsUnreachableWorkspace(t *testing.T) {
 	}
 }
 
-func TestStandaloneWorkspaceKeepsItsGitIdentity(t *testing.T) {
+func TestWorkspaceWithoutAProjectKeepsItsGitIdentity(t *testing.T) {
 	ws := &Workspace{Kind: KindInteractive, RepoSeeded: true}
 	if ws.holdsDevpadRepo() {
-		t.Fatal("a standalone workspace's repo is the user's own")
+		t.Fatal("devpad seeded no repo in a workspace without a project")
 	}
 }

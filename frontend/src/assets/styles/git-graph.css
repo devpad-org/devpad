@@ -1,14 +1,14 @@
 .git-graph-panel {
   --ide-header-icon: var(--hue-purple);
-  --graph-primary: var(--hue-blue);
-  --graph-secondary: var(--hue-purple);
-  --graph-tertiary: var(--success);
-  --graph-lane-0: var(--graph-primary);
-  --graph-lane-1: var(--graph-secondary);
-  --graph-lane-2: var(--graph-tertiary);
-  --graph-lane-3: var(--warning);
-  --graph-lane-4: var(--error);
-  --graph-lane-5: color-mix(in srgb, var(--graph-primary) 62%, var(--graph-secondary));
+  /* The graph's colours by number (utils/gitGraph.ts): 0 is the default
+     branch's, and the other branches share the rest. None is red, which
+     beside a commit's pipeline statuses would read as a failure. */
+  --graph-color-0: var(--hue-blue);
+  --graph-color-1: var(--hue-purple);
+  --graph-color-2: var(--hue-orange);
+  --graph-color-3: var(--hue-aqua);
+  --graph-color-4: var(--hue-green);
+  --graph-color-5: var(--hue-yellow);
   height: 100%;
   overflow: hidden;
   display: flex;

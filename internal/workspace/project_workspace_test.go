@@ -26,9 +26,6 @@ func TestCreateProjectWorkspaceNeverInjectsSSHKeys(t *testing.T) {
 	if ws.ProjectID != 7 || ws.Kind != KindInteractive || ws.Branch != "" || ws.IsSandbox() || !ws.IsProjectWorkspace() {
 		t.Fatalf("unexpected project workspace: %+v", ws)
 	}
-	if ws.ReceivesUserCredentials() {
-		t.Fatal("a project workspace must not receive the user's credentials")
-	}
 	if got := ra.paths(); len(got) != 0 {
 		t.Fatalf("project workspace create sent agent requests %v; SSH keys must not be injected", got)
 	}
@@ -211,7 +208,7 @@ func TestStoppingAProjectCheckoutGivesUpItsBundle(t *testing.T) {
 func TestProjectWorkspaceOperationsRejectOtherWorkspaces(t *testing.T) {
 	svc, _ := setupSandboxService(t)
 	ctx := context.Background()
-	plain, err := createLegacyWorkspace(ctx, svc, 1, "mine", "")
+	plain, err := createBareWorkspace(ctx, svc, 1, "mine", "")
 	if err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}

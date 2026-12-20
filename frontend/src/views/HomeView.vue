@@ -12,10 +12,9 @@ import MrIcon from '@/components/project/MrIcon.vue'
 import ProjectEmblem from '@/components/project/ProjectEmblem.vue'
 import ProjectModal from '@/components/project/ProjectModal.vue'
 import StatusBadge from '@/components/project/StatusBadge.vue'
-import WorkspacesToConvert from '@/components/home/WorkspacesToConvert.vue'
 
-// The launcher: every project with what needs the user in it, and workspaces
-// that belong to no project. The inbox opens from the header.
+// The launcher: every project with what needs the user in it. The inbox opens
+// from the header.
 
 const POLL_INTERVAL_MS = 5000
 // A card draws one slot per sandbox up to this many, and only counts past it.
@@ -335,8 +334,6 @@ async function handleCreate(input: ProjectInput) {
         </button>
       </div>
     </section>
-
-    <WorkspacesToConvert />
 
     <ProjectModal
       :show="showCreate"

@@ -8,7 +8,6 @@ export const DOC_LINKS = {
   gettingStarted: '/docs/getting-started',
   projects: '/docs/projects',
   createProject: '/docs/projects#creating-a-project',
-  standaloneWorkspaces: '/docs/projects#standalone-workspaces',
   environment: '/docs/projects#environment',
   setupScript: '/docs/projects#setup-script',
   upstream: '/docs/projects#upstream',

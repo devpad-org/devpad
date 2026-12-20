@@ -2,10 +2,7 @@ package workspace
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"log"
 
 	"github.com/devpad-org/devpad/internal/agent"
 	"github.com/devpad-org/devpad/internal/auth"
@@ -25,30 +22,6 @@ const sshConfig = `Host github.com gitlab.com bitbucket.org
     IdentitiesOnly yes
     StrictHostKeyChecking accept-new
 `
-
-// injectSSHKeys writes the user's SSH private key, known_hosts, and ssh config
-// into the workspace container via the agent's file write API. This is
-// best-effort: a failure should not prevent the workspace from starting.
-func (s *service) injectSSHKeys(ctx context.Context, ws *Workspace) error {
-	user, err := s.users.GetByID(ctx, ws.UserID)
-	if err != nil {
-		return fmt.Errorf("looking up user: %w", err)
-	}
-	if user == nil || user.SSHPrivateKey == "" {
-		return nil
-	}
-
-	c, err := s.getAgent(ctx, ws.UserID, ws.ID)
-	if err != nil {
-		return fmt.Errorf("getting agent client: %w", err)
-	}
-
-	if err := WriteSSHKeys(ctx, c, user, s.cipher); err != nil {
-		return err
-	}
-	log.Printf("workspace %d: SSH keys injected", ws.ID)
-	return nil
-}
 
 // WriteSSHKeys writes the user's SSH identity, known_hosts, and ssh config
 // into the container behind c. It does nothing if the user has no key. Only
@@ -102,29 +75,4 @@ func sshFiles(user *auth.User, cipher *encrypt.Cipher) ([]sshFile, error) {
 		{"known_hosts", knownHosts, "644"},
 		{"config", sshConfig, "644"},
 	}, nil
-}
-
-// managedSSHFiles lists the files WriteSSHKeys writes, hashed so known_hosts
-// and config are only removed where they still hold exactly that. Devpad's
-// key pair is always removed whatever it holds, so it is listed even when
-// the user has no key on record.
-func managedSSHFiles(user *auth.User, cipher *encrypt.Cipher) ([]agent.ManagedSSHFile, error) {
-	files := []sshFile{
-		{name: "id_ed25519"},
-		{name: "id_ed25519.pub"},
-		{name: "known_hosts", content: knownHosts},
-		{name: "config", content: sshConfig},
-	}
-	if user != nil && user.SSHPrivateKey != "" {
-		var err error
-		if files, err = sshFiles(user, cipher); err != nil {
-			return nil, err
-		}
-	}
-	managed := make([]agent.ManagedSSHFile, 0, len(files))
-	for _, f := range files {
-		sum := sha256.Sum256([]byte(f.content))
-		managed = append(managed, agent.ManagedSSHFile{Name: f.name, SHA256: hex.EncodeToString(sum[:])})
-	}
-	return managed, nil
 }

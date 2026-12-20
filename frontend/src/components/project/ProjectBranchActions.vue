@@ -1,20 +1,20 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { projectApi, type WorkspaceBranchStatus } from '@/api/projects'
+import { computed, inject, nextTick, onUnmounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import { projectApi } from '@/api/projects'
 import { mergeRequestApi } from '@/api/mergeRequests'
 import type { GitActionOptions } from '@/api/git'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import DocLink from '@/components/DocLink.vue'
 import SelectMenu from '@/components/SelectMenu.vue'
 import { useActiveProjectStore } from '@/stores/activeProject'
+import { DEVPAD_REMOTE, followProjectBranch, useProjectBranchStore } from '@/stores/projectBranch'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
 import { GIT_REASON_TEXT, mergeStoppedText } from '@/utils/gitCopy'
 import { gitRefusedNotice, type GitWords } from '@/utils/gitResult'
 import { branchActionError } from './branchErrors'
 import { confirmDiscardKey } from '@/components/ide/ideShell'
 
-const REFRESH_INTERVAL_MS = 10000
-const DEVPAD_REMOTE = 'devpad'
 const UNCOMPARED = "Couldn't compare with the project, so devpad can't tell whether the branch is published."
 
 // How the project workspace's branch stands against the project's copy, and
@@ -22,8 +22,9 @@ const UNCOMPARED = "Couldn't compare with the project, so devpad can't tell whet
 // that has diverged from the project's copy, as after a rebase, can replace
 // it instead, once you agree to drop what the project's copy has. Below it,
 // the branch's merge request and ways to bring in the latest of the branch
-// it merges into: merging it in, or rebasing onto it. It compares again whenever the workspace git store says
-// HEAD may have moved, and its notices are the store's.
+// it merges into: merging it in, or rebasing onto it. The comparison is the
+// project branch store's, which the Git graph and the status bar count from
+// too, and its notices are the workspace git store's.
 const props = defineProps<{
   workspaceId: number
   // The checked-out branch; '' or 'HEAD' when detached.
@@ -40,8 +41,9 @@ const store = useActiveProjectStore()
 const git = useWorkspaceGitStore()
 const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 
-const status = ref<WorkspaceBranchStatus | null>(null)
-const statusError = ref('')
+const compared = useProjectBranchStore()
+const { status, error: statusError } = storeToRefs(compared)
+const load = compared.load
 const busy = ref<'' | 'publish' | 'pull' | 'update' | 'rebase' | 'mr' | 'replace'>('')
 // Replacing the project's copy waits for the user to confirm it, with what
 // it drops and what else follows the branch. What confirming it replaces:
@@ -59,10 +61,6 @@ const showMrForm = ref(false)
 const mrTitle = ref('')
 const mrTarget = ref('')
 const mrInput = ref<HTMLInputElement | null>(null)
-
-let timer: ReturnType<typeof setInterval> | null = null
-// Drops a comparison that finishes after the branch has changed.
-let loadSeq = 0
 
 const defaultBranch = computed(() => store.project?.defaultBranch ?? 'main')
 const detached = computed(() => props.branch === '' || props.branch === 'HEAD')
@@ -158,33 +156,6 @@ const canReplace = computed(() => {
   const s = status.value
   return !detached.value && !onProtected.value && !!s && s.published && !s.sandboxOwned && s.ahead > 0 && s.behind > 0 && !!s.canonicalSha
 })
-
-// Compares the branch with the project. The card keeps only the latest
-// comparison, but each resolves to its own answer, or null when it has none.
-async function load(): Promise<WorkspaceBranchStatus | null> {
-  if (detached.value) {
-    status.value = null
-    statusError.value = ''
-    return null
-  }
-  if (store.projectId === null) return null
-  const seq = ++loadSeq
-  const branch = props.branch
-  try {
-    const res = await projectApi.workspaceBranchStatus(store.projectId, branch)
-    if (seq === loadSeq) {
-      status.value = res
-      statusError.value = ''
-    }
-    return res
-  } catch (e) {
-    if (seq === loadSeq) {
-      status.value = null
-      statusError.value = branchActionError(e, 'Failed to compare with the project')
-    }
-    return null
-  }
-}
 
 function begin(action: typeof busy.value) {
   busy.value = action
@@ -528,38 +499,24 @@ const primaryLabel = computed(() => {
   }
 })
 
-function startTimer() {
-  stopTimer()
-  timer = setInterval(() => {
-    if (props.active && document.visibilityState === 'visible' && !busy.value) void load()
-  }, REFRESH_INTERVAL_MS)
-}
-
-function stopTimer() {
-  if (timer !== null) {
-    clearInterval(timer)
-    timer = null
-  }
-}
-
 watch(() => props.branch, () => {
   rebaseWarning.value = ''
   cancelReplace()
-  status.value = null
-  statusError.value = ''
   showMrForm.value = false
-  void load()
 })
-watch(() => props.active, (active) => {
-  if (active) void load()
-})
-watch(() => git.headRevision, () => void load())
 
-onMounted(() => {
-  void load()
-  startTimer()
+followProjectBranch(() => props.active)
+// The timer's comparisons wait while an action of the card's runs.
+let resume: (() => void) | null = null
+watch(busy, (action) => {
+  if (action && !resume) {
+    resume = compared.pause()
+  } else if (!action && resume) {
+    resume()
+    resume = null
+  }
 })
-onUnmounted(stopTimer)
+onUnmounted(() => resume?.())
 </script>
 
 <template>

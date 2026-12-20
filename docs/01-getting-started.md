@@ -37,8 +37,6 @@ Until your first save, devpad leaves those settings alone, and saving with both 
 
 The dashboard lists your projects, most recently active first. Each card shows the project's upstream (or **local only**), its default branch, and what's going on: tasks in progress, agents running, open merge requests, and how many things **need you**, such as an agent waiting for an answer or a merge request to review.
 
-If you have workspaces from before projects, they're listed under **Workspaces to convert**. See [Standalone workspaces](/docs/projects#standalone-workspaces).
-
 ## The inbox {#inbox}
 
 The inbox icon in the header (and in the IDE's title bar) counts the agents waiting for you, across all your projects: an agent that wants your approval to run a command or start another agent, or that has asked you a question. Open it to approve, deny or answer each one right there, or to jump to its chat, task or merge request. See [Approvals](/docs/tasks#approvals).

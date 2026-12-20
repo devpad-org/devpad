@@ -237,115 +237,22 @@ export interface WorkspaceLink {
   mergeRequestId: number
 }
 
-// A git repo found in a standalone workspace that could become a project.
-export interface DiscoveredRepo {
-  // Relative to /workspace; "." is /workspace itself.
-  path: string
-  branch: string
-  branchCount: number
-  // At most 200 of each are named.
-  branches: string[]
-  tagCount: number
-  tags: string[]
-  dirty: boolean
-  // Any credentials embedded in origin's URL are removed.
-  originUrl: string
-  originHadCredentials: boolean
-  originDefaultBranch: string
-  // Only local branches are imported: these exist only on origin, or are
-  // behind origin's copy.
-  remoteOnlyBranches: string[]
-  behindBranches: { name: string; behind: number }[]
-  // devpad needs the "devpad" remote name for its copies of project branches.
-  hasDevpadRemote: boolean
-}
-
-// A credential found in a workspace: what it is and where, never its value.
+// A credential devpad stripped from a workspace: what it was and where,
+// never its value.
 export interface CredentialItem {
   id: string
   kind: string
   location: string
 }
 
-// What a repo made from a workspace's files would hold.
-export interface ContentsPreview {
-  files: number
-  bytes: number
-  // Files that usually hold secrets, left out unless asked for.
-  sensitiveFiles: string[]
-  sensitiveCount: number
-  sensitiveBytes: number
-  junkPatterns: string[]
-  sensitivePatterns: string[]
-  maxBytes: number
-}
-
-// A credential devpad agreed to strip but could not, with why; the reason
-// holds no secret.
-export interface CredentialFailure extends CredentialItem {
-  reason: string
-}
-
-export interface RepoDiscovery {
-  repos: DiscoveredRepo[]
-  // Only set when the workspace has no repo at all.
-  contents?: ContentsPreview
-  // What a workspace converted in place must not keep.
-  credentials: CredentialItem[]
-  // Git config includes that were searched too.
-  credentialIncludes: string[]
-  // The search for repos stopped at its limit, so some may be unchecked.
-  credentialScanIncomplete: boolean
-}
-
-export interface ConvertInput extends ProjectInput {
-  // A repo from discovery; empty makes a repo from the workspace's files.
-  repoPath: string
-  includeSensitive: boolean
-  // IDs of the credentials the user agreed to strip; converting in place
-  // must name every one the workspace holds.
-  stripCredentials: string[]
-}
-
-// Which of devpad's SSH files were removed from a converted workspace. Kept
-// files (known_hosts, config) differ from what devpad wrote, so they were
-// left alone; devpad's key pair is always removed.
-export interface SSHCleanup {
-  removed: string[]
-  kept: string[]
-  absent: string[]
-}
-
-export interface ConvertResult {
-  project: Project
-  // The workspace became the project's workspace.
-  inPlace: boolean
-  // The converted workspace, now the project's; null when its repo was in a
-  // subdirectory and the workspace was left as it was.
-  workspace: ProjectWorkspace | null
-  ssh: SSHCleanup | null
-  // Set for a workspace converted in place.
-  stripped: CredentialItem[]
-  restartError: string
-  // The devpad SSH key the workspace held was replaced by publicKey.
-  keyRotated: boolean
-  publicKey: string
-  rotationError: string
-  // Set when devpad could not record a step, which may then have run twice.
-  progressError: string
-}
-
-// What converting a workspace in place did, kept on the project until the
-// user dismisses it, so a lost response loses nothing. Steps still pending
-// are finished by devpad.
+// What converting a workspace into the project in place did, back when
+// devpad had workspaces without a project, kept on the project until the
+// user dismisses it.
 export interface ConversionNotice {
-  finished: boolean
   stripped: CredentialItem[]
   // SSH files left in place because they differ from what devpad wrote.
   sshKept: string[]
-  restartPending: boolean
   restartError: string
-  rotationPending: boolean
   keyRotated: boolean
   publicKey: string
   rotationError: string
@@ -538,16 +445,6 @@ export const projectApi = {
     if (epoch !== undefined) query.set('epoch', epoch)
     const qs = query.toString()
     return apiClient.get(`/api/projects/${id}/git-activity${qs ? `?${qs}` : ''}`)
-  },
-
-  // Lists the repos in a standalone workspace that could become a project.
-  discoverConversion(workspaceId: number): Promise<RepoDiscovery> {
-    return apiClient.get(`/api/workspaces/${workspaceId}/conversion`)
-  },
-
-  // Makes a project from a standalone workspace.
-  convertWorkspace(workspaceId: number, input: ConvertInput): Promise<ConvertResult> {
-    return apiClient.post(`/api/workspaces/${workspaceId}/convert`, input)
   },
 
   // What converting a workspace into the project did, until dismissed.
