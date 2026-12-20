@@ -58,8 +58,9 @@ func (a *Adapter) Models() []domain.Model {
 		DefaultEffort:    defaultReasoningEffort,
 	}
 	// Mistral 5 (a public preview since December 2026) always reasons too, at
-	// low, high or max: its model cards name no other level and no way to
-	// turn reasoning off. High is its default.
+	// low, high or max: the API rejects every other level, "none" included,
+	// naming those three (Mistral's docs don't list them yet). Devpad sends
+	// high unless asked otherwise.
 	mistral5Thinking := domain.ThinkingCapability{
 		Supported:        true,
 		EnabledByDefault: true,
