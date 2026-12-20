@@ -146,7 +146,7 @@ export function createMockApi(opts = {}) {
   // ── Launcher ─────────────────────────────────────────────────────────────
   get('/api/projects', () => json({ projects: w.projects }))
   get('/api/projects/overview', () => json(w.projectOverview))
-  get('/api/workspaces', () => json({ workspaces: [...(ws() ? [ws()] : []), ...w.standaloneWorkspaces] }))
+  get('/api/workspaces', () => json({ workspaces: ws() ? [ws()] : [] }))
   get('/api/pull-requests/attention', () => json({ items: w.pullRequestAttention }))
   get('/api/ai/agent/attention', () => json({ items: ai.attentionItems }))
 
@@ -276,8 +276,7 @@ export function createMockApi(opts = {}) {
   get('/api/workspaces/:id', ({ params }) => {
     const id = Number(params[0])
     if (id === w.WORKSPACE_ID && ws()) return json({ workspace: ws() })
-    const other = w.standaloneWorkspaces.find((x) => x.id === id)
-    return other ? json({ workspace: other }) : notFound('no such workspace')
+    return notFound('no such workspace')
   })
   get('/api/workspaces/:id/files', ({ query }) => json({ entries: files.listDirectory(query.get('path') ?? '/workspace') }))
   get('/api/workspaces/:id/file', ({ query }) => {

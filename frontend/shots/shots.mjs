@@ -157,6 +157,10 @@ async function renderScreen(context, screen, theme, args, report) {
     const text = msg.text()
     // The mock answers 401 for the signed-out screen and 404 for files a change adds; the browser logs both.
     if (/Failed to load resource: the server responded with a status of (401|404)/.test(text)) return
+    // The phone says it is Safari, so Monaco works around WebKit's clipboard on each click: it hands
+    // clipboard.write a promise and cancels the last one. Safari refuses that write quietly; Chromium,
+    // which this is, rejects it with the cancellation, and Monaco logs it.
+    if (screen.device === 'phone' && /^%c\s+ERR color: \S+ Canceled: Canceled$/.test(text.split('\n')[0])) return
     errors.push(text.split('\n')[0].slice(0, 300))
   })
   page.on('pageerror', (err) => errors.push(`uncaught: ${String(err.message ?? err).split('\n')[0].slice(0, 300)}`))

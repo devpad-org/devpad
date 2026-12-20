@@ -186,20 +186,6 @@ export function workspace(status = 'running') {
   }
 }
 
-// Workspaces from before projects, which the launcher offers to convert.
-export const standaloneWorkspaces = [
-  {
-    id: 41,
-    name: 'old-prototype',
-    description: 'Checkout prototype from the spring hack week',
-    status: 'stopped',
-    containerId: '',
-    defaultAgentId: 'default',
-    createdAt: ago(days(230)),
-    updatedAt: ago(days(97)),
-  },
-]
-
 export const sandboxes = [
   { id: 21, name: 'storefront-task-104', status: 'running', kind: 'task', branch: 'task/104-zod-checkout-validation', projectId: 1, createdAt: ago(hours(2)), updatedAt: ago(8) },
   { id: 23, name: 'storefront-review-3', status: 'running', kind: 'review', branch: 'review/3-search-keyboard-nav', projectId: 1, createdAt: ago(40), updatedAt: ago(6) },
