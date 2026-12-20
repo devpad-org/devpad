@@ -143,6 +143,8 @@ func TestBudgetFor_ReturnsProviderModelDefaults(t *testing.T) {
 		{name: "mistral medium context", providerID: "mistral", modelID: "mistral-medium-3-5", wantBudget: 256000},
 		{name: "mistral large 3 context", providerID: "mistral", modelID: "mistral-large-2512", wantBudget: 256000},
 		{name: "mistral large 4 context", providerID: "mistral", modelID: "mistral-large-4-0", wantBudget: 1000000},
+		{name: "mistral 5 nano context", providerID: "mistral", modelID: "mistral-5-nano", wantBudget: 1000000},
+		{name: "mistral 5 flash context", providerID: "mistral", modelID: "mistral-5-flash", wantBudget: 1000000},
 		{name: "moonshot kimi k3 context", providerID: "moonshot", modelID: "kimi-k3", wantBudget: 1000000},
 		{name: "moonshot kimi k3.1 pro context", providerID: "moonshot", modelID: "kimi-k3.1-pro", wantBudget: 1000000},
 		{name: "minimax m4 context", providerID: "minimax", modelID: "MiniMax-M4", wantBudget: 1000000},
