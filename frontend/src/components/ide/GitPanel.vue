@@ -341,7 +341,7 @@ watch(
           <path d="M6 21V9a9 9 0 0 0 9 9" />
         </svg>
         Source Control
-        <DocLink topic="publishing" label="Publishing branches" />
+        <DocLink topic="publishing" label="Pushing branches" />
       </span>
       <div class="git-header-actions">
         <button class="git-icon-btn" @click="refresh()" title="Refresh" :disabled="loading">

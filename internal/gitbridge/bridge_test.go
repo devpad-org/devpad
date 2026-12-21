@@ -462,7 +462,7 @@ func TestPushesGoThroughThePublishRules(t *testing.T) {
 	}{
 		{project.ErrPublishProtected, "merge request"},
 		{project.ErrBranchInUse, "sandbox owns"},
-		{project.ErrBranchPublishing, "already being published"},
+		{project.ErrBranchPublishing, "already being pushed"},
 		{&agent.AgentError{StatusCode: 409, Message: "feature has commits the published branch lacks; merge devpad/feature first"}, "merge devpad/feature first"},
 		{errors.New("docker: container abc123 exploded"), "could not complete"},
 	}

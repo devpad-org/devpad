@@ -55,7 +55,7 @@ To run a pipeline, press **Run pipeline** on the **Pipelines** surface and pick 
 A pipeline's result counts only for the commits and jobs it tested, so devpad runs one again by itself whenever they change for a ticked branch or a merge request into one:
 
 - **A ticked branch** runs its new commit after each merge into it and each fast-forward from the upstream, the only ways a protected branch moves, and its current commit when you tick it.
-- **A merge request into a ticked branch** runs when it opens, whether a task's agent, you or the assistant opened it; when its branch gets new commits, from a task's agent finishing a round, a publish or `git push devpad` from your workspace, or, for a release such as `develop` into `main`, a merge into `develop` or a fast-forward of `develop` from the upstream; and when the ticked branch moves, since it then merges onto another commit. Ticking its target runs it too.
+- **A merge request into a ticked branch** runs when it opens, whether a task's agent, you or the assistant opened it; when its branch gets new commits, from a task's agent finishing a round, a push from your workspace, or, for a release such as `develop` into `main`, a merge into `develop` or a fast-forward of `develop` from the upstream; and when the ticked branch moves, since it then merges onto another commit. Ticking its target runs it too.
 - **Changing the pipeline setting** runs again the ticked branches and merge requests whose jobs come from it. Those with a pipeline file get the same jobs, so nothing runs for them.
 
 A merge request whose change touches the pipeline file runs [the pipeline it proposes](#proposed) at the same times. A pipeline devpad starts by itself says what started it, such as **Started when develop moved**; one you start says **Run by you**.
@@ -99,7 +99,7 @@ A job is queued, running, passed, failed, timed out, out of memory, error, cance
 
 In the IDE's **Git Graph**, a commit that a protected branch's pipeline tested shows that pipeline's status beside it, once for each branch that tested it, such as `develop` and later `main`. It is the branch's newest pipeline of that commit that is under way or has a result, so one cancelled or replaced never hides the result before it, and it is the result of the jobs the pipeline ran then: a ticked branch's badge on the Project page says whether the branch's current commit has a result with the jobs it has now. Hover over a status to see which pipeline it is and what it found. Pick the commit, and its card in **Source Control** lists the same pipelines; in your project workspace, pressing one opens it on the **Pipelines** surface.
 
-A merge request's pipelines never show on the graph: they test its branch merged onto its target, a commit the graph doesn't have, so their result isn't the branch's commit's own. See them on the merge request. Commits you haven't published have no pipelines.
+A merge request's pipelines never show on the graph: they test its branch merged onto its target, a commit the graph doesn't have, so their result isn't the branch's commit's own. See them on the merge request. Commits you haven't pushed have no pipelines.
 
 ## Merge requests {#merge-requests}
 

@@ -154,6 +154,10 @@ type ProjectWorkspaceService interface {
 	GitJobStarting(ctx context.Context, workspaceID int64, id string) (_ context.Context, done func())
 	BundleProjectBranch(ctx context.Context, userID, workspaceID int64, branch string) (io.ReadCloser, error)
 	ProjectBranchStatus(ctx context.Context, userID, workspaceID int64, branch string) (*agent.RepoBranchStatus, error)
+	// RecordProjectPush tells a project workspace that devpad took a push
+	// of its branch at sha, so devpad/<branch> and what the branch tracks
+	// read as git push leaves them.
+	RecordProjectPush(ctx context.Context, userID, workspaceID int64, branch, sha string) error
 	FetchProjectBranches(ctx context.Context, userID, workspaceID int64, branches []string, bundle io.Reader) ([]agent.RepoBranch, error)
 	// FetchProjectUpstreamBranches brings each branch's commits into a
 	// project workspace from one bundle of the upstream's copies, for git

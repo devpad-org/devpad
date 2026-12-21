@@ -42,7 +42,7 @@ You only need this page if you want to know why devpad behaves as it does. Every
 The canonical repo is the project's source of truth. No workspace mounts it, can reach it over the network, or holds a credential for it. Instead, devpad itself moves commits in and out as git bundles:
 
 - **Into a workspace**: when a workspace is made, devpad seeds it from the canonical repo. In your project workspace, `git fetch devpad` brings newer branches in.
-- **Out of a workspace**: when you press **Publish** (or run `git push devpad <branch>`), devpad pulls the branch out of your workspace, checks it against the project's rules, and writes it to the canonical repo. A task's agent hands its branch over the same way.
+- **Out of a workspace**: when you push a branch to the `devpad` remote, with **Push to devpad** or `git push devpad <branch>`, devpad pulls the branch out of your workspace, checks it against the project's rules, and writes it to the canonical repo. A task's agent hands its branch over the same way.
 - **Into a pipeline's jobs**: devpad bundles the commit a [pipeline](/docs/pipelines) tests, a branch's commit or a merge request's branch merged onto its target, in the canonical repo, and copies the bundle into each job's container before the job starts. Nothing comes back out but the job's exit status and output.
 - **To and from the upstream**: devpad syncs from the upstream when asked, and pushes protected branches to it when you choose to, from the repo container with your SSH key. See [Upstream](/docs/projects#upstream).
 
@@ -57,7 +57,7 @@ Each task and each review gets a sandbox: a fresh workspace seeded from the cano
 - it can't merge, close a merge request, push upstream or move a protected branch: those stay with you, unless you have devpad [merge automatically](/docs/branches#automatic-merges) what a review agent approves and, where a pipeline guards the branch, its pipeline passes, which devpad does itself, by its own rules;
 - it can't grade its own work: a merge request's [pipeline](/docs/pipelines#merge-requests) takes its jobs from the branch it merges into, never from the change, and runs them in containers no agent can reach.
 
-Your project workspace has no SSH key either. Its `devpad` and `origin` remotes look like ordinary git remotes, but they're served by devpad, which applies the same rules as the Publish button.
+Your project workspace has no SSH key either. Its `devpad` and `origin` remotes look like ordinary git remotes, but they're served by devpad, which applies the same rules as the **Push to devpad** button.
 
 ## AI runs {#ai-runs}
 

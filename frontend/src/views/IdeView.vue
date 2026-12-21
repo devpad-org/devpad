@@ -173,7 +173,7 @@ const surfaceGated = computed(() => workspaceGated.value || (!workspaceLive.valu
 const GATE_PURPOSES: Partial<Record<ActivityTab, string>> = {
   ai: 'chat with your assistant',
   explorer: 'browse and edit its files',
-  git: 'see its changes, commit and publish',
+  git: 'see its changes, commit and push',
   info: 'see its processes and resource usage',
   services: 'use its database services',
   agents: "check out an agent's branch",

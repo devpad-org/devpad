@@ -163,3 +163,49 @@ func handleRepoBranchStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, result)
 }
+
+// handleRepoPushed records in a project workspace that devpad took a push of
+// one of its branches at sha, leaving the repo as git push does: devpad/<branch>
+// moves to the commit pushed, which the workspace has since the push came
+// from it, and a branch that tracks nothing starts tracking devpad/<branch>,
+// as the remote helper has one do after its first push. A push from the IDE
+// goes to devpad without git, so the host asks this after each; git does the
+// same itself after a push through the devpad remote, which this then
+// leaves as it is. Neither touches HEAD, the index or the work tree.
+func handleRepoPushed(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), gitTimeout)
+	defer cancel()
+
+	branch := r.URL.Query().Get("branch")
+	if err := validateBranchName(ctx, branch, "branch"); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sha := r.URL.Query().Get("sha")
+	if !isFullHash(sha) {
+		writeErr(w, http.StatusBadRequest, "sha must be a full commit hash")
+		return
+	}
+	if gitExec(ctx, "rev-parse", "--git-dir") != nil {
+		writeErr(w, http.StatusConflict, "workspace has no repository")
+		return
+	}
+	if gitExec(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+branch) != nil {
+		writeErr(w, http.StatusNotFound, "branch not found: "+branch)
+		return
+	}
+	// A commit the workspace no longer has, as after a reset and a gc, is
+	// left for the next comparison with the project to fetch.
+	ref := "refs/remotes/" + sandboxBaseRemote + "/" + branch
+	if gitExec(ctx, "cat-file", "-e", sha+"^{commit}") == nil {
+		if out, err := gitOutput(ctx, "update-ref", "-m", "update by push", ref, sha); err != nil {
+			writeErr(w, http.StatusInternalServerError, "moving "+ref+": "+strings.TrimSpace(out))
+			return
+		}
+	}
+	if err := trackDevpadIfUntracked(ctx, branch); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, repoBranchResult{Branch: branch, SHA: sha})
+}

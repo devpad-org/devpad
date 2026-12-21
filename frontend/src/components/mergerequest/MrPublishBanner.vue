@@ -4,9 +4,9 @@ import MrIcon from '@/components/project/MrIcon.vue'
 import { plural } from './format'
 import { useMergeRequest } from './useMergeRequest'
 
-// Offers to publish commits the project workspace has on the merge request's
-// branch, so addressing a review doesn't mean finding the Publish button in
-// Source Control.
+// Offers to push commits the project workspace has on the merge request's
+// branch to devpad, so addressing a review doesn't mean finding the Push
+// button in Source Control.
 const { mr, busy, unpublishedCommits, workspaceDiverged, workspaceBranch, publishBlocked, latestAgentReview, rereviewModel, pendingAgentReview, taskWorking, publishWorkspaceCommits } = useMergeRequest()
 
 const canRereview = computed(() => Boolean(latestAgentReview.value) && !pendingAgentReview.value && !taskWorking.value)
@@ -17,7 +17,7 @@ const canRereview = computed(() => Boolean(latestAgentReview.value) && !pendingA
     <MrIcon name="branch" :size="14" class="banner-icon" />
     <p v-if="workspaceDiverged" class="banner-text">
       Your workspace's <span class="mono">{{ mr.sourceBranch }}</span> has {{ plural(unpublishedCommits, 'commit') }} this merge request
-      doesn't, but is missing {{ plural(workspaceBranch?.behind ?? 0, 'commit') }} it does. Publishing only fast-forwards: merge
+      doesn't, but is missing {{ plural(workspaceBranch?.behind ?? 0, 'commit') }} it does. A push to devpad must be a fast-forward: merge
       <span class="mono">devpad/{{ mr.sourceBranch }}</span> into your branch first, or, if you rebased it, replace the project's copy
       from Source Control.
     </p>
@@ -31,18 +31,18 @@ const canRereview = computed(() => Boolean(latestAgentReview.value) && !pendingA
           v-if="canRereview"
           class="btn btn-secondary btn-sm"
           :disabled="busy || !!publishBlocked"
-          :title="publishBlocked || (rereviewModel ? `Publish, then review the new commit with ${rereviewModel}` : 'Publish, then review the new commit')"
+          :title="publishBlocked || (rereviewModel ? `Push ${mr.sourceBranch} to devpad, then review the new commit with ${rereviewModel}` : `Push ${mr.sourceBranch} to devpad, then review the new commit`)"
           @click="publishWorkspaceCommits(true)"
         >
-          Publish and re-review
+          Push and re-review
         </button>
         <button
           class="btn btn-primary btn-sm"
           :disabled="busy || !!publishBlocked"
-          :title="publishBlocked || undefined"
+          :title="publishBlocked || `Push ${mr.sourceBranch} to devpad (git push devpad ${mr.sourceBranch})`"
           @click="publishWorkspaceCommits(false)"
         >
-          Publish
+          Push to devpad
         </button>
       </div>
     </template>

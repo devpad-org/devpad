@@ -380,12 +380,11 @@ export const projectApi = {
     return apiClient.post(`/api/projects/${id}/workspace/checkout?wait_ms=${waitMs}`, { branch, job })
   },
 
-  // Publishes a branch of the project workspace; existing branches only
-  // fast-forward.
-  // Publishes a branch of the project workspace, only adding to the
-  // project's copy. With replace, it replaces the project's copy with the
-  // branch, as after a rebase: the branch must be at sha, and the project's
-  // copy still at lease, the commit you agreed to replace.
+  // Publishes a branch of the project workspace, which its IDE calls a push
+  // to the devpad remote, only adding to the project's copy. With replace,
+  // it replaces the project's copy with the branch, as after a rebase: the
+  // branch must be at sha, and the project's copy still at lease, the commit
+  // you agreed to replace.
   publishBranch(id: number, branch: string, replace?: { sha: string; lease: string }): Promise<BranchResult> {
     return apiClient.post(`/api/projects/${id}/workspace/publish`, replace ? { branch, replace } : { branch })
   },

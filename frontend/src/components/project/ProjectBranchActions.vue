@@ -15,16 +15,18 @@ import { gitRefusedNotice, type GitWords } from '@/utils/gitResult'
 import { branchActionError } from './branchErrors'
 import { confirmDiscardKey } from '@/components/ide/ideShell'
 
-const UNCOMPARED = "Couldn't compare with the project, so devpad can't tell whether the branch is published."
+const UNCOMPARED = `Couldn't compare with ${DEVPAD_REMOTE}, so devpad can't tell whether the branch has been pushed.`
 
-// How the project workspace's branch stands against the project's copy, and
-// the one thing to do about it: publish, pull, or start a branch. A branch
-// that has diverged from the project's copy, as after a rebase, can replace
-// it instead, once you agree to drop what the project's copy has. Below it,
-// the branch's merge request and ways to bring in the latest of the branch
-// it merges into: merging it in, or rebasing onto it. The comparison is the
-// project branch store's, which the Git graph and the status bar count from
-// too, and its notices are the workspace git store's.
+// How the project workspace's branch stands against the project's copy,
+// devpad/<branch>, and the one thing to do about it: push, pull, or start a
+// branch. Its push is the project branch store's, which the Git graph's
+// Push runs too. A branch that has diverged from the project's copy, as
+// after a rebase, can replace it instead, once you agree to drop what the
+// project's copy has. Below it, the branch's merge request and ways to bring
+// in the latest of the branch it merges into: merging it in, or rebasing
+// onto it. The comparison is the project branch store's, which the Git graph
+// and the status bar count from too, and its notices are the workspace git
+// store's.
 const props = defineProps<{
   workspaceId: number
   // The checked-out branch; '' or 'HEAD' when detached.
@@ -44,7 +46,9 @@ const confirmDiscard = inject(confirmDiscardKey, () => Promise.resolve(true))
 const compared = useProjectBranchStore()
 const { status, error: statusError } = storeToRefs(compared)
 const load = compared.load
-const busy = ref<'' | 'publish' | 'pull' | 'update' | 'rebase' | 'mr' | 'replace'>('')
+const busy = ref<'' | 'pull' | 'update' | 'rebase' | 'mr' | 'replace'>('')
+// An action of the card's is running, or a push from anywhere.
+const working = computed(() => busy.value !== '' || compared.pushing)
 // Replacing the project's copy waits for the user to confirm it, with what
 // it drops and what else follows the branch. What confirming it replaces:
 // where it was asked, the commit to publish, and the project's commit it
@@ -63,6 +67,8 @@ const mrTarget = ref('')
 const mrInput = ref<HTMLInputElement | null>(null)
 
 const defaultBranch = computed(() => store.project?.defaultBranch ?? 'main')
+// The project's copy of the branch, as the devpad remote names it.
+const remoteBranch = computed(() => `${DEVPAD_REMOTE}/${props.branch}`)
 const detached = computed(() => props.branch === '' || props.branch === 'HEAD')
 // Protected branches, the default among them, change only through merges.
 const onProtected = computed(() => store.isProtected(props.branch))
@@ -79,21 +85,24 @@ const mergeBlocked = computed(() => git.whyNot('merge'))
 // Why this branch can't be rebased now. Until the comparison with the project
 // has loaded, whether it is published, and so needs a warning, is unknown.
 const rebaseBlocked = computed(() => {
-  if (!status.value) return statusError.value ? UNCOMPARED : 'Comparing with the project…'
+  if (!status.value) return statusError.value ? UNCOMPARED : `Comparing with ${DEVPAD_REMOTE}…`
   return git.whyNot('rebase')
 })
-// Why the branch can't be published now.
-const publishBlocked = computed(() => git.whyNotPublish())
+// Why the branch can't be pushed now, such as while a commit runs.
+const pushBlocked = computed(() => compared.pushBlocked)
+// Why a push replacing the project's copy can't start now: what holds the
+// repo. The comparison already says the branch diverged.
+const replaceBlocked = computed(() => git.whyNotPublish())
 const primaryBlocked = computed(() => {
   switch (view.value.primary) {
     case 'pull': return mergeBlocked.value
-    case 'publish': return publishBlocked.value
+    case 'push': return pushBlocked.value
     default: return ''
   }
 })
 
 type Tone = 'neutral' | 'pending' | 'synced' | 'attention'
-type Primary = 'publish' | 'pull' | 'branch' | null
+type Primary = 'push' | 'pull' | 'branch' | null
 
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`
@@ -107,15 +116,15 @@ const view = computed<{ tone: Tone; title: string; detail: string; primary: Prim
   const s = status.value
   if (!s) {
     return statusError.value
-      ? { tone: 'neutral', title: "Couldn't compare with the project", detail: statusError.value, primary: onProtected.value ? 'branch' : 'publish' }
-      : { tone: 'neutral', title: 'Comparing with the project…', detail: '', primary: null }
+      ? { tone: 'neutral', title: `Couldn't compare with ${DEVPAD_REMOTE}`, detail: statusError.value, primary: onProtected.value ? 'branch' : 'push' }
+      : { tone: 'neutral', title: `Comparing with ${DEVPAD_REMOTE}…`, detail: '', primary: null }
   }
   if (onProtected.value) {
     if (s.behind > 0) {
-      return { tone: 'pending', title: `${plural(s.behind, 'new commit')} on the project`, detail: `Pull them into your ${props.branch}.`, primary: 'pull' }
+      return { tone: 'pending', title: `${plural(s.behind, 'new commit')} on ${remoteBranch.value}`, detail: `Pull them into your ${props.branch}.`, primary: 'pull' }
     }
     if (s.ahead > 0) {
-      return { tone: 'attention', title: `${plural(s.ahead, 'commit')} only on your ${props.branch}`, detail: `${props.branch} changes only through merge requests. Move them to a new branch.`, primary: 'branch' }
+      return { tone: 'attention', title: `${plural(s.ahead, 'commit')} only on your ${props.branch}`, detail: `${props.branch} changes only through merge requests, so they can't be pushed. Move them to a new branch.`, primary: 'branch' }
     }
     const kind = props.branch === defaultBranch.value ? 'the default branch' : 'a protected branch'
     return { tone: 'neutral', title: `${props.branch} is ${kind}`, detail: 'It changes through merge requests. Start a branch to make changes.', primary: 'branch' }
@@ -124,30 +133,30 @@ const view = computed<{ tone: Tone; title: string; detail: string; primary: Prim
     return {
       tone: 'attention',
       title: 'An agent owns this branch',
-      detail: s.behind > 0 ? `It has pushed ${plural(s.behind, 'commit')} you don't have yet.` : "You can follow its work here, but you can't publish to it.",
+      detail: s.behind > 0 ? `It has pushed ${plural(s.behind, 'commit')} you don't have yet.` : "You can follow its work here, but you can't push to it.",
       primary: s.behind > 0 ? 'pull' : null,
     }
   }
   if (!s.published) {
-    return { tone: 'pending', title: 'Only in this workspace', detail: 'Publish it so the project and its agents can see it.', primary: 'publish' }
+    return { tone: 'pending', title: `Not on ${DEVPAD_REMOTE} yet`, detail: 'Push it so the project and its agents can see it.', primary: 'push' }
   }
   if (s.ahead > 0 && s.behind > 0) {
-    return { tone: 'attention', title: 'Diverged from the project', detail: `${plural(s.ahead, 'commit')} to publish and ${s.behind} to pull. Pull first, unless you rebased it: then replace the project's copy, since pulling brings back the commits the rebase replaced.`, primary: 'pull' }
+    return { tone: 'attention', title: `Diverged from ${remoteBranch.value}`, detail: `${plural(s.ahead, 'commit')} to push and ${s.behind} to pull. Pull first, unless you rebased it: then replace the project's copy, since pulling brings back the commits the rebase replaced.`, primary: 'pull' }
   }
   if (s.ahead > 0) {
-    return { tone: 'pending', title: `${plural(s.ahead, 'commit')} to publish`, detail: "The project's copy doesn't have them yet.", primary: 'publish' }
+    return { tone: 'pending', title: `${plural(s.ahead, 'commit')} to push`, detail: `${remoteBranch.value} doesn't have ${s.ahead === 1 ? 'it' : 'them'} yet.`, primary: 'push' }
   }
   if (s.behind > 0) {
-    return { tone: 'pending', title: `${plural(s.behind, 'new commit')} on the project`, detail: 'Pull them to catch up.', primary: 'pull' }
+    return { tone: 'pending', title: `${plural(s.behind, 'new commit')} on ${remoteBranch.value}`, detail: 'Pull them to catch up.', primary: 'pull' }
   }
-  return { tone: 'synced', title: 'Up to date with the project', detail: '', primary: null }
+  return { tone: 'synced', title: `Up to date with ${remoteBranch.value}`, detail: '', primary: null }
 })
 
 const canStartMr = computed(() => !detached.value && mrTargets.value.length > 0 && !status.value?.sandboxOwned)
-// A protected branch can't be published, so its merge request proposes the
+// A protected branch can't be pushed, so its merge request proposes the
 // project's copy as it is.
-const publishForMr = computed(() => !onProtected.value && (!status.value?.published || ahead.value > 0))
-const mrBlocked = computed(() => (publishForMr.value ? publishBlocked.value : ''))
+const pushForMr = computed(() => !onProtected.value && (!status.value?.published || ahead.value > 0))
+const mrBlocked = computed(() => (pushForMr.value ? pushBlocked.value : ''))
 const showUpdate = computed(() => !detached.value && !onProtected.value && !status.value?.sandboxOwned)
 // A branch that has diverged from the project's copy, as after a rebase,
 // can replace it, which a branch an agent owns or a protected one never
@@ -159,26 +168,6 @@ const canReplace = computed(() => {
 
 function begin(action: typeof busy.value) {
   busy.value = action
-}
-
-async function publishCurrent() {
-  if (store.projectId === null) return
-  if (publishBlocked.value) throw new Error(publishBlocked.value)
-  const res = await projectApi.publishBranch(store.projectId, props.branch)
-  git.notify({ tone: 'success', text: `Published ${res.branch} to the project (${res.sha.slice(0, 7)})` })
-}
-
-async function publish() {
-  begin('publish')
-  try {
-    await publishCurrent()
-    void store.refresh()
-  } catch (e) {
-    git.notify({ tone: 'error', text: branchActionError(e, 'Failed to publish the branch') })
-  } finally {
-    busy.value = ''
-    void load()
-  }
 }
 
 type Update = 'merge' | 'rebase'
@@ -335,10 +324,10 @@ async function askToRewrite(start: Start, base: string, head: string | undefined
 function rebasePublishedText(branch: string, unsure: boolean): string {
   const holders = store.branchHolders(branch)
   const owned = holders.some((h) => h.kind === 'sandbox')
-    ? ` An agent's sandbox owns ${branch}, so you can't publish it while the sandbox is there.`
+    ? ` An agent's sandbox owns ${branch}, so you can't push it while the sandbox is there.`
     : ''
   const unknown = unsure ? " Devpad couldn't check what else uses the branch." : ''
-  return `Rebasing rewrites the commits the project already has of ${branch}. Once rebased, publishing it replaces the project's copy, which devpad asks you about first.${followers(branch, holders)}${owned}${unknown} Pulling instead brings back the commits the rebase replaced.`
+  return `Rebasing rewrites the commits ${DEVPAD_REMOTE}/${branch} already has. Once rebased, pushing it means replacing the project's copy, which devpad asks you about first.${followers(branch, holders)}${owned}${unknown} Pulling instead brings back the commits the rebase replaced.`
 }
 
 // What follows the branch from the project, which replacing its copy
@@ -390,7 +379,7 @@ async function confirmReplace() {
   if (git.workspaceId !== start.workspaceId || git.status?.branch !== start.branch) return
   begin('replace')
   try {
-    if (publishBlocked.value) throw new Error(publishBlocked.value)
+    if (replaceBlocked.value) throw new Error(replaceBlocked.value)
     const res = await projectApi.publishBranch(store.projectId, start.branch, { sha, lease })
     git.notify({ tone: 'success', text: `Replaced the project's ${res.branch} with yours (${res.sha.slice(0, 7)})` })
     void store.refresh()
@@ -441,7 +430,7 @@ function cancelRebase() {
 
 function runPrimary() {
   switch (view.value.primary) {
-    case 'publish': return publish()
+    case 'push': return compared.push()
     case 'pull': return pull()
     case 'branch': return emit('newBranch')
   }
@@ -461,13 +450,13 @@ function startMr() {
   void nextTick(() => mrInput.value?.select())
 }
 
-// Publishes the branch if it has unpublished commits, then opens a merge
-// request for it.
+// Pushes the branch if it has commits devpad doesn't, then opens a merge
+// request for it. A push that fails says why itself.
 async function createMr() {
   if (store.projectId === null || !mrTitle.value.trim() || !mrTarget.value) return
   begin('mr')
   try {
-    if (publishForMr.value) await publishCurrent()
+    if (pushForMr.value && !(await compared.push())) return
     const res = await mergeRequestApi.create(store.projectId, {
       title: mrTitle.value.trim(),
       description: '',
@@ -487,12 +476,22 @@ async function createMr() {
 
 const mrSubmitLabel = computed(() => {
   if (busy.value === 'mr') return 'Opening…'
-  return publishForMr.value ? 'Publish and open' : 'Open'
+  return pushForMr.value ? 'Push and open' : 'Open'
+})
+
+// What the primary action does, in git's words where it is git's.
+const primaryTitle = computed(() => {
+  switch (view.value.primary) {
+    case 'push': return `Push ${props.branch} to ${DEVPAD_REMOTE} (git push ${DEVPAD_REMOTE} ${props.branch})`
+    case 'pull': return `Pull ${remoteBranch.value} into ${props.branch}`
+    case 'branch': return 'Start a branch from here'
+    default: return undefined
+  }
 })
 
 const primaryLabel = computed(() => {
   switch (view.value.primary) {
-    case 'publish': return busy.value === 'publish' ? 'Publishing…' : 'Publish'
+    case 'push': return compared.pushing ? 'Pushing…' : `Push to ${DEVPAD_REMOTE}`
     case 'pull': return busy.value === 'pull' ? 'Pulling…' : behind.value > 0 ? `Pull ${behind.value}` : 'Pull'
     case 'branch': return 'New branch'
     default: return ''
@@ -526,7 +525,7 @@ onUnmounted(() => resume?.())
         <svg v-if="view.tone === 'synced'" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
           <path d="M20 6 9 17l-5-5" />
         </svg>
-        <svg v-else-if="view.primary === 'publish'" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <svg v-else-if="view.primary === 'push'" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 19V5" /><path d="m5 12 7-7 7 7" />
         </svg>
         <svg v-else-if="view.primary === 'pull'" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -540,22 +539,20 @@ onUnmounted(() => resume?.())
           <path d="m3.3 7 8.7 5 8.7-5" /><path d="M12 22V12" />
         </svg>
       </span>
-      <div class="project-state-text">
-        <span class="project-state-title">{{ view.title }}</span>
-        <span v-if="view.detail" class="project-state-detail">{{ view.detail }}</span>
-      </div>
+      <span class="project-state-title">{{ view.title }}</span>
       <button
         v-if="view.primary"
         type="button"
         class="project-primary"
         :class="{ quiet: view.primary === 'branch' }"
-        :disabled="!!busy || !!primaryBlocked"
-        :title="primaryBlocked || undefined"
+        :disabled="working || !!primaryBlocked"
+        :title="primaryBlocked || primaryTitle"
         @click="runPrimary"
       >
-        <span v-if="busy === view.primary" class="spinner" />
+        <span v-if="view.primary === 'push' ? compared.pushing : busy === view.primary" class="spinner" />
         {{ primaryLabel }}
       </button>
+      <span v-if="view.detail" class="project-state-detail">{{ view.detail }}</span>
     </div>
 
     <form v-if="showMrForm && !openMr" class="mr-form" @submit.prevent="createMr" @keydown.esc="showMrForm = false">
@@ -577,7 +574,7 @@ onUnmounted(() => resume?.())
         <button
           type="submit"
           class="mr-btn mr-btn--primary"
-          :disabled="!!busy || !mrTitle.trim() || !!mrBlocked"
+          :disabled="working || !mrTitle.trim() || !!mrBlocked"
           :title="mrBlocked || undefined"
         >
           {{ mrSubmitLabel }}
@@ -604,7 +601,7 @@ onUnmounted(() => resume?.())
           v-else
           type="button"
           class="project-link"
-          :disabled="!!busy"
+          :disabled="working"
           :title="`Ask to merge ${branch} into a protected branch`"
           @click="startMr"
         >
@@ -617,13 +614,13 @@ onUnmounted(() => resume?.())
       <div v-if="canReplace" class="project-update">
         <span class="project-update-label">
           Rebased it?
-          <DocLink topic="rebasingPublished" label="Rebasing a published branch" />
+          <DocLink topic="rebasingPublished" label="Rebasing a pushed branch" />
         </span>
         <button
           type="button"
           class="project-update-btn"
-          :disabled="!!busy || !!publishBlocked"
-          :title="publishBlocked || `Replace the project's ${branch} with yours, dropping the commits only it has`"
+          :disabled="working || !!replaceBlocked"
+          :title="replaceBlocked || `Replace the project's ${branch} with yours, dropping the commits only it has`"
           @click="askToReplace"
         >
           <span v-if="busy === 'replace'" class="spinner" />
@@ -638,7 +635,7 @@ onUnmounted(() => resume?.())
         <button
           type="button"
           class="project-update-btn"
-          :disabled="!!busy || !!mergeBlocked"
+          :disabled="working || !!mergeBlocked"
           :title="mergeBlocked || `Fetch the project's ${baseBranch} and merge it into ${branch}`"
           @click="updateFromBase('merge')"
         >
@@ -648,7 +645,7 @@ onUnmounted(() => resume?.())
         <button
           type="button"
           class="project-update-btn"
-          :disabled="!!busy || !!rebaseBlocked"
+          :disabled="working || !!rebaseBlocked"
           :title="rebaseBlocked || `Fetch the project's ${baseBranch} and replay ${branch}'s commits on top of it`"
           @click="rebaseOntoBase"
         >
@@ -669,7 +666,7 @@ onUnmounted(() => resume?.())
     />
     <ConfirmModal
       :show="rebaseWarning !== ''"
-      title="Rebase a published branch"
+      title="Rebase a pushed branch"
       :message="rebaseWarning"
       confirm-label="Rebase anyway"
       @confirm="confirmRebase"
@@ -703,14 +700,22 @@ onUnmounted(() => resume?.())
   --tone-bg: var(--attention-bg);
 }
 
+/* The title beside its action, and under both the detail, which names
+   branches in full, so it has the card's width. */
 .project-state {
-  display: flex;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  grid-template-areas:
+    'icon title action'
+    'icon detail detail';
   align-items: center;
-  gap: 10px;
+  column-gap: 10px;
+  row-gap: 1px;
   padding: var(--space-2) var(--space-2) var(--space-2) 10px;
 }
 
 .project-state-icon {
+  grid-area: icon;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -722,21 +727,16 @@ onUnmounted(() => resume?.())
   color: var(--tone);
 }
 
-.project-state-text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
 .project-state-title {
+  grid-area: title;
+  min-width: 0;
   font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-primary);
 }
 
 .project-state-detail {
+  grid-area: detail;
   font-size: var(--font-size-2xs);
   line-height: 1.35;
   color: var(--text-tertiary);
@@ -744,6 +744,7 @@ onUnmounted(() => resume?.())
 }
 
 .project-primary {
+  grid-area: action;
   display: inline-flex;
   align-items: center;
   gap: 5px;

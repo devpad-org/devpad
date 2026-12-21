@@ -28,7 +28,7 @@ Opening a project opens its IDE. The activity bar on the left switches between:
 
 - **AI**: the [assistant](/docs/tasks#the-assistant), working in your workspace with you.
 - **Explorer**: the files in `/workspace`.
-- **Source Control**: changes, commits, branches, and [publishing](/docs/branches#publishing).
+- **Source Control**: changes, commits, branches, and [pushing](/docs/branches#publishing).
 - **Tasks**, **Merge requests** and **Agents**: the board, the project's merge requests, and the agents' runs.
 - **Pipelines**: the project's [pipelines](/docs/pipelines), each with its jobs and their output, and **Run pipeline** to start one on a protected branch. Devpad also [runs them by itself](/docs/pipelines#automatic-runs) on the branches ticked under **Run pipelines** and on the merge requests into them, which [merge only once their pipeline passes](/docs/pipelines#merge-gate).
 - **Workspace Info**: the container's status and processes, with buttons to restart and stop it.
@@ -45,7 +45,7 @@ The terminal is at the bottom, beside the [Run panel](#run-configurations) under
 
 Your project workspace is a container with a git checkout of the project in `/workspace`. Work in it as you would locally: edit, run, commit, switch branches. Two git remotes connect it to the project:
 
-- **`devpad`** is the project. `git fetch devpad` brings its branches in as `devpad/<branch>`, and `git push devpad <branch>` [publishes](/docs/branches#publishing) a branch. A plain `git pull` and `git push` use it.
+- **`devpad`** is the project. `git fetch devpad` brings its branches in as `devpad/<branch>`, and `git push devpad <branch>` [pushes](/docs/branches#publishing) a branch to the project. A plain `git pull` and `git push` use it.
 - **`origin`**, when the project has an upstream, is a read-only view of the upstream. See [Upstream](#upstream).
 
 Your workspace has no SSH key and no direct access to the project's repo: devpad moves commits in and out, and applies the project's rules as it does. See [How devpad works](/docs/how-it-works#where-code-lives).
@@ -87,7 +87,7 @@ A project's upstream is the repository on GitHub, GitLab or elsewhere that it wa
 
 - **Syncing** fetches the upstream and fast-forwards the project's protected branches that are strictly behind it. It never creates, deletes or force-moves a branch. Sync with **Sync from upstream** in the **Protected branches** card on the Project page, or with `git fetch origin` in your workspace; `git fetch devpad` syncs too when the last sync is over a minute old, and so does starting a task in a [contribution project](/docs/forges#contribution-projects).
 - **Pushing** sends a protected branch upstream: tick **Push … upstream** when merging, or press **Push** beside the branch in the Protected branches card. Any other branch is pushed only when you [open a pull request](/docs/forges#pull-requests) from its merge request, to your fork or to the upstream. A [contribution project](/docs/forges#contribution-projects), whose changes land through pull requests, pushes no protected branch: they move only by syncing.
-- In your workspace, `origin` shows the upstream's branches as `origin/<branch>`. Pushing to it is refused: publish to `devpad` and let devpad push upstream.
+- In your workspace, `origin` shows the upstream's branches as `origin/<branch>`. Pushing to it is refused: push to `devpad` and let devpad push upstream.
 - If a protected branch has diverged from the upstream, merge `origin/<branch>` into a branch in your workspace and open a merge request into it.
 
 You can add, change or remove the upstream with **Edit project**. Changing it forgets what was synced from the old one, and the project's [fork](/docs/forges#fork) unless the new URL names the same repository; removing it makes the project local only. A contribution project keeps an upstream on github.com or gitlab.com until you turn its setting off. If the upstream is your fork, the **Forge repository** card can make the repository it's a fork of the upstream instead: see [Contributing from your fork](/docs/forges#contributing-from-your-fork).

@@ -222,7 +222,7 @@ type MoveCause string
 
 const (
 	// MovePublished is the project workspace publishing an unprotected
-	// branch, by the Publish button or git push devpad.
+	// branch, by the IDE's Push button or git push devpad.
 	MovePublished MoveCause = "published"
 	// MoveFastForwarded is a sync from the upstream fast-forwarding a
 	// protected branch.

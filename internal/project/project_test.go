@@ -530,6 +530,10 @@ type fakeWorkspaces struct {
 	// fetch of the branch moves its devpad/ copy to fetchedSHA.
 	branchStatus map[string]agent.RepoBranchStatus
 	fetchedSHA   map[string]string
+	// pushes records each push told to a project workspace as
+	// "id branch@sha"; pushErr fails the telling.
+	pushes  []string
+	pushErr error
 }
 
 func newFakeWorkspaces() *fakeWorkspaces {
@@ -715,6 +719,16 @@ func (f *fakeWorkspaces) FetchProjectUpstreamBranches(_ context.Context, _, id i
 		out[i] = agent.RepoBranch{Branch: "origin/" + branch}
 	}
 	return out, nil
+}
+
+func (f *fakeWorkspaces) RecordProjectPush(_ context.Context, _, id int64, branch, sha string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pushErr != nil {
+		return f.pushErr
+	}
+	f.pushes = append(f.pushes, fmt.Sprintf("%d %s@%s", id, branch, sha))
+	return nil
 }
 
 func (f *fakeWorkspaces) ProjectBranchStatus(_ context.Context, _, _ int64, branch string) (*agent.RepoBranchStatus, error) {

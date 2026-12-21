@@ -36,7 +36,7 @@ var (
 	// ErrBranchPublishing refuses claiming a branch while it is being
 	// published from the project workspace. It is temporary, so callers may
 	// retry.
-	ErrBranchPublishing = errors.New("branch is being published from the project workspace")
+	ErrBranchPublishing = errors.New("branch is being pushed from the project workspace")
 	// ErrDeleting refuses new sandboxes, publishes and the project workspace
 	// while the project is being deleted.
 	ErrDeleting = errors.New("project is being deleted")
@@ -46,7 +46,7 @@ var (
 	ErrProtectedBranch = errors.New("sandboxes cannot own a protected branch")
 	// ErrPublishProtected refuses publishing a protected branch from the
 	// project workspace; it only moves through a merge.
-	ErrPublishProtected = errors.New("protected branches cannot be published; merge into them through a merge request")
+	ErrPublishProtected = errors.New("protected branches can't be pushed to; merge into them through a merge request")
 	ErrNoWorkspace      = errors.New("project has no workspace yet")
 	ErrInvalidInput     = errors.New("invalid input")
 	ErrNoUpstream       = errors.New("the project has no upstream")

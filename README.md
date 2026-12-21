@@ -150,7 +150,7 @@ Each user can generate an ED25519 SSH key pair from the same page. The private k
 
 Work happens in projects. Each project has a canonical repo in its own container, one workspace for you, and sandboxes for its AI agents. None of a project's workspaces ever receive your SSH key: devpad moves commits between them and the canonical repo itself, and pushes upstream from the repo container with your key. A project without an upstream is a scratch project that starts from an empty repo.
 
-In a project workspace's terminal, `git fetch devpad` brings in the project's branches as `devpad/<branch>`, and `git push devpad <branch>` publishes a branch just like the Publish button: never the default branch (that only changes through a merge request), never a branch an agent's sandbox owns, and only as a fast-forward. The IDE assistant can push the same way, and the IDE shows every push.
+In a project workspace's terminal, `git fetch devpad` brings in the project's branches as `devpad/<branch>`, and `git push devpad <branch>` pushes a branch to the project just like Source Control's Push button: never the default branch (that only changes through a merge request), never a branch an agent's sandbox owns, and only as a fast-forward. The IDE assistant can push the same way, and the IDE shows every push.
 
 Devpad no longer has workspaces that belong to no project, which held your SSH key: before upgrading from a version that had them, convert each into a project or delete it there. This version refuses to start on a database that still holds one, or a conversion that never finished, and says which.
 

@@ -107,7 +107,7 @@ export function pushSummary(push: Push, commits: number, branch: string): string
     case 'task':
       return commits ? `Task agent added ${plural(commits, 'commit')}` : `Task agent moved ${branch} to ${head}`
     case 'workspace':
-      return commits ? `Published ${plural(commits, 'commit')} from the project workspace` : `Published ${head} from the project workspace`
+      return commits ? `Pushed ${plural(commits, 'commit')} from the project workspace` : `Pushed ${head} from the project workspace`
     case 'upstream':
       return commits ? `Fast-forwarded ${branch} by ${plural(commits, 'commit')} from the upstream` : `Fast-forwarded ${branch} to ${head} from the upstream`
     case 'pull_request':

@@ -129,6 +129,7 @@ func main() {
 	authedMux.HandleFunc("GET /api/repo/upstream/refs", handleRepoUpstreamRefs)
 	authedMux.HandleFunc("PUT /api/repo/upstream", handleRepoSetUpstream)
 	authedMux.HandleFunc("GET /api/repo/branch-status", handleRepoBranchStatus)
+	authedMux.HandleFunc("POST /api/repo/pushed", handleRepoPushed)
 
 	// Git bridge: devpad polls for git-remote-devpad's requests.
 	authedMux.HandleFunc("GET /api/git-bridge/requests", bridge.handlePoll)

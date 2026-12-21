@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"regexp"
 	"sync"
 	"time"
@@ -393,7 +394,23 @@ func (s *service) publishWorkspaceBranch(ctx context.Context, userID, projectID 
 	// Told while the branch is still held for this publish, so its
 	// publishes are told in order.
 	s.branchMoved(ctx, BranchMove{UserID: userID, ProjectID: p.ID, Branch: branch, SHA: published.SHA, Cause: MovePublished})
+	s.recordPush(ctx, p.ID, userID, ws.ID, branch, published.SHA)
 	return published, nil
+}
+
+// recordPush leaves the workspace's devpad/<branch>, and what the branch
+// tracks, as git push would: the IDE's push doesn't go through git, so
+// without it a later git pull in a terminal finds nothing to pull from. A
+// push through the devpad remote does the same itself. Only what the
+// workspace shows depends on it, so the push stands whatever happens here,
+// and an agent from before it (404) is left as it is.
+func (s *service) recordPush(ctx context.Context, projectID, userID, workspaceID int64, branch, sha string) {
+	err := s.workspaces.RecordProjectPush(ctx, userID, workspaceID, branch, sha)
+	var agentErr *agent.AgentError
+	if err == nil || (errors.As(err, &agentErr) && agentErr.StatusCode == http.StatusNotFound) {
+		return
+	}
+	log.Printf("project %d: recording the push of %s in workspace %d: %v", projectID, branch, workspaceID, err)
 }
 
 // WorkspaceBranchStatus compares a branch of the project workspace with the

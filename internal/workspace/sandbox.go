@@ -204,6 +204,17 @@ func (s *service) ProjectBranchStatus(ctx context.Context, userID, workspaceID i
 	return c.RepoBranchStatus(ctx, branch)
 }
 
+// RecordProjectPush tells a project workspace that devpad took a push of its
+// branch at sha: devpad/<branch> moves there, and a branch that tracks
+// nothing starts tracking it, as git push leaves them.
+func (s *service) RecordProjectPush(ctx context.Context, userID, workspaceID int64, branch, sha string) error {
+	_, c, err := s.projectWorkspaceAgent(ctx, userID, workspaceID)
+	if err != nil {
+		return err
+	}
+	return c.RepoPushed(ctx, branch, sha)
+}
+
 // BundleProjectBranch streams a bundle of a local branch of a project
 // workspace. The caller picks the branch and must treat the bundle as
 // untrusted, and must close it.

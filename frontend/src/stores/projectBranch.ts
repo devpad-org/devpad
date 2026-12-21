@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { projectApi, type WorkspaceBranchStatus } from '@/api/projects'
+import { projectApi, type BranchResult, type WorkspaceBranchStatus } from '@/api/projects'
 import { branchActionError } from '@/components/project/branchErrors'
 import { useActiveProjectStore } from './activeProject'
 import { useWorkspaceGitStore } from './workspaceGit'
@@ -10,18 +10,26 @@ const REFRESH_INTERVAL_MS = 10000
 // The remote a project workspace's repo has the project's branches as.
 export const DEVPAD_REMOTE = 'devpad'
 
-// Commits to publish, and to pull.
+// Commits to push, and to pull.
 export interface BranchCounts {
   ahead: number
   behind: number
 }
 
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`
+}
+
 // How the branch checked out in the project's workspace stands against the
-// project's copy of it: the one comparison every count of commits to publish
-// or pull in the project's IDE is read from, so the branch's card, the Git
-// graph's Push and Pull and the status bar never disagree. Git's own count
-// is against the branch's upstream as last fetched, which lags the project
-// and says nothing of a branch the project doesn't have yet.
+// project's copy of it, devpad/<branch>: the one comparison every count of
+// commits to push or pull in the project's IDE is read from, so the branch's
+// card, the Git graph's Push and Pull and the status bar never disagree.
+// Git's own count is against the branch's upstream as last fetched, which
+// lags the project and says nothing of a branch the project doesn't have
+// yet.
+//
+// It also pushes the branch to the devpad remote, for the branch's card and
+// the Git graph alike, so the two are one action under one name.
 //
 // It compares again when the branch changes, whenever the workspace git store
 // says HEAD may have moved or git status reads a new HEAD or count (as after
@@ -50,7 +58,7 @@ export const useProjectBranchStore = defineStore('projectBranch', () => {
   // What the comparison is of, which a change of ends.
   const subject = computed(() => `${project.projectId ?? ''}\n${git.workspaceId}\n${branch.value}`)
 
-  // Commits to publish and to pull. On a branch in a project's IDE, only
+  // Commits to push and to pull. On a branch in a project's IDE, only
   // ever the project's count, and null until a comparison of the branch is
   // in or when the last one failed (error says why): git's would be wrong
   // there. Elsewhere, and with HEAD detached, git's own.
@@ -141,7 +149,64 @@ export const useProjectBranchStore = defineStore('projectBranch', () => {
     }
   }
 
-  return { status, error, branch, counts, load, follow, pause }
+  // A push of the checked-out branch is under way, from wherever it was
+  // asked.
+  const pushing = ref(false)
+
+  // Why the checked-out branch can't be pushed to devpad now, or '' when it
+  // can: what devpad would refuse, as far as the comparison shows, and
+  // anything at work in the repo. A push takes the branch's commits as they
+  // are, so it waits while devpad commits, merges, rebases, pulls or
+  // switches branches here. Until the comparison is in, whether there is
+  // anything to push is unknown; when it couldn't be had, devpad decides.
+  const pushBlocked = computed(() => {
+    const name = branch.value
+    if (project.projectId === null || name === '') return 'Switch to a branch to push it'
+    if (project.isProtected(name)) return `${name} is protected: it changes only through merge requests`
+    const busy = git.whyNotPublish()
+    if (busy) return busy
+    const compared = status.value?.branch === name ? status.value : null
+    if (!compared) return error.value ? '' : `Comparing with ${DEVPAD_REMOTE}…`
+    if (compared.sandboxOwned) return `An agent owns ${name}: you can pull its commits, but not push to it`
+    if (!compared.published) return ''
+    if (compared.behind > 0) {
+      return `${DEVPAD_REMOTE}/${name} has ${plural(compared.behind, 'commit')} yours doesn't: pull first`
+    }
+    if (compared.ahead === 0) return `Nothing to push: ${DEVPAD_REMOTE}/${name} has all your commits`
+    return ''
+  })
+
+  // Pushes the checked-out branch to the devpad remote under its own name,
+  // as `git push devpad <branch>` does, and says how it went. Devpad takes
+  // it only as a fast-forward, and never to a protected branch or one an
+  // agent owns. Resolves to the commit pushed, or null when nothing was.
+  async function push(): Promise<BranchResult | null> {
+    const id = project.projectId
+    const name = branch.value
+    if (id === null || name === '' || pushing.value) return null
+    const why = pushBlocked.value
+    if (why) {
+      git.notify({ tone: 'error', text: `Couldn't push ${name} to ${DEVPAD_REMOTE}. ${/[.!?…]$/.test(why) ? why : `${why}.`}` })
+      return null
+    }
+    pushing.value = true
+    const resume = pause()
+    try {
+      const res = await projectApi.publishBranch(id, name)
+      git.notify({ tone: 'success', text: `Pushed ${res.branch} to ${DEVPAD_REMOTE} (${res.sha.slice(0, 7)})` })
+      void project.refresh()
+      return res
+    } catch (e) {
+      git.notify({ tone: 'error', text: branchActionError(e, `Couldn't push ${name} to ${DEVPAD_REMOTE}`) })
+      return null
+    } finally {
+      pushing.value = false
+      resume()
+      void load()
+    }
+  }
+
+  return { status, error, branch, counts, load, follow, pause, pushing, pushBlocked, push }
 })
 
 // Keeps the project's comparison fresh while the component that calls it is

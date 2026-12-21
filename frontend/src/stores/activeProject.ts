@@ -14,13 +14,13 @@ const PUSH_SHOWN_MS = 8000
 const PUSH_REFUSED_SHOWN_MS = 15000
 
 // The toast for a `git push devpad`, so a push the IDE assistant made is as
-// visible as one made with the Publish button. Its key is devpad's epoch and
+// visible as one made with the Push button. Its key is devpad's epoch and
 // the push's sequence number, so a push told twice shows once.
 function pushToast(event: GitPushEvent, epoch: string): ToastInput {
   const key = `git-push:${epoch}:${event.seq}`
   if (event.ok) {
     const sha = event.sha ? ` (${event.sha.slice(0, 7)})` : ''
-    return { tone: 'success', text: `Published ${event.branch} to the project with git push devpad${sha}`, key, duration: PUSH_SHOWN_MS }
+    return { tone: 'success', text: `Pushed ${event.branch} to devpad with git push${sha}`, key, duration: PUSH_SHOWN_MS }
   }
   const why = event.error ? `: ${event.error}` : ''
   return { tone: 'error', text: `Refused git push of ${event.branch}${why}`, key, duration: PUSH_REFUSED_SHOWN_MS }

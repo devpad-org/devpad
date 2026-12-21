@@ -564,6 +564,20 @@ func (c *Client) RepoBranchStatus(ctx context.Context, branch string) (*RepoBran
 	return &result, nil
 }
 
+// RepoPushed records in a project workspace that devpad took a push of
+// branch at sha: devpad/<branch> moves there, and a branch that tracks
+// nothing starts tracking it, as git push leaves them. An agent from before
+// this answers 404.
+func (c *Client) RepoPushed(ctx context.Context, branch, sha string) error {
+	q := url.Values{"branch": {branch}, "sha": {sha}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/repo/pushed?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	var result RepoBranch
+	return c.doRepoJSON(req, "repo pushed", &result)
+}
+
 func (c *Client) doRepoJSON(req *http.Request, op string, out any) error {
 	resp, err := c.do(req)
 	if err != nil {

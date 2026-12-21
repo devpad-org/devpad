@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -467,6 +468,47 @@ func TestPublishWorkspaceBranchTellsBranchListeners(t *testing.T) {
 	}
 	if got := hook.told(); len(got) != 1 {
 		t.Fatalf("a refused publish reached the listener: %v", got)
+	}
+}
+
+// A push devpad takes is told to the workspace it came from, so its
+// devpad/<branch> and tracking read as git push leaves them; a push that
+// fails tells it nothing, and failing to tell it doesn't undo the push.
+func TestPublishWorkspaceBranchRecordsThePushInTheWorkspace(t *testing.T) {
+	e := setupTest(t)
+	ctx := context.Background()
+	p := e.createProject(t, CreateInput{Name: "proj"})
+	ws, _, err := e.svc.OpenWorkspace(ctx, e.userID, p.ID)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	pushes := func() []string {
+		e.workspaces.mu.Lock()
+		defer e.workspaces.mu.Unlock()
+		return slices.Clone(e.workspaces.pushes)
+	}
+
+	if _, err := e.svc.PublishWorkspaceBranch(ctx, e.userID, p.ID, "feature"); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if got, want := pushes(), []string{fmt.Sprintf("%d feature@abc123", ws.ID)}; !slices.Equal(got, want) {
+		t.Fatalf("pushes told = %v, want %v", got, want)
+	}
+
+	e.repoAgent.importErr, e.repoAgent.importStatus = "feature has commits the published branch lacks", http.StatusConflict
+	if _, err := e.svc.PublishWorkspaceBranch(ctx, e.userID, p.ID, "feature"); err == nil {
+		t.Fatal("expected the non-fast-forward push refused")
+	}
+	if got := pushes(); len(got) != 1 {
+		t.Fatalf("a refused push was told to the workspace: %v", got)
+	}
+
+	e.repoAgent.importErr = ""
+	e.workspaces.mu.Lock()
+	e.workspaces.pushErr = &agent.AgentError{StatusCode: http.StatusInternalServerError, Message: "could not lock config file"}
+	e.workspaces.mu.Unlock()
+	if got, err := e.svc.PublishWorkspaceBranch(ctx, e.userID, p.ID, "other"); err != nil || got.SHA != "abc123" {
+		t.Fatalf("a push the workspace couldn't record should stand: %+v %v", got, err)
 	}
 }
 

@@ -11,10 +11,10 @@
 // and pushing to it is refused.
 //
 // A push is only ever a request: devpad pulls the branch by bundle and
-// publishes it exactly as the Publish button does, so protected branches,
-// branches owned by sandboxes and non-fast-forward updates are refused there.
-// The IDE assistant runs in the same workspace and can push the same way;
-// that gives it nothing the Publish button does not.
+// publishes it exactly as the IDE's Push button does, so protected
+// branches, branches owned by sandboxes and non-fast-forward updates are
+// refused there. The IDE assistant runs in the same workspace and can push
+// the same way; that gives it nothing the Push button does not.
 //
 // The agent is inside the workspace and so under the workspace's control: it
 // can answer polls instantly, return junk or flood requests. Every limit on
@@ -739,7 +739,7 @@ func (b *Bridge) message(ws *workspace.Workspace, err error) string {
 	case errors.Is(err, project.ErrBranchInUse):
 		return "an agent's sandbox owns this branch"
 	case errors.Is(err, project.ErrBranchPublishing):
-		return "this branch is already being published"
+		return "this branch is already being pushed"
 	case errors.Is(err, project.ErrInvalidInput), errors.Is(err, project.ErrNoUpstream):
 		return err.Error()
 	case errors.Is(err, project.ErrNotReady), errors.Is(err, project.ErrDeleting), errors.Is(err, workspace.ErrNotRunning):
