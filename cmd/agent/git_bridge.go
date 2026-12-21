@@ -26,7 +26,7 @@ import (
 // fetch is only a request: git-remote-devpad hands it to this agent over a
 // unix socket, devpad picks it up by long-polling the agent, does the work
 // itself under its own rules (it pulls a pushed branch by bundle and
-// publishes it exactly like the Publish button), and posts the result back.
+// publishes it exactly like the IDE's Push button), and posts the result back.
 // Nothing here can move a canonical branch.
 
 const (
@@ -584,6 +584,16 @@ func setTrackingDefaults(ctx context.Context, retarget string) error {
 		}
 	}
 	return nil
+}
+
+// trackDevpadIfUntracked has a local branch that tracks nothing track
+// devpad/<branch>, as push.autoSetupRemote would after its first push. A
+// branch that tracks something already keeps it.
+func trackDevpadIfUntracked(ctx context.Context, branch string) error {
+	if gitExec(ctx, "config", "--get", "branch."+branch+".remote") == nil {
+		return nil
+	}
+	return trackDevpad(ctx, branch)
 }
 
 // trackDevpad has a local branch track devpad/<branch>.

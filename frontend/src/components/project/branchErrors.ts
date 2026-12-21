@@ -5,17 +5,21 @@ export function branchActionError(e: unknown, fallback: string): string {
   if (/would be overwritten|commit your changes or stash/i.test(message)) {
     return 'You have uncommitted changes that this would overwrite. Commit or stash them first.'
   }
-  if (/has commits the published branch lacks/i.test(message)) {
-    return `The project's copy of this branch has commits yours doesn't. ${message.split(';').pop()?.trim() ?? ''}`.trim()
+  // The repo agent's words for a push that isn't a fast-forward:
+  // "<branch> has commits the published branch lacks; merge devpad/<branch> first".
+  const nonFastForward = /(\S+) has commits the published branch lacks/i.exec(message)
+  if (nonFastForward) {
+    const remote = `devpad/${nonFastForward[1]}`
+    return `${remote} has commits yours doesn't. Merge ${remote} into your branch first.`
   }
   if (/branch already belongs to a sandbox/i.test(message)) {
-    return 'An agent sandbox owns this branch. Wait for it to finish, or check the branch out and publish it under a new name.'
+    return 'An agent sandbox owns this branch. Wait for it to finish, or check the branch out and push it under a new name.'
   }
-  if (/being published/i.test(message)) {
-    return 'This branch is being published right now. Try again in a moment.'
+  if (/being pushed/i.test(message)) {
+    return 'This branch is being pushed right now. Try again in a moment.'
   }
   if (/branch not found/i.test(message)) {
-    return "The project doesn't have this branch yet. An agent's branch appears once it publishes its work."
+    return "The project doesn't have this branch yet. An agent's branch appears once it pushes its work."
   }
   if (/workspace is not running|not running/i.test(message)) {
     return 'Start the workspace first.'

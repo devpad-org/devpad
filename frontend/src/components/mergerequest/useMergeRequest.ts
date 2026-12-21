@@ -1166,8 +1166,8 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
     })
   }
 
-  // Publishes the workspace's commits on the source branch, which moves this
-  // merge request to them, and optionally has a review agent look again.
+  // Pushes the workspace's commits on the source branch to devpad, which
+  // moves this merge request to them, and optionally has a review agent look again.
   function publishWorkspaceCommits(thenRereview: boolean) {
     const branch = mr.value?.sourceBranch
     if (!branch) return
@@ -1177,10 +1177,10 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
       try {
         sha = (await projectApi.publishBranch(projectId.value, branch)).sha
       } catch (e) {
-        throw new Error(branchActionError(e, 'Failed to publish the branch'))
+        throw new Error(branchActionError(e, `Couldn't push ${branch} to devpad`))
       }
       workspaceBranch.value = null
-      // The publish stands even when the review can't start, so the modal
+      // The push stands even when the review can't start, so the modal
       // catches up with it either way and the error says it went through.
       let reviewError: unknown = null
       if (thenRereview) {
@@ -1193,12 +1193,12 @@ export function createMergeRequestState(projectId: Ref<number>, mrId: Ref<number
       await refreshAll()
       await loadWorkspaceBranch(generation, true)
       if (reviewError) {
-        throw new Error(`Published ${sha.slice(0, 8)}, but the review could not start: ${errorText(reviewError, 'request failed')}`)
+        throw new Error(`Pushed ${sha.slice(0, 8)}, but the review could not start: ${errorText(reviewError, 'request failed')}`)
       }
       showNotice(
         thenRereview
-          ? `Published ${sha.slice(0, 8)}. A review agent is reading the change again.`
-          : `Published ${sha.slice(0, 8)}. This merge request now shows it.`,
+          ? `Pushed ${sha.slice(0, 8)}. A review agent is reading the change again.`
+          : `Pushed ${sha.slice(0, 8)}. This merge request now shows it.`,
       )
     })
   }

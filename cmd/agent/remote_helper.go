@@ -256,7 +256,7 @@ func (h *remoteHelper) fetch(first string, in *bufio.Reader) error {
 }
 
 // push asks devpad to publish each branch. devpad pulls the branch itself
-// and applies the Publish button's rules; the checks here only give clearer
+// and applies the IDE Push button's rules; the checks here only give clearer
 // errors.
 func (h *remoteHelper) push(first string, in *bufio.Reader) error {
 	lines, err := batch(first, in)
@@ -302,7 +302,7 @@ func (h *remoteHelper) pushOne(spec string) (dst, why string) {
 	}
 	localSHA, err := exec.Command("git", "rev-parse", "--verify", "--quiet", "refs/heads/"+branch+"^{commit}").Output()
 	if err != nil || strings.TrimSpace(string(localSHA)) != strings.TrimSpace(string(srcSHA)) {
-		return dst, "devpad publishes a local branch under its own name; push a local branch called " + branch
+		return dst, "devpad takes a push only from a local branch of the same name; push a local branch called " + branch
 	}
 	res, err := h.request(gitBridgeRequest{Op: "push", Branches: []string{branch}})
 	if err != nil {
@@ -321,10 +321,7 @@ func (h *remoteHelper) pushOne(spec string) (dst, why string) {
 func (h *remoteHelper) trackAfterPush(branch string) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
-	if gitExec(ctx, "config", "--get", "branch."+branch+".remote") == nil {
-		return
-	}
-	if err := trackDevpad(ctx, branch); err != nil {
+	if err := trackDevpadIfUntracked(ctx, branch); err != nil {
 		fmt.Fprintf(h.errOut, "warning: devpad: %s was pushed, but could not be set to track %s/%s: %s\n", branch, sandboxBaseRemote, branch, oneLine(err.Error()))
 	}
 }

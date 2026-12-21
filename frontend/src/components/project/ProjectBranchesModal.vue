@@ -372,7 +372,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
                 </h3>
               </div>
               <p class="group-lead">
-                They change only through merge requests: agents can't own them and your workspace can't publish to them. Merge requests can target any of them, so features can
+                They change only through merge requests: agents can't own them and your workspace can't push to them. Merge requests can target any of them, so features can
                 merge into <span class="mono">develop</span> and releases from <span class="mono">develop</span> into <span class="mono">main</span>.
               </p>
 

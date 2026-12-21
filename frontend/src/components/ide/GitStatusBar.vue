@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { useGitJobClock } from '@/composables/useGitJobClock'
 import { useWorkspaceGitStore } from '@/stores/workspaceGit'
-import { useProjectBranchStore } from '@/stores/projectBranch'
+import { DEVPAD_REMOTE, useProjectBranchStore } from '@/stores/projectBranch'
 import { actionDoingText, elapsedText, headLabel } from '@/utils/gitCopy'
 import GitRemotesModal from './GitRemotesModal.vue'
 
@@ -61,6 +61,16 @@ const syncLabel = computed(() => {
   return status.value.remotes.length > 0 ? 'Synced' : 'No remote'
 })
 
+// What the counts are against: in a project's IDE, the project's copy of
+// the branch on the devpad remote.
+const syncTitle = computed(() => {
+  if (projectBranch.error) return projectBranch.error
+  const counts = projectBranch.counts
+  const branch = projectBranch.branch
+  if (!counts || !branch) return 'Open source control sync status'
+  return `${counts.ahead} to push to ${DEVPAD_REMOTE}/${branch}, ${counts.behind} to pull from it`
+})
+
 const statusTone = computed(() => {
   if (error.value) return 'error'
   if (!status.value?.isRepo) return 'muted'
@@ -115,7 +125,7 @@ function openGitPanel() {
       v-if="status?.isRepo"
       type="button"
       class="git-status-item"
-      :title="projectBranch.error || 'Open source control sync status'"
+      :title="syncTitle"
       @click="openGitPanel"
     >
       <span class="git-status-label">{{ syncLabel }}</span>

@@ -25,7 +25,8 @@ import { confirmDiscardKey } from './ideShell'
 // The Git Graph: the workspace's history across branches, Push, Pull and
 // Fetch, and the diff of a file picked in Source Control. It reads history
 // again whenever the workspace git store reads status, and its actions run
-// through the store, whose notice says how they went.
+// through the store, whose notice says how they went. In a project's IDE its
+// Push is the branch card's, the project branch store's push to devpad.
 const props = defineProps<{
   workspaceId: number
   // The project the workspace belongs to, whose branch pipelines show
@@ -64,6 +65,7 @@ const status = computed(() => git.status)
 // Commits to push and to pull: in a project's IDE the project's own count,
 // which the branch's card shows too, and none while it isn't known.
 const projectBranch = useProjectBranchStore()
+const activeProject = useActiveProjectStore()
 const sync = computed(() => projectBranch.counts)
 followProjectBranch(() => props.active)
 const commits = ref<GitCommit[]>([])
@@ -146,13 +148,31 @@ const SYNC_WORDS = {
   fetch: { done: 'Fetched', failed: "Couldn't fetch" },
 }
 
-const syncing = computed(() => git.running('push') || git.running('pull') || git.running('fetch'))
+const syncing = computed(() =>
+  git.running('push') || git.running('pull') || git.running('fetch') || projectBranch.pushing)
+
+// In a project's IDE, Push sends the branch to the devpad remote as the
+// branch's card does, never wherever git would push it by default. A
+// sandbox's IDE has a project too, but no project open.
+const projectPush = computed(() => activeProject.projectId !== null)
 
 // Why an action's button is greyed, or '' when it can run.
 function syncBlocked(action: SyncAction): string {
   if (!status.value?.isRepo) return 'No repository here yet'
-  return syncing.value ? '' : git.whyNot(action)
+  if (syncing.value) return ''
+  if (action === 'push' && projectPush.value) return projectBranch.pushBlocked
+  return git.whyNot(action)
 }
+
+// What Push does: in a project's IDE, push the checked-out branch to devpad.
+const pushLabel = computed(() => (projectPush.value ? `Push to ${DEVPAD_REMOTE}` : 'Push'))
+const pushTitle = computed(() => {
+  const blocked = syncBlocked('push')
+  if (blocked) return blocked
+  const branch = projectBranch.branch
+  if (!projectPush.value || !branch) return 'Push'
+  return `Push ${branch} to ${DEVPAD_REMOTE} (git push ${DEVPAD_REMOTE} ${branch})`
+})
 
 const PULL_WARNING = 'Pulling reloads your open files from disk, so their unsaved changes will be lost.'
 
@@ -172,6 +192,10 @@ function syncOptions(action: SyncAction): GitActionOptions {
 // another branch is checked out.
 async function doAction(action: SyncAction) {
   showPullMenu.value = false
+  if (action === 'push' && projectPush.value) {
+    await projectBranch.push()
+    return
+  }
   const options = syncOptions(action)
   if (action === 'pull' && !git.whyNot('pull') && !(await confirmDiscard(PULL_WARNING))) return
   await git.run(action, options, SYNC_WORDS[action], { key: action })
@@ -181,7 +205,6 @@ async function doAction(action: SyncAction) {
 
 // The branches that others start from and land in: the project's protected
 // ones, its default first, or the usual names where there is no project.
-const activeProject = useActiveProjectStore()
 const mainBranches = computed(() =>
   activeProject.protectedBranches.length ? activeProject.protectedBranches : ['main', 'master'])
 const headHash = computed(() => status.value?.head ?? branches.value.find((branch) => branch.current)?.hash ?? '')
@@ -471,15 +494,15 @@ watch(
         <button
           class="graph-action-btn"
           type="button"
-          :title="syncBlocked('push') || 'Push'"
+          :title="pushTitle"
           :disabled="syncing || !!syncBlocked('push')"
           @click="doAction('push')"
         >
-          <span v-if="git.running('push')" class="action-spinner" aria-hidden="true" />
+          <span v-if="git.running('push') || projectBranch.pushing" class="action-spinner" aria-hidden="true" />
           <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 19V5M5 12l7-7 7 7" />
           </svg>
-          Push
+          {{ pushLabel }}
           <span v-if="sync?.ahead" class="action-badge">{{ sync.ahead }}</span>
         </button>
 

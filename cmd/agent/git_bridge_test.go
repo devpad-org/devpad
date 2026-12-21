@@ -411,7 +411,7 @@ func TestGitPushDevpadRefusals(t *testing.T) {
 		want string
 	}{
 		{"force", []string{"push", "--force", "devpad", "feature"}, "refuses force pushes"},
-		{"rename", []string{"push", "devpad", "feature:other"}, "under its own name"},
+		{"rename", []string{"push", "devpad", "feature:other"}, "from a local branch of the same name"},
 		{"delete", []string{"push", "devpad", ":feature"}, "does not delete"},
 		{"tag", []string{"push", "devpad", "refs/tags/v1"}, "only accepts branches"},
 		{"host refusal", []string{"push", "devpad", "main"}, "refused"},

@@ -37,7 +37,7 @@ function published(sandbox: Sandbox): boolean {
 
 function checkoutTitle(sandbox: Sandbox): string {
   if (!props.workspaceLive) return 'Start your workspace to check out branches'
-  if (!published(sandbox)) return 'Not published yet. The branch appears once the agent finishes a round.'
+  if (!published(sandbox)) return 'Not pushed yet. The branch appears once the agent finishes a round.'
   return `Check out ${sandbox.branch} in your workspace`
 }
 

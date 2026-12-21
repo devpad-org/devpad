@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -401,5 +402,81 @@ func TestRepoImportWithALease(t *testing.T) {
 	}
 	if got := runGit(t, canonical, "for-each-ref", quarantineRefPrefix); got != "" {
 		t.Fatalf("quarantine refs left behind: %s", got)
+	}
+}
+
+// A push devpad took from the IDE leaves the branch as git push does:
+// devpad/<branch> at the commit pushed, and the branch tracking it unless
+// it tracks something else already.
+func TestRepoPushedLeavesTheBranchAsGitPushDoes(t *testing.T) {
+	canonical := initCanonical(t)
+	work := seedSandbox(t, canonical, "main")
+	// The devpad remote as a project workspace has it.
+	runGit(t, work, "config", "remote.devpad.url", devpadRemoteURL)
+	runGit(t, work, "config", "--replace-all", "remote.devpad.fetch", "+refs/heads/*:refs/remotes/devpad/*")
+	pushed := func(branch, sha string) int {
+		t.Helper()
+		q := url.Values{"branch": {branch}, "sha": {sha}}
+		return repoRequest(t, work, handleRepoPushed, http.MethodPost, "/api/repo/pushed?"+q.Encode(), nil).Code
+	}
+	config := func(key string) string {
+		t.Helper()
+		out, _ := gitIn(work, "config", "--get", key)
+		return strings.TrimSpace(out)
+	}
+
+	runGit(t, work, "switch", "-c", "feature")
+	sha := commitFile(t, work, "f.txt", "f")
+	if code := pushed("feature", sha); code != http.StatusOK {
+		t.Fatalf("pushed status %d", code)
+	}
+	if got := runGit(t, work, "rev-parse", "refs/remotes/devpad/feature"); got != sha {
+		t.Fatalf("devpad/feature = %s, want %s", got, sha)
+	}
+	if remote, merge := config("branch.feature.remote"), config("branch.feature.merge"); remote != "devpad" || merge != "refs/heads/feature" {
+		t.Fatalf("feature tracks %q %q, want devpad refs/heads/feature", remote, merge)
+	}
+	if out := runGit(t, work, "status", "--short", "--branch"); !strings.Contains(out, "feature...devpad/feature") {
+		t.Fatalf("git status doesn't compare with devpad/feature:\n%s", out)
+	}
+
+	// A branch that tracks something already keeps it.
+	runGit(t, work, "switch", "-c", "elsewhere")
+	runGit(t, work, "config", "branch.elsewhere.remote", "origin")
+	runGit(t, work, "config", "branch.elsewhere.merge", "refs/heads/elsewhere")
+	other := commitFile(t, work, "e.txt", "e")
+	if code := pushed("elsewhere", other); code != http.StatusOK {
+		t.Fatalf("pushed status %d", code)
+	}
+	if got := config("branch.elsewhere.remote"); got != "origin" {
+		t.Fatalf("elsewhere now tracks %q, want origin kept", got)
+	}
+	if got := runGit(t, work, "rev-parse", "refs/remotes/devpad/elsewhere"); got != other {
+		t.Fatalf("devpad/elsewhere = %s, want %s", got, other)
+	}
+
+	// A commit the workspace doesn't have moves no ref.
+	runGit(t, work, "switch", "-c", "gone")
+	if code := pushed("gone", strings.Repeat("a", 40)); code != http.StatusOK {
+		t.Fatalf("pushed status %d", code)
+	}
+	if _, err := gitIn(work, "rev-parse", "--verify", "--quiet", "refs/remotes/devpad/gone"); err == nil {
+		t.Fatal("devpad/gone was made for a commit the workspace doesn't have")
+	}
+	if got := config("branch.gone.remote"); got != "devpad" {
+		t.Fatalf("gone tracks %q, want devpad", got)
+	}
+
+	for _, tc := range []struct {
+		branch, sha string
+		want        int
+	}{
+		{"nope", sha, http.StatusNotFound},
+		{"--all", sha, http.StatusBadRequest},
+		{"feature", "abc123", http.StatusBadRequest},
+	} {
+		if code := pushed(tc.branch, tc.sha); code != tc.want {
+			t.Fatalf("pushed(%q, %q) = %d, want %d", tc.branch, tc.sha, code, tc.want)
+		}
 	}
 }

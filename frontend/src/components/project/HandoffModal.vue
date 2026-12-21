@@ -111,7 +111,7 @@ const plan = computed(() => {
   const steps: string[] = []
   if (needsNewBranch.value) steps.push(`Create the branch ${handoffBranch.value || '…'} from your ${currentBranch.value || 'checkout'}`)
   if (needsCommit.value) steps.push(`Commit your ${changedFiles.value} changed ${changedFiles.value === 1 ? 'file' : 'files'} to ${handoffBranch.value || '…'}`)
-  if (needsPublish.value) steps.push(`Publish ${handoffBranch.value || '…'} to the project`)
+  if (needsPublish.value) steps.push(`Push ${handoffBranch.value || '…'} to devpad`)
   const from = handoffBranch.value === defaultBranch.value ? `the project's ${defaultBranch.value}` : handoffBranch.value || '…'
   steps.push(`Start an agent on a new task branch made from ${from}`)
   return steps
@@ -122,7 +122,7 @@ const notes = computed(() => {
   const out: string[] = []
   if (base.value === 'default') {
     if (localWork.value) {
-      out.push(`Your uncommitted or unpublished work on ${currentBranch.value || 'your checkout'} stays in your workspace; the agent starts from ${defaultBranch.value} without it.`)
+      out.push(`Your uncommitted or unpushed work on ${currentBranch.value || 'your checkout'} stays in your workspace; the agent starts from ${defaultBranch.value} without it.`)
     }
     return out
   }
@@ -342,13 +342,13 @@ async function handoff(withoutSync = false) {
       await gitStep('commit', { message, onBranch: branch, expectedHead: head }, { failed: "Couldn't commit your changes" })
     }
     if (publish) {
-      step.value = `Publishing ${branch}…`
+      step.value = `Pushing ${branch} to devpad…`
       const why = git.whyNotPublish()
       if (why) throw new Error(why)
       try {
         await projectApi.publishBranch(props.projectId, branch)
       } catch (e) {
-        throw new Error(branchActionError(e, `Failed to publish ${branch}`))
+        throw new Error(branchActionError(e, `Couldn't push ${branch} to devpad`))
       }
     }
     step.value = 'Starting the agent…'
@@ -412,8 +412,8 @@ async function handoff(withoutSync = false) {
                 <template v-if="currentBranch">Your work on <span class="mono">{{ currentBranch }}</span></template>
                 <template v-else>Your work in this checkout</template>
                 <span v-if="dirty" class="badge">{{ changedFiles }} uncommitted</span>
-                <span v-if="ahead > 0" class="badge">{{ ahead }} unpublished {{ ahead === 1 ? 'commit' : 'commits' }}</span>
-                <span v-else-if="status && !status.published && currentBranch" class="badge">not published</span>
+                <span v-if="ahead > 0" class="badge">{{ ahead }} unpushed {{ ahead === 1 ? 'commit' : 'commits' }}</span>
+                <span v-else-if="status && !status.published && currentBranch" class="badge">not pushed</span>
               </label>
               <label class="form-check">
                 <input v-model="base" type="radio" value="default" :disabled="busy" />

@@ -1,41 +1,41 @@
 ---
 title: Branches and merge requests
-summary: Publishing branches, protected branches, merge requests, reviews by you and by agents, and merging.
+summary: Pushing branches, protected branches, merge requests, reviews by you and by agents, and merging.
 ---
 
-Every change reaches a project's protected branches through a merge request. Branches move between your workspace and the project only when you publish or pull them, and devpad checks each move.
+Every change reaches a project's protected branches through a merge request. Branches move between your workspace and the project only when you push or pull them, and devpad checks each move.
 
 ## The project's branches {#project-branches}
 
-The project's branches are those in its canonical repo: the ones you've published, the ones agents work on (`task/<id>`), and the protected branches. In your workspace, `git fetch devpad` shows them as `devpad/<branch>`. The branch picker in **Source Control** groups branches as **Local**, **Project** and **Remote**, and tags each one the project or an agent has. If your repo's post-checkout hook fails as you switch to a branch or create one, as Git LFS's does where `git-lfs` isn't installed, the branch is checked out all the same, and a notice says so and shows what the hook printed, until you dismiss it.
+The project's branches are those in its canonical repo: the ones you've pushed, the ones agents work on (`task/<id>`), and the protected branches. In your workspace, `git fetch devpad` shows them as `devpad/<branch>`. The branch picker in **Source Control** groups branches as **Local**, **Project** and **Remote**, and tags each one the project or an agent has. If your repo's post-checkout hook fails as you switch to a branch or create one, as Git LFS's does where `git-lfs` isn't installed, the branch is checked out all the same, and a notice says so and shows what the hook printed, until you dismiss it.
 
 ## Protected branches {#protected-branches}
 
 The default branch is always protected, and you can protect others with **Manage branches** on the Project page, such as `main` in a project that works on `develop`. A protected branch:
 
-- changes only through a merge request: your workspace can't publish to it, and no agent can own it;
+- changes only through a merge request: your workspace can't push to it, and no agent can own it;
 - is what merge requests target, so features can merge into `develop` and releases from `develop` into `main`;
 - is the only kind of branch devpad pushes [upstream](/docs/projects#upstream) when merging, and the only kind a sync fast-forwards (another branch goes upstream, or to your fork, only for its merge request's [pull request](/docs/forges#pull-requests), and takes commits back from there only when you [update the pull request](/docs/forges#updating-pull-requests));
 - can't be deleted.
 
 The **Branches** dialog sets the **Default branch**, which tasks and your workspace start from and merge requests target unless you pick another. Changing it keeps the old default protected. Under **Protected branches** it lists the default and every other protected branch, each with **Unprotect** but the default; **Protect** beside a branch under **Other branches** adds it. A project can protect up to 20 branches besides its default. Each protected branch has two ticks: **Merge automatically** for the branches devpad [merges into automatically](#automatic-merges), and **Run pipelines** for those devpad [runs pipelines on](/docs/pipelines#automatic-runs) by itself, on each new commit and on each merge request into them, whose latest result the Project page shows, and whose merge requests [merge only once their pipeline passes](/docs/pipelines#merge-gate). A branch's row says when a pipeline guards it, and warns when it merges on a review agent's approval alone. Changes take effect when you press **Save**; until then the dialog marks each branch whose protection would change as **unsaved**.
 
-If you're on a protected branch in your workspace, Source Control says so and offers **New branch**: start a branch, publish it, and open a merge request.
+If you're on a protected branch in your workspace, Source Control says so and offers **New branch**: start a branch, push it, and open a merge request.
 
-## Publishing {#publishing}
+## Pushing {#publishing}
 
-Publishing sends a branch from your workspace to the project, where merge requests and agents can see it. Press **Publish** in the Source Control panel, or run `git push devpad <branch>` (a plain `git push` does the same once the branch tracks `devpad/<branch>`, which it does after its first push). The IDE shows a [notice](/docs/getting-started#notices) for every push, whether you, a script or the assistant made it.
+Your workspace's repo has the project as a remote named `devpad`, and pushing a branch to it sends the branch to the project, where merge requests and agents can see it. Press **Push to devpad** on your branch's card in Source Control or in the **Git Graph**, which push the branch you're on as `git push devpad <branch>` does, or run that in a terminal (a plain `git push` does the same, since `devpad` is the workspace's default push remote). Either way, a branch that tracked nothing tracks `devpad/<branch>` once pushed, as `git push -u` would leave it, so a plain `git pull` in a terminal pulls from the project's copy. The IDE shows a [notice](/docs/getting-started#notices) for every push, whether you, a script or the assistant made it.
 
-Devpad refuses to publish:
+Your branch's card says how it stands against the project's copy, `devpad/<branch>`: **Not on devpad yet**, how many commits there are to push, or that it's up to date. **Push to devpad** is greyed out, and says why when you point at it, while there's nothing to push or devpad would refuse the push. Devpad refuses a push:
 
-- **a protected branch**: merge into it through a merge request;
-- **a branch an agent's sandbox owns**: you can pull and follow an agent's branch, but not publish to it; check it out under a new name to take it over;
-- **anything but a fast-forward**: if the project's copy has commits yours lacks, merge `devpad/<branch>` first. Force-pushes are refused; after a rebase, replace the project's copy from Source Control instead (see [Rebasing a published branch](#rebasing-a-published-branch));
-- **a branch already being published**: try again in a moment.
+- **to a protected branch**: merge into it through a merge request;
+- **to a branch an agent's sandbox owns**: you can pull and follow an agent's branch, but not push to it; check it out under a new name to take it over;
+- **that isn't a fast-forward**: if `devpad/<branch>` has commits yours lacks, merge it first. Force-pushes are refused; after a rebase, replace the project's copy from Source Control instead (see [Rebasing a pushed branch](#rebasing-a-published-branch));
+- **of a branch already being pushed**: try again in a moment.
 
-When a branch with an open merge request is published, the merge request moves to the new commit. Source Control's card also says when the project has commits you don't (**Pull**), and under it **Update from &lt;base&gt;** brings in the latest of the branch you're merging into: see [Updating a branch](#updating-a-branch).
+When a branch with an open merge request is pushed, the merge request moves to the new commit. Source Control's card also says when `devpad/<branch>` has commits you don't (**Pull**), and under it **Update from &lt;base&gt;** brings in the latest of the branch you're merging into: see [Updating a branch](#updating-a-branch).
 
-The **Git Graph**'s **Push** and **Pull** and the status bar count the same commits as the card, against the project's copy, not against what git last fetched: the status bar says **Comparing…** until devpad has compared your branch with the project, and **Not compared** when it couldn't. The graph's **Pull** brings in the project's copy of a branch the project has, whatever your branch tracks.
+The **Git Graph**'s **Push to devpad** and **Pull** and the status bar count the same commits as the card, against the project's copy, not against what git last fetched: the status bar says **Comparing…** until devpad has compared your branch with the project, and **Not compared** when it couldn't. The graph's **Pull** brings in the project's copy of a branch the project has, whatever your branch tracks.
 
 `git push origin` is refused: `origin` is a read-only view of the upstream. `git push devpad :<branch>` is refused too: branches are deleted in the Branches dialog.
 
@@ -51,8 +51,8 @@ The **Git Graph** shows your workspace's history across all its branches, newest
 
 When the branch you're merging into has moved on, **Update from &lt;base&gt;**, under your branch's card in Source Control, fetches the project's latest copy of it (your merge request's target, or else the default branch) and brings it into your branch in one of two ways:
 
-- **Merge** merges it into your branch. Your commits stay as they are, so the branch publishes as usual.
-- **Rebase** replays your branch's commits on top of it, as `git rebase devpad/<base>` does, so the branch reads as if you'd started it from the latest &lt;base&gt;. The replayed commits are new ones: read [Rebasing a published branch](#rebasing-a-published-branch) before you rebase a branch the project already has. Rebase needs your changes committed first, and waits until devpad has compared your branch with the project.
+- **Merge** merges it into your branch. Your commits stay as they are, so the branch pushes as usual.
+- **Rebase** replays your branch's commits on top of it, as `git rebase devpad/<base>` does, so the branch reads as if you'd started it from the latest &lt;base&gt;. The replayed commits are new ones: read [Rebasing a pushed branch](#rebasing-a-published-branch) before you rebase a branch the project already has. Rebase needs your changes committed first, and waits until devpad has compared your branch with the project.
 
 Both reload your open files, so if any has unsaved changes once the fetch is done, devpad asks before it goes on. Neither runs if another branch has been checked out meanwhile.
 
@@ -64,16 +64,16 @@ A workspace that was running when devpad was updated keeps the older version of 
 
 Either can stop on a conflict: see [Conflicts](#conflicts).
 
-### Rebasing a published branch {#rebasing-a-published-branch}
+### Rebasing a pushed branch {#rebasing-a-published-branch}
 
-A branch you haven't published publishes as usual once rebased. One you have can't simply be published again: publishing only adds to the project's copy, so once a rebase has rewritten commits the project's copy has, the branch has diverged from it, and **Pull** would merge the old commits back in. So once it has fetched, **Rebase** asks before it starts if it would rewrite commits the project's copy has, and says what replacing the project's copy would then do. **Rebase anyway** rebases at once, onto what it fetched, without asking about unsaved files again. Your yes is for your branch as it was asked about: if it has changed meanwhile, such as by a commit in a terminal, devpad doesn't rebase and says the branch has changed, so look it over and rebase again. It doesn't ask where none would be, since the rebase then leaves the branch no harder to publish: when the base already has everything the project's copy has, as after a merge request merged it, so that at most commits you haven't published are replayed, or when your branch is already on top of the base.
+A branch you haven't pushed pushes as usual once rebased. One you have can't simply be pushed again: a push only adds to the project's copy, so once a rebase has rewritten commits the project's copy has, the branch has diverged from it, and **Pull** would merge the old commits back in. So once it has fetched, **Rebase** asks before it starts if it would rewrite commits the project's copy has, and says what replacing the project's copy would then do. **Rebase anyway** rebases at once, onto what it fetched, without asking about unsaved files again. Your yes is for your branch as it was asked about: if it has changed meanwhile, such as by a commit in a terminal, devpad doesn't rebase and says the branch has changed, so look it over and rebase again. It doesn't ask where none would be, since the rebase then leaves the branch no harder to push: when the base already has everything the project's copy has, as after a merge request merged it, so that at most commits you haven't pushed are replayed, or when your branch is already on top of the base.
 
-To publish it, press **Replace project's copy**, which the branch's card offers once your branch and the project's copy have diverged. Devpad asks first, saying how many commits only the project's copy has, which replacing drops from the project, and what follows the branch:
+To push it, press **Replace project's copy**, which the branch's card offers once your branch and the project's copy have diverged. Devpad asks first, saying how many commits only the project's copy has, which replacing drops from the project, and what follows the branch:
 
-- its open merge request moves to your rebased branch, as after any publish;
+- its open merge request moves to your rebased branch, as after any push;
 - its [pull request](/docs/forges#rebasing-pull-requests) keeps the old commits until you update it, which then replaces its branch on the forge too.
 
-Devpad replaces the project's copy only with the commit you saw, and only while the project's copy is still at the commit it was when you agreed: if either has moved since, as when someone published to it meanwhile, it refuses, and you look again. It never replaces a protected branch, or a branch a task's agent owns: the agent rebases those itself, when you [send it back](/docs/forges#rebasing-pull-requests) asking for a rebase. A rebase you pushed from a terminal with `git push --force devpad` is refused; replace the project's copy from Source Control instead, so only you decide what it drops.
+Devpad replaces the project's copy only with the commit you saw, and only while the project's copy is still at the commit it was when you agreed: if either has moved since, as when someone pushed to it meanwhile, it refuses, and you look again. It never replaces a protected branch, or a branch a task's agent owns: the agent rebases those itself, when you [send it back](/docs/forges#rebasing-pull-requests) asking for a rebase. A rebase you pushed from a terminal with `git push --force devpad` is refused; replace the project's copy from Source Control instead, so only you decide what it drops.
 
 ## Conflicts {#conflicts}
 
@@ -92,9 +92,9 @@ A rebase stopped in the same ways before its first commit, while it was still ch
 
 At an `edit`, Continue adds what you've staged to that commit. After a `break` or a failed `exec`, or once you've made a commit of your own at an `edit`, git has no commit to put your changes in and won't go on with them uncommitted, so Source Control lets you commit: commit the changes to tracked files there, or discard them, then **Continue**.
 
-Until the merge or rebase is finished or aborted, devpad won't switch branches, start a new branch, merge, rebase, pull, push or publish: each would leave it half done, or miss what it's about to change. During a rebase you can't commit from Source Control either, since Continue does, except where a paused rebase needs your changes committed first. Their buttons are greyed out, and say why when you point at them. The same goes for a cherry-pick or revert that stops part-way in a terminal, including one of several commits whose stopped commit you've committed: finish it (`git cherry-pick --continue` or `git revert --continue`) or abort it there first.
+Until the merge or rebase is finished or aborted, devpad won't switch branches, start a new branch, merge, rebase, pull or push: each would leave it half done, or miss what it's about to change. During a rebase you can't commit from Source Control either, since Continue does, except where a paused rebase needs your changes committed first. Their buttons are greyed out, and say why when you point at them. The same goes for a cherry-pick or revert that stops part-way in a terminal, including one of several commits whose stopped commit you've committed: finish it (`git cherry-pick --continue` or `git revert --continue`) or abort it there first.
 
-Devpad also runs one git action at a time in your workspace. Staging, unstaging, discarding and committing wait a few seconds for one another, so you can stage one file after another. Anything else that would change your files waits while another action runs, or while a rebase, merge, cherry-pick, revert, `am` or pull runs in a terminal: its button is greyed out until that finishes. Fetching, pushing and deleting branches don't change your files, so they go on beside other actions, and git running in a terminal doesn't hold them up. Publishing takes your branch's commits as they are, so **Publish**, wherever it's offered, waits while devpad commits, merges, rebases, pulls or switches branches in your workspace.
+Devpad also runs one git action at a time in your workspace. Staging, unstaging, discarding and committing wait a few seconds for one another, so you can stage one file after another. Anything else that would change your files waits while another action runs, or while a rebase, merge, cherry-pick, revert, `am` or pull runs in a terminal: its button is greyed out until that finishes. Fetching and deleting branches don't change your files, so they go on beside other actions, and git running in a terminal doesn't hold them up. A push takes your branch's commits as they are, so **Push to devpad**, wherever it's offered, waits while devpad commits, merges, rebases, pulls or switches branches in your workspace.
 
 ## Deleting branches {#deleting-branches}
 
@@ -113,7 +113,7 @@ The bin beside a **Local** branch in Source Control's branch picker deletes only
 
 A merge request asks to merge one branch into a protected branch. Open one:
 
-- from **Source Control**, with **Merge request** under the branch's card (**Publish and open** publishes it first);
+- from **Source Control**, with **Merge request** under the branch's card (**Push and open** pushes it first);
 - from the **Merge requests** list, with **New merge request**: pick the branch to merge and the protected branch to merge it **Into**;
 - by asking the [assistant](/docs/tasks#the-assistant), which names the branch to merge into and waits for your approval; the merge request's activity says the assistant opened it;
 - automatically, when a [task's agent](/docs/tasks#how-a-task-runs) finishes with new commits: devpad opens a merge request from the task's branch into the default branch.
