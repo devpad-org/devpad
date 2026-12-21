@@ -21,7 +21,7 @@ RUN npm run build
 # Using the trixie variant keeps glibc compatible with the runtime image.
 # The image's Go ignores go.mod's toolchain line (GOTOOLCHAIN=local), so this
 # pins the same version, and the two move together.
-FROM golang:1.27.4-trixie AS backend
+FROM golang:1.27.5-trixie AS backend
 WORKDIR /src
 
 ARG VERSION=dev
